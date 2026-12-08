@@ -33,7 +33,14 @@ export function Burn() {
               ${TOKEN} launches on {LAUNCH_VENUE}
             </p>
             <p className="mt-3 text-[14px] leading-relaxed text-muted">
-              Fair launch on {LAUNCH_VENUE}. {w.live?.ratchAddress ? <>Contract <button className="underline underline-offset-2" onClick={() => copy(w.live!.ratchAddress!, 'Contract address')}>{shortAddr(w.live.ratchAddress)}</button>. Supply, burns and price on this page are read from Robinhood Chain.</> : <>The contract address will be posted here and on X at launch; until then, any {TOKEN} you see elsewhere is not ours. Until then the agent keeps every fee in its vault ({fmtUsd(w.live?.feeVaultUsd ?? 0)} so far) for the first buyback.</>}
+              Fair launch on {LAUNCH_VENUE}. {w.live?.ratchAddress ? <>Contract <button className="underline underline-offset-2" onClick={() => copy(w.live!.ratchAddress!, 'Contract address')}>{shortAddr(w.live.ratchAddress)}</button>. Supply, burns and price on this page are read from Robinhood Chain.</> : <>The contract address will be posted here and on X at launch; until then, any {TOKEN} you see elsewhere is not ours. Until then the agent keeps every fee in its vault ({fmtUsd(w.live?.feeVaultUsd ?? 0)} so far) for the first buyback.</>}{' '}
+              Fees earned on Elysium are paid in HYPE; they are bridged to Robinhood Chain and burn there with the next buyback.
+              {(w.live?.chains?.length ?? 0) > 1 && (
+                <span className="mt-2 block">
+                  Waiting now:{' '}
+                  {w.live!.chains!.map((c) => `${c.chainName} ${fmtUsd(c.feeVaultUsd)}${c.ratchChain ? '' : ' (for the bridge)'}`).join(' · ')}
+                </span>
+              )}
             </p>
           </div>
           <div className="mt-6 flex flex-wrap items-center gap-3">

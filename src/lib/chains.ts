@@ -15,11 +15,12 @@ export interface Chain {
   explorer?: string
 }
 
-// Chains the agent runs on. Elysium is next; its Uniswap v4 deployment is already mapped.
+// Chains the agent runs on. Each runs its own agent process; $RATCH trades on Robinhood Chain.
 export const CHAINS: Chain[] = [
   { id: 'robinhood', name: 'Robinhood Chain', color: '#d7f36b', ink: '#3a4a00', dex: 'Uniswap v4', quote: 'ETH', pairWith: [], explorer: 'https://robinhoodchain.blockscout.com' },
+  { id: 'elysium', name: 'Elysium', color: '#8ee6b0', ink: '#0b5130', dex: 'Uniswap v4', quote: 'HYPE', pairWith: [], explorer: 'https://elyscan.live' },
 ]
-const LATER: Chain[] = [{ id: 'elysium', name: 'Elysium', color: '#8ee6b0', ink: '#0b5130', dex: 'Uniswap v4', quote: 'HYPE', pairWith: [] }]
+const LATER: Chain[] = []
 
 const BY_ID = new Map([...CHAINS, ...LATER].map((c) => [c.id, c]))
 export const getChain = (id: ChainId) => BY_ID.get(id)!

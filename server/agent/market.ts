@@ -1,7 +1,7 @@
 // Reads the chain: every new Uniswap v4 pool, every swap and liquidity change in the
 // pools the agent tracks, and the ETH/USD price. All from PoolManager logs, no indexer.
 import { erc20Abi as viemErc20, parseAbi, type Address, type Hex, type Log } from 'viem'
-import { ADDR, ETH, erc20Abi, poolManagerEvents, pub } from './chain.ts'
+import { ADDR, ETH, erc20Abi, poolManagerEvents, pub, NET } from './chain.ts'
 import { CONFIG } from './config.ts'
 import { amountsFor, priceFromSqrt } from './math.ts'
 import type { AgentState, Bucket, PoolRec } from './state.ts'
@@ -9,35 +9,36 @@ import type { AgentState, Bucket, PoolRec } from './state.ts'
 const BUCKET_MS = 5 * 60_000
 const DAY = 86_400_000
 /** Tokens that are not launches: stablecoins, wrapped majors and tokenized stocks are skipped. */
-const SKIP = new Set([ADDR.weth, ADDR.usdg].map((a) => a.toLowerCase()))
+const SKIP = new Set([ADDR.weth, ADDR.stable].map((a) => a.toLowerCase()))
 /** Only the standard launch tier for now: hookless, native ETH, 1% fee. */
-export const LAUNCH_FEE = 10000
 
-const V3_FACTORY = '0x1f7d7550b1b028f7571e69a784071f0205fd2efa' as const
 const v3Abi = parseAbi([
   'function getPool(address, address, uint24) view returns (address)',
   'function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16, uint16, uint16, uint8, bool)',
-  'function token0() view returns (address)',
-])
+  'function token0() view returns (address)', 'function liquidity() view returns (uint128)'])
 let usdPools: Address[] | undefined
 
-/** ETH/USD as the median of the Uniswap v3 WETH/USDG pools (three direct reads, no log scans). */
+/** Native/USD from the deepest Uniswap v3 wrapped-native/stable pool (direct reads, no log scans). */
 export async function refreshEthUsd(s: AgentState) {
+  const u = NET.usd
   if (!usdPools) {
-    const found = await Promise.all([100, 500, 3000].map((fee) => pub.readContract({ address: V3_FACTORY, abi: v3Abi, functionName: 'getPool', args: [ADDR.weth, ADDR.usdg, fee] })))
+    const found = await Promise.all(u.fees.map((fee) => pub.readContract({ address: u.v3Factory, abi: v3Abi, functionName: 'getPool', args: [ADDR.weth, ADDR.stable, fee] })))
     usdPools = found.filter((a) => a !== ETH)
   }
-  const px: number[] = []
+  let best = { usd: 0, L: 0n }
   for (const pool of usdPools) {
-    const [s0, t0] = await Promise.all([
+    const [s0, t0, L] = await Promise.all([
       pub.readContract({ address: pool, abi: v3Abi, functionName: 'slot0' }),
       pub.readContract({ address: pool, abi: v3Abi, functionName: 'token0' }),
+      pub.readContract({ address: pool, abi: v3Abi, functionName: 'liquidity' }),
     ])
+    if (L === 0n) continue // an empty pool's price is meaningless
     const P = (Number(s0[0]) / 2 ** 96) ** 2
-    const usd = t0.toLowerCase() === ADDR.weth.toLowerCase() ? P * 1e12 : 1e12 / P
-    if (usd > 300 && usd < 50_000) px.push(usd)
+    const scale = 10 ** (18 - u.stableDecimals)
+    const usd = t0.toLowerCase() === ADDR.weth.toLowerCase() ? P * scale : scale / P
+    if (usd > u.min && usd < u.max && L > best.L) best = { usd, L }
   }
-  if (px.length) s.ethUsd = px.sort((a, b) => a - b)[Math.floor(px.length / 2)]
+  if (best.usd) s.ethUsd = best.usd
 }
 
 type AnyFilter = { event?: (typeof poolManagerEvents)[number]; events?: typeof poolManagerEvents; args?: Record<string, unknown> }
@@ -74,7 +75,7 @@ export async function startCursor(s: AgentState) {
 
 type InitArgs = { id: Hex; currency0: Address; currency1: Address; fee: number; tickSpacing: number; hooks: Address; sqrtPriceX96: bigint; tick: number }
 /** Hookless, native ETH, 1% fee, not a stablecoin or wrapped major. */
-const isLaunchPool = (a: InitArgs) => a.hooks === ETH && a.currency0 === ETH && a.fee === LAUNCH_FEE && !SKIP.has(a.currency1.toLowerCase())
+const isLaunchPool = (a: InitArgs) => a.hooks === ETH && a.currency0 === ETH && NET.launchFees.includes(a.fee) && !SKIP.has(a.currency1.toLowerCase())
 
 let span = 20_000n
 const MAX_SPAN = 120_000n

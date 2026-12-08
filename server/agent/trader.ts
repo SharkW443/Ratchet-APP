@@ -4,7 +4,7 @@
 // with its balance replaced by the paper balance, then booked at the simulated amounts;
 // later actions (fills, collects, exits) are booked from exact pool math and live quotes.
 import { decodeEventLog, toHex, type Address, type Hex } from 'viem'
-import { ADDR, DEAD, ETH, erc20Abi, positionManagerAbi, pub, robinhood, stateViewAbi, treasury, wallet } from './chain.ts'
+import { ADDR, chainDef, DEAD, ETH, erc20Abi, positionManagerAbi, pub, stateViewAbi, treasury, wallet } from './chain.ts'
 import { ethBalanceCall } from './checks.ts'
 import { CONFIG } from './config.ts'
 import { amount1For, amountsFor, ceilTick, feesOwed, floorTick, liquidityFor1, liquidityForAmounts, priceFromSqrt, sqrtAtTick, tickForPrice } from './math.ts'
@@ -52,7 +52,7 @@ export class Exec {
     let gasWei = 0n
     for (let i = 0; i < txs.length; i++) {
       const t = txs[i]
-      const hash = await wallet!.sendTransaction({ account: treasury!, chain: robinhood, to: t.to, data: t.data, value: t.value, gas: (own[i].gasUsed * 14n) / 10n + 60_000n })
+      const hash = await wallet!.sendTransaction({ account: treasury!, chain: chainDef, to: t.to, data: t.data, value: t.value, gas: (own[i].gasUsed * 14n) / 10n + 60_000n })
       hashes.push(hash)
       const rc = await pub.waitForTransactionReceipt({ hash, timeout: 180_000 })
       gasWei += rc.gasUsed * rc.effectiveGasPrice

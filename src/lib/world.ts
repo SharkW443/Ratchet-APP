@@ -1,5 +1,5 @@
 // The agent's world as the dashboard sees it: what the server sends from /api/state
-// (server/agent/view.ts builds it from live Robinhood Chain data), plus the helpers
+// (server/agent/view.ts builds it per chain from live chain data; server/hub.ts merges them), plus the helpers
 // that value positions from it. Prices are USD per token.
 
 import type { ChainId } from './chains'
@@ -177,6 +177,15 @@ export interface AgentEvent {
 }
 
 export interface LiveInfo {
+  chain: ChainId
+  chainName: string
+  /** Gas coin: ETH or HYPE. */
+  native: string
+  explorer: string
+  /** $RATCH trades on this chain; on the others fees wait for the bridge. */
+  ratchChain: boolean
+  /** Every chain's own status, when more than one runs. */
+  chains?: LiveInfo[]
   mode: 'live' | 'paper'
   paused: boolean
   wallet: string | null

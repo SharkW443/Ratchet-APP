@@ -9,7 +9,7 @@ import { useWorld } from '../lib/store'
 import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, pendingFees, totalFees, treasuryValue, type Position, type World } from '../lib/world'
 
 const STEPS = [
-  { icon: Radar, title: 'Watch', text: 'Every new Uniswap v4 pool on Robinhood Chain, read straight from the chain as it is created.' },
+  { icon: Radar, title: 'Watch', text: 'Every new Uniswap v4 pool on Robinhood Chain and Elysium, read straight from each chain as it is created.' },
   { icon: ScanSearch, title: 'Screen', text: 'Six safety gates, including a real buy-and-sell simulation, then a 0–100 score from volume, holders, buyer flow, liquidity and fee yield. Claude reviews every entry.' },
   { icon: Droplets, title: 'Provide', text: 'At launch it buys some supply and lays it out in up-only rungs that sell into ETH as the price climbs; older pools get a two-sided range.' },
   { icon: Flame, title: 'Burn', text: `Every few hours it collects the trading fees, buys ${TOKEN} and sends it to the burn address.` },

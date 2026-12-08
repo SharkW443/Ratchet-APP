@@ -1,10 +1,10 @@
 // npm run selftest
-// Runs the agent's whole position lifecycle against current Robinhood Chain state with
+// Runs the agent's whole position lifecycle against current chain state (CHAIN=robinhood|elysium) with
 // eth_simulateV1: buy a live token, approve, mint up-only rungs and a two-sided range,
-// collect, burn, sell back. Uses a throwaway address with a simulated ETH balance, so it
+// collect, burn, sell back. Uses a throwaway address with a simulated native balance, so it
 // needs no key and spends nothing. Exits non-zero if any step reverts.
 import { decodeEventLog, formatEther, parseEther, type Address, type Hex } from 'viem'
-import { ADDR, ETH, erc20Abi, poolManagerEvents, positionManagerAbi, pub } from './agent/chain.ts'
+import { ADDR, ETH, erc20Abi, NET, poolManagerEvents, positionManagerAbi, pub } from './agent/chain.ts'
 import { amountsFor, floorTick, liquidityFor1, liquidityForAmounts, priceFromSqrt, sqrtAtTick, tickForPrice } from './agent/math.ts'
 import { approvalTxs, balanceOfCall, burnTx, collectTx, mintTx, poolId, quoteExactIn, simulate, slippageMin, slot0, swapTx, type PoolKey } from './agent/v4.ts'
 
@@ -12,20 +12,30 @@ const ME: Address = '0x7e57000000000000000000000000000000007e57'
 
 async function findActivePool(): Promise<PoolKey> {
   const latest = await pub.getBlockNumber()
-  const init = await pub.getLogs({ address: ADDR.poolManager, event: poolManagerEvents[0], args: { currency0: ETH }, fromBlock: latest - 200_000n, toBlock: latest })
+  const init = await pub.getLogs({ address: ADDR.poolManager, event: poolManagerEvents[0], args: { currency0: ETH }, fromBlock: latest - 400_000n, toBlock: latest })
   const keys = new Map<Hex, PoolKey>()
   for (const l of init) {
     const a = l.args
-    if (a.hooks !== ETH || a.fee !== 10000) continue
+    if (a.hooks !== ETH || !NET.launchFees.includes(a.fee!)) continue
     keys.set(a.id!, { currency0: ETH, currency1: a.currency1!, fee: a.fee!, tickSpacing: a.tickSpacing!, hooks: ETH })
   }
-  const swaps = await pub.getLogs({ address: ADDR.poolManager, event: poolManagerEvents[1], args: { id: [...keys.keys()].slice(0, 100) }, fromBlock: latest - 3_000n, toBlock: latest })
   const n = new Map<Hex, number>()
-  for (const s of swaps) n.set(s.args.id!, (n.get(s.args.id!) ?? 0) + 1)
-  const best = [...n.entries()].sort((a, b) => b[1] - a[1])[0]
-  if (!best) throw new Error('no active hookless 1% ETH pool found in the last ~6h')
-  console.log(`pool ${best[0]} (${best[1]} swaps in the last 3k blocks)`)
-  return keys.get(best[0])!
+  const all = [...keys.keys()]
+  for (let i = 0; i < all.length; i += 100) {
+    const swaps = await pub.getLogs({ address: ADDR.poolManager, event: poolManagerEvents[1], args: { id: all.slice(i, i + 100) }, fromBlock: latest - 30_000n, toBlock: latest })
+    for (const s of swaps) n.set(s.args.id!, (n.get(s.args.id!) ?? 0) + 1)
+  }
+  // busiest first, skipping drained pools (price pinned at a tick limit, no liquidity, or no quote)
+  for (const [id, count] of [...n.entries()].sort((a, b) => b[1] - a[1])) {
+    const key = keys.get(id)!
+    const s0 = await slot0(id)
+    if (s0.liquidity === 0n || Math.abs(s0.tick) > 800_000) continue
+    const ok = await quoteExactIn(key, true, parseEther(NET.native === 'ETH' ? '0.01' : '0.25')).then(() => true, () => false)
+    if (!ok) continue
+    console.log(`pool ${id} (${count} swaps in the last 30k blocks)`)
+    return key
+  }
+  throw new Error(`no active hookless ${NET.native} launch pool found on ${NET.name} recently`)
 }
 
 function check(label: string, r: { status: boolean; error?: string; gasUsed: bigint }) {
@@ -43,14 +53,15 @@ async function main() {
   ])
   const s0 = await slot0(id)
   const price = priceFromSqrt(s0.sqrtP, decimals)
-  console.log(`${symbol}: ${price.toExponential(4)} ETH, tick ${s0.tick}, fee ${key.fee}, spacing ${key.tickSpacing}`)
+  console.log(`${symbol}: ${price.toExponential(4)} ${NET.native}, tick ${s0.tick}, fee ${key.fee}, spacing ${key.tickSpacing}`)
 
   // 1. buy
-  const ethIn = parseEther('0.01')
+  const SIZE = NET.native === 'ETH' ? '0.01' : '0.25'
+  const ethIn = parseEther(SIZE)
   const quoted = await quoteExactIn(key, true, ethIn)
   const buy = swapTx(key, true, ethIn, slippageMin(quoted))
   const r1 = await simulate(ME, [buy, balanceOfCall(token, ME)], { [ME]: { balance: parseEther('5') } })
-  check('buy 0.01 ETH', r1[0])
+  check(`buy ${SIZE} ${NET.native}`, r1[0])
   const bought = BigInt(r1[1].returnData)
   console.log(`     quoted ${quoted}, received ${bought} ${symbol}`)
   if (!r1[0].status) return
@@ -68,7 +79,7 @@ async function main() {
   }
   const lo = floorTick(tickForPrice(price * 1.8, decimals), key.tickSpacing)
   const hi = floorTick(tickForPrice(price / 1.8, decimals), key.tickSpacing) + key.tickSpacing
-  const ethSide = parseEther('0.005')
+  const ethSide = ethIn / 2n
   const Lr = (liquidityForAmounts(s0.sqrtP, lo, hi, ethSide, half) * 99n) / 100n
   const need = amountsFor(s0.sqrtP, lo, hi, Lr)
   const approvals = await approvalTxs(token, ME)
@@ -94,11 +105,12 @@ async function main() {
 
   // 3. sell everything back
   const sellQuote = await quoteExactIn(key, false, bought).catch(() => 0n)
-  const sell = swapTx(key, false, after, 0n)
+  // the pool trades between simulations (0.1s blocks); leave room for a slightly smaller buy
+  const sell = swapTx(key, false, (after * 99n) / 100n, 0n)
   const r3 = await simulate(ME, [buy, ...approvals, mintAll, burn, sell], { [ME]: { balance: parseEther('5') } })
-  check('sell back to ETH', r3[r3.length - 1])
+  check(`sell back to ${NET.native}`, r3[r3.length - 1])
   const bal = await pub.getBalance({ address: ME })
-  console.log(`     sell quote for the full buy: ${formatEther(sellQuote)} ETH; wallet balance unchanged on chain: ${formatEther(bal)} ETH`)
+  console.log(`     sell quote for the full buy: ${formatEther(sellQuote)} ${NET.native}; wallet balance unchanged on chain: ${formatEther(bal)} ${NET.native}`)
   console.log(process.exitCode ? '\nSELFTEST FAILED' : '\nSELFTEST PASSED')
 }
 

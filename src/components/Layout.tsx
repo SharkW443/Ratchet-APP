@@ -4,6 +4,7 @@ import { Flame } from 'lucide-react'
 import { APP_NAME, LAUNCH_URL, LAUNCH_VENUE, TOKEN, X_URL } from '../lib/config'
 import { CHAINS } from '../lib/chains'
 import { fmtUsd } from '../lib/format'
+import type { LiveInfo } from '../lib/world'
 import { useFeedStatus, useWorld } from '../lib/store'
 import { Toaster } from './ui'
 
@@ -96,14 +97,15 @@ function StatusBar() {
     text = 'Agent offline: cannot reach the agent server. Figures below are from the last update.'
     tone = 'text-down'
   } else if (!live) text = 'Connecting to the agent…'
-  else if (live.mode === 'paper' && live.liveBlocked) {
-    text = `Live mode was refused, so the agent is running in paper mode and moves no funds: ${live.liveBlocked}.`
-    tone = 'text-down'
-  } else if (live.mode === 'paper')
-    text = `Paper mode: the agent reads Robinhood Chain live and simulates every trade on current chain state. No funds move until it is switched to live.${live.paused ? ' New entries are paused.' : ''}`
   else {
-    text = `Live on Robinhood Chain with real funds, capped at ${fmtUsd(live.caps.totalUsd)} in positions and ${fmtUsd(live.caps.positionUsd)} per position.${live.paused ? ' New entries are paused by the operator.' : ''}`
-    tone = live.paused ? 'text-accent' : 'text-ink'
+    const chains = live.chains?.length ? live.chains : [live]
+    const one = (c: LiveInfo) =>
+      c.mode === 'live'
+        ? `${c.chainName}: live, real funds, capped at ${fmtUsd(c.caps.totalUsd)} (${fmtUsd(c.caps.positionUsd)} a position)${c.paused ? ', new entries paused' : ''}`
+        : `${c.chainName}: paper mode${c.liveBlocked ? ` (live refused: ${c.liveBlocked})` : ''}, every trade simulated on current chain state, no funds move${c.paused ? ', new entries paused' : ''}`
+    text = chains.map(one).join(' · ')
+    if (chains.some((c) => c.liveBlocked)) tone = 'text-down'
+    else if (chains.some((c) => c.mode === 'live')) tone = chains.some((c) => c.paused) ? 'text-accent' : 'text-ink'
   }
   return <div className={`border-b border-line bg-card px-4 py-2 text-center text-[12px] ${tone}`}>{text}</div>
 }

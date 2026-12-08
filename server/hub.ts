@@ -1,0 +1,158 @@
+// Runs one agent process per chain (server/worker.ts) and merges their state into the
+// single view the dashboard reads. Chains: AGENT_CHAINS (default robinhood,elysium).
+import { fork, type ChildProcess } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+type Obj = Record<string, any>
+export type ChainKey = 'robinhood' | 'elysium'
+const KNOWN: ChainKey[] = ['robinhood', 'elysium']
+export const CHAINS: ChainKey[] = (process.env.AGENT_CHAINS || 'robinhood,elysium')
+  .split(',')
+  .map((x) => x.trim().toLowerCase())
+  .filter((x): x is ChainKey => (KNOWN as string[]).includes(x))
+const RATCH_CHAIN: ChainKey = process.env.RATCH_CHAIN === 'elysium' ? 'elysium' : 'robinhood'
+const WORKER = fileURLToPath(new URL('./worker.ts', import.meta.url))
+
+interface Worker {
+  chain: ChainKey
+  proc?: ChildProcess
+  world?: Obj
+  restarts: number
+  pending: Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>
+}
+
+const workers = new Map<ChainKey, Worker>()
+let seq = 0
+
+function spawn(w: Worker) {
+  const proc = fork(WORKER, [], { env: { ...process.env, CHAIN: w.chain }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
+  w.proc = proc
+  const tag = `[${w.chain}] `
+  const pipe = (from: NodeJS.ReadableStream | null, to: NodeJS.WriteStream) => {
+    let buf = ''
+    from?.on('data', (d: Buffer) => {
+      buf += d.toString()
+      const lines = buf.split('\n')
+      buf = lines.pop() ?? ''
+      for (const l of lines) to.write(tag + l + '\n')
+    })
+  }
+  pipe(proc.stdout, process.stdout)
+  pipe(proc.stderr, process.stderr)
+  proc.on('message', (m: Obj) => {
+    if (m?.type === 'world') w.world = m.world
+    else if (m?.type === 'result') {
+      const p = w.pending.get(m.id)
+      if (!p) return
+      clearTimeout(p.timer)
+      w.pending.delete(m.id)
+      if (m.ok) p.resolve(m.value)
+      else p.reject(new Error(m.error))
+    }
+  })
+  proc.on('exit', (code) => {
+    for (const p of w.pending.values()) {
+      clearTimeout(p.timer)
+      p.reject(new Error(`the ${w.chain} agent restarted`))
+    }
+    w.pending.clear()
+    w.proc = undefined
+    const wait = Math.min(60_000, 2_000 * 2 ** Math.min(5, w.restarts++))
+    console.error(`${tag}agent exited (${code}); restarting in ${wait / 1000}s`)
+    setTimeout(() => spawn(w), wait)
+  })
+}
+
+export function startAgents() {
+  for (const chain of CHAINS) {
+    const w: Worker = { chain, restarts: 0, pending: new Map() }
+    workers.set(chain, w)
+    spawn(w)
+  }
+}
+
+/** Run an admin action on one chain, or on every chain when none is given. */
+export async function adminAction(action: string, chain?: string, args: { amount?: number } = {}) {
+  const targets = chain ? [workers.get(chain as ChainKey)].filter(Boolean) : [...workers.values()]
+  if (!targets.length) throw new Error(`unknown chain ${chain}; running: ${CHAINS.join(', ')}`)
+  if ((action === 'feesSent' || action === 'feesArrived') && !chain) throw new Error('name the chain for fee transfers')
+  const out: Obj = {}
+  for (const w of targets as Worker[]) {
+    if (!w.proc) {
+      out[w.chain] = { error: 'agent is restarting' }
+      continue
+    }
+    const id = ++seq
+    // exitAll may close several positions, one transaction each
+    const ms = action === 'exitAll' ? 15 * 60_000 : 60_000
+    out[w.chain] = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        w.pending.delete(id)
+        reject(new Error(`the ${w.chain} agent did not answer`))
+      }, ms)
+      w.pending.set(id, { resolve, reject, timer })
+      w.proc!.send({ type: 'admin', id, action, args })
+    }).catch((e: Error) => ({ error: e.message }))
+  }
+  return out
+}
+
+export function health() {
+  const chains = CHAINS.map((c) => {
+    const live = workers.get(c)?.world?.live
+    return { chain: c, mode: live?.mode ?? 'starting', lastTickAt: live?.lastTickAt ?? 0, error: live?.lastError ?? null, liveBlocked: live?.liveBlocked ?? null }
+  })
+  return { ok: chains.every((c) => Date.now() - c.lastTickAt < 5 * 60_000), chains }
+}
+
+const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0)
+
+/** One dashboard state for every chain: ids are already chain-prefixed by each worker. */
+export function mergedWorld(): Obj {
+  const ws = CHAINS.map((c) => workers.get(c)?.world).filter(Boolean) as Obj[]
+  if (!ws.length) return { starting: true }
+  if (ws.length === 1) return { ...ws[0], live: { ...ws[0].live, chains: [ws[0].live] } }
+  const ratchW = ws.find((w) => w.live?.chain === RATCH_CHAIN) ?? ws[0]
+  const tokens = Object.assign({}, ...ws.map((w) => w.tokens))
+  const positions = Object.assign({}, ...ws.map((w) => w.positions))
+  const feeHours: Record<string, number> = {}
+  for (const w of ws) for (const [h, v] of Object.entries(w.feeHours ?? {})) feeHours[h] = (feeHours[h] ?? 0) + Number(v)
+  const lives = ws.map((w) => w.live)
+  const allLive = lives.every((l) => l.mode === 'live')
+  return {
+    now: Date.now(),
+    startedAt: Math.min(...ws.map((w) => w.startedAt)),
+    tokens,
+    tokenOrder: Object.values(tokens as Record<string, Obj>).sort((a, b) => a.discoveredAt - b.discoveredAt).map((t) => t.id),
+    positions,
+    positionOrder: Object.values(positions as Record<string, Obj>).sort((a, b) => a.openedAt - b.openedAt).map((p) => p.id),
+    buybacks: ws.flatMap((w) => w.buybacks).sort((a, b) => b.t - a.t),
+    events: ws.flatMap((w) => w.events).sort((a, b) => b.t - a.t).slice(0, 900),
+    treasury: { startUsd: sum(ws.map((w) => w.treasury.startUsd || 0)), idleUsd: sum(ws.map((w) => w.treasury.idleUsd || 0)) },
+    ratch: ratchW.ratch,
+    feeHours,
+    scanned: sum(ws.map((w) => w.scanned)),
+    candidates: sum(ws.map((w) => w.candidates)),
+    rejectedByGate: sum(ws.map((w) => w.rejectedByGate)),
+    rejectedByScore: sum(ws.map((w) => w.rejectedByScore)),
+    rejectedByLiquidity: sum(ws.map((w) => w.rejectedByLiquidity)),
+    rejectedByCapacity: sum(ws.map((w) => w.rejectedByCapacity)),
+    pairsChecked: 0,
+    lastCollect: Math.max(...ws.map((w) => w.lastCollect || 0)),
+    cycle: Math.max(...ws.map((w) => w.cycle || 0)),
+    seq: 0,
+    live: {
+      ...ratchW.live,
+      mode: allLive ? 'live' : 'paper',
+      paused: lives.every((l) => l.paused),
+      feeVaultUsd: sum(lives.map((l) => l.feeVaultUsd)),
+      caps: { totalUsd: sum(lives.map((l) => l.caps.totalUsd)), positionUsd: Math.max(...lives.map((l) => l.caps.positionUsd)) },
+      review: lives.some((l) => l.review),
+      lastTickAt: Math.min(...lives.map((l) => l.lastTickAt)),
+      lastError: lives.map((l) => l.lastError && `${l.chainName}: ${l.lastError}`).filter(Boolean).join(' · ') || null,
+      liveBlocked: lives.map((l) => l.liveBlocked && `${l.chainName}: ${l.liveBlocked}`).filter(Boolean).join(' · ') || null,
+      watching: sum(lives.map((l) => l.watching)),
+      chains: lives,
+    },
+  }
+}

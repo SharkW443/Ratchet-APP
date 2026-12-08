@@ -9,7 +9,7 @@ type AgentEvent = Obj
 type Buyback = Obj
 type World = Obj
 import { POLICY, type Gates, type Signals } from '../../src/lib/policy.ts'
-import { treasury } from './chain.ts'
+import { NET, treasury } from './chain.ts'
 import { CONFIG } from './config.ts'
 import { activeLiquidityEth } from './market.ts'
 import { priceFromTick, units } from './math.ts'
@@ -17,10 +17,23 @@ import { agent } from './agent.ts'
 import { actor, isLive, liveBlocked } from './trader.ts'
 import type { PoolRec, PosRec } from './state.ts'
 
+const CH = CONFIG.chain
+// ids are prefixed by chain: the same pool id or token address can exist on both chains
+const short = CH === 'robinhood' ? 'rh' : 'ely'
+const tid = (poolId: string) => `${short}-${poolId}`
+const pid = (id: string) => `${short}-${id}`
+
 const NO_GATES: Gates = { verified: false, noMint: false, canSell: false, lowTax: false, lpSafe: false, deployerClean: true }
 const hash = (s: string) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0 }
 
 export interface LiveInfo {
+  chain: string
+  chainName: string
+  /** Gas coin of the chain: ETH or HYPE. */
+  native: string
+  explorer: string
+  /** RATCH trades on this chain; elsewhere fees wait for the bridge. */
+  ratchChain: boolean
   mode: 'live' | 'paper'
   paused: boolean
   wallet: string | null
@@ -52,12 +65,12 @@ function tokenOf(p: PoolRec, E: number, full: boolean): Token {
   const history: PricePoint[] = keep.map((b) => ({ t: b.t, p: b.p * E, v: b.v * E }))
   const sig = { ...signalsOf(p, E), ageH: (Date.now() - p.createdAt) / 3_600_000 }
   return {
-    id: p.id, symbol: p.symbol, name: p.name, chain: 'robinhood', address: p.token, deployer: p.creator,
+    id: tid(p.id), symbol: p.symbol, name: p.name, chain: CH, address: p.token, deployer: p.creator,
     launchedAt: p.createdAt, discoveredAt: p.createdAt, artSeed: hash(p.token), price: p.price * E, history,
     signals: sig, gates: p.gates ?? NO_GATES,
     factors: p.factors ?? { volume: 0, holders: 0, flow: 0, liquidity: 0, attention: 0, yield: 0 },
     score: p.score ?? 0, verdict: p.verdict === 'entered' ? 'entered' : 'rejected', reason: p.reason ?? '',
-    positionId: p.positionId, rugged: p.rugged, checks: p.checks, review: p.review,
+    positionId: p.positionId ? pid(p.positionId) : undefined, rugged: p.rugged, checks: p.checks, review: p.review,
   }
 }
 
@@ -73,7 +86,7 @@ function positionOf(pos: PosRec, p: PoolRec, E: number, mine: number): Position 
   const range = pos.strategy === 'range'
   const liqUsd = activeLiquidityEth(p) * E
   return {
-    id: pos.id, tokenId: pos.poolId, chain: 'robinhood', dex: 'Uniswap v4', strategy: pos.strategy, kind: 'join', pair: 'ETH',
+    id: pid(pos.id), tokenId: tid(pos.poolId), chain: CH, dex: 'Uniswap v4', strategy: pos.strategy, kind: 'join', pair: NET.native,
     poolAddress: pos.poolId, volShare: 1, rivalLiq: Math.max(0, liqUsd - mine),
     venue: { kind: 'join', joinApr: 0 }, feeTier: p.fee / 1e6, openedAt: pos.openedAt, closedAt: pos.closedAt, status: pos.status,
     scoreAtEntry: pos.scoreAtEntry, score: pos.score, thesis: pos.thesis, depositedUsd: pos.depositedUsd,
@@ -99,20 +112,22 @@ export function buildWorld(): LiveWorld {
     const pos = st.positions[id]
     const p = st.pools[pos.poolId]
     if (!p) continue
-    tokens[p.id] = tokenOf(p, E, true)
+    tokens[tid(p.id)] = tokenOf(p, E, true)
     const mineEst = pos.status === 'active' ? pos.depositedUsd : 0
-    positions[id] = positionOf(pos, p, E, mineEst)
+    positions[pid(id)] = positionOf(pos, p, E, mineEst)
   }
   const decided = Object.values(st.pools)
-    .filter((p) => p.verdict === 'rejected' && !tokens[p.id])
+    .filter((p) => p.verdict === 'rejected' && !tokens[tid(p.id)])
     .sort((a, b) => (b.firstVerdictAt ?? 0) - (a.firstVerdictAt ?? 0))
     .slice(0, 100)
-  for (const p of decided) tokens[p.id] = tokenOf(p, E, false)
+  for (const p of decided) tokens[tid(p.id)] = tokenOf(p, E, false)
   const tokenOrder = Object.values(tokens).sort((a, b) => a.discoveredAt - b.discoveredAt).map((t) => t.id)
   // newest first, as the dashboard expects; rejections never push real decisions out
   const kept = [...st.events.filter((e) => e.kind !== 'reject').slice(-400), ...st.events.filter((e) => e.kind === 'reject').slice(-200)]
-  const events: AgentEvent[] = kept.sort((a, b) => b.t - a.t).map((e) => ({ ...e, chain: 'robinhood' }))
-  const buybacks: Buyback[] = [...st.buybacks].reverse().map((b) => ({ id: b.id, t: b.t, usd: b.usd, ratch: b.ratch, price: b.price, positions: b.positions, tx: b.tx }))
+  const events: AgentEvent[] = kept
+    .sort((a, b) => b.t - a.t)
+    .map((e) => ({ ...e, id: pid(String(e.id)), tokenId: e.tokenId ? tid(e.tokenId) : undefined, positionId: e.positionId ? pid(e.positionId) : undefined, chain: CH }))
+  const buybacks: Buyback[] = [...st.buybacks].reverse().map((b) => ({ id: pid(b.id), t: b.t, usd: b.usd, ratch: b.ratch, price: b.price, positions: b.positions, tx: b.tx }))
   const feeEth = Number(BigInt(st.feeEth)) / 1e18
   const balEth = isLive() ? Number(agent.walletWei) / 1e18 : Number(BigInt(st.paperEth)) / 1e18
   const idleEth = Math.max(0, balEth - feeEth)
@@ -120,7 +135,7 @@ export function buildWorld(): LiveWorld {
   return {
     now: Date.now(),
     startedAt: st.startedAt,
-    tokens, tokenOrder, positions, positionOrder: st.positionOrder.filter((id) => positions[id]),
+    tokens, tokenOrder, positions, positionOrder: st.positionOrder.map(pid).filter((id) => positions[id]),
     buybacks, events,
     treasury: { startUsd: st.startUsd, idleUsd: idleEth * E },
     ratch: { supply0: r?.supply ?? 0, burned: r?.burned ?? 0, price: r?.price ?? 0, L: 0, history: r?.history ?? [] },
@@ -132,6 +147,11 @@ export function buildWorld(): LiveWorld {
     rejectedByLiquidity: st.counters.rejectedByLiquidity, rejectedByCapacity: st.counters.rejectedByCapacity,
     pairsChecked: 0, lastCollect: st.lastCollect, cycle: st.cycle, seq: st.seq,
     live: {
+      chain: CH,
+      chainName: NET.name,
+      native: NET.native,
+      explorer: NET.explorer,
+      ratchChain: CONFIG.chain === CONFIG.ratchChain,
       mode: isLive() ? 'live' : 'paper',
       paused: st.paused,
       wallet: treasury?.address ?? null,

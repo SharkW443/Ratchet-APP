@@ -79,10 +79,10 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <P>
-          The agent reads the Uniswap v4 PoolManager on Robinhood Chain directly: every <B>Initialize</B> (a new pool), every <B>Swap</B> and every <B>ModifyLiquidity</B>. It sees a new pool in the block it is created, before it shows up on any screener, and it rebuilds each pool’s liquidity from its events, so a liquidity pull is caught the moment it happens. For now it trades hookless TOKEN/ETH pools at the 1% tier, where most launches on the chain happen.
+          The agent runs on two chains, Robinhood Chain and Elysium, with one process and one treasury wallet per chain. On each it reads the Uniswap v4 PoolManager directly: every <B>Initialize</B> (a new pool), every <B>Swap</B> and every <B>ModifyLiquidity</B>. It sees a new pool in the block it is created, before it shows up on any screener, and it rebuilds each pool’s liquidity from its events, so a liquidity pull is caught the moment it happens. It trades hookless pools against the chain’s gas coin: TOKEN/ETH at 1% on Robinhood Chain, TOKEN/HYPE at 0.5% and 1% on Elysium. Pools run by a launchpad hook are not traded yet.
         </P>
         <P>
-          A pool is then watched for {POLICY.observeMinutes} minutes of trading before it is scored. It needs at least {fmtUsd(POLICY.minLiquidityUsd)} of exit liquidity, counted as twice the ETH actually in the pool, so launch supply parked above the price does not count. Launch-stage tokens are scored as soon as that window closes, which is what makes the up-only range below possible.
+          A pool is then watched for {POLICY.observeMinutes} minutes of trading before it is scored. It needs at least {fmtUsd(POLICY.minLiquidityUsd)} of exit liquidity, counted as twice the ETH or HYPE actually in the pool, so launch supply parked above the price does not count. Launch-stage tokens are scored as soon as that window closes, which is what makes the up-only range below possible.
         </P>
       </>
     ),
@@ -228,7 +228,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <P>
-          Every {POLICY.collectEveryHours} hours the agent collects the fees from its open positions; fees paid in the token are sold for ETH. The ETH buys {TOKEN} in its pool, and the router sends it straight to the burn address in the same transaction. Each buyback is in the burn log with its transaction. Until {TOKEN}’s address is configured, fees wait in a fee vault that is kept apart from the principal and shown on the dashboard; the first buyback spends all of it.
+          Every {POLICY.collectEveryHours} hours the agent collects the fees from its open positions; fees paid in the token are sold for ETH. The ETH buys {TOKEN} in its pool, and the router sends it straight to the burn address in the same transaction. Each buyback is in the burn log with its transaction. Until {TOKEN}’s address is configured, fees wait in a fee vault that is kept apart from the principal and shown on the dashboard; the first buyback spends all of it. {TOKEN} trades on Robinhood Chain, so fees earned on Elysium (in HYPE) wait in Elysium’s vault until they are bridged to Robinhood Chain; each transfer is logged, and they burn with the next buyback there.
         </P>
         <P>
           Fees never go back into the treasury and none go to the team. The principal stays in the treasury and keeps working; what it earns is spent entirely on {TOKEN}.

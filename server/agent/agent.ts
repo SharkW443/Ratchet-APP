@@ -1,7 +1,7 @@
 // The agent loop: read the chain, score new pools, enter, manage, collect, buy back RATCH.
 import { formatEther, parseEther, type Address } from 'viem'
 import { checkGates, POLICY, rangeHalfWidth, scoreFactors, sizePct, totalScore, upOnlyTopPct, type Gates, type Signals } from '../../src/lib/policy.ts'
-import { ADDR, DEAD, ETH, erc20Abi, poolManagerEvents, pub, treasury } from './chain.ts'
+import { ADDR, DEAD, ETH, erc20Abi, poolManagerEvents, pub, treasury, NET } from './chain.ts'
 import { runChecks, ethBalanceCall } from './checks.ts'
 import { CONFIG } from './config.ts'
 import { activeLiquidityEth, dailyVol, ingest, isDrained, refreshEthUsd, startCursor, windowStats } from './market.ts'
@@ -64,7 +64,7 @@ async function liveGuards() {
     return blockLive(`the private key is for ${treasury.address}, not TREASURY_ADDRESS ${CONFIG.treasuryAddress}`)
   try {
     const id = await pub.getChainId()
-    if (id !== 4663) return blockLive(`RPC_URL is on chain ${id}, not Robinhood Chain (4663)`)
+    if (id !== NET.id) return blockLive(`the RPC is on chain ${id}, not ${NET.name} (${NET.id})`)
     const r = await simulate(treasury.address, [ethBalanceCall(treasury.address)])
     if (!r[0]?.status) throw new Error('the probe call failed')
   } catch (e) {
@@ -109,7 +109,7 @@ async function tick() {
   const st = s()
   try {
     if (st.cycle % 4 === 0 || !st.ethUsd) await refreshEthUsd(st)
-    if (!st.ethUsd) throw new Error('waiting for the ETH/USD price')
+    if (!st.ethUsd) throw new Error(`waiting for the ${NET.native}/USD price`)
     agent.walletWei = await walletEth()
     initBooks()
     // catch up in slices; a long backfill spreads over several ticks
@@ -146,7 +146,7 @@ function initBooks() {
     st.paperEth = w.toString()
   }
   if (!st.startUsd) {
-    const fromEnv = Number(process.env.TREASURY_START_USD)
+    const fromEnv = CONFIG.startUsd
     const bal = isLive() ? agent.walletWei : BigInt(st.paperEth)
     if (fromEnv > 0) st.startUsd = fromEnv
     else if (bal > 0n) st.startUsd = eth(bal) * st.ethUsd
@@ -230,7 +230,7 @@ function capacity(wanted: number): { size: number; why?: string } {
   const size = Math.min(wanted, CONFIG.maxPositionUsd, room, idleUsd - reserve)
   if (size < CONFIG.minPositionUsd) {
     if (room < CONFIG.minPositionUsd) return { size: 0, why: `cap reached: $${Math.round(deployed)} of $${CONFIG.maxTotalUsd} deployed` }
-    return { size: 0, why: `not enough idle ETH above the ${POLICY.reservePct}% reserve` }
+    return { size: 0, why: `not enough idle ${NET.native} above the ${POLICY.reservePct}% reserve` }
   }
   return { size }
 }
@@ -285,7 +285,7 @@ async function evaluatePools() {
       ? { strategy: 'up-only launch range', sizeUsd: Math.round(cap.size), rungs: POLICY.upOnlyRungs, fromPct: POLICY.upOnlyStartPct, toPct: upOnlyTopPct(vol) }
       : { strategy: 'two-sided range', sizeUsd: Math.round(cap.size), halfWidthPct: Math.round(rangeHalfWidth(vol) * 100) }
     let thesis = upOnly
-      ? `Launch entry: bought ${p.symbol} and laid it out in ${POLICY.upOnlyRungs} rungs from +${POLICY.upOnlyStartPct}% to +${upOnlyTopPct(vol)}%; each rung turns into ETH as the price climbs through it.`
+      ? `Launch entry: bought ${p.symbol} and laid it out in ${POLICY.upOnlyRungs} rungs from +${POLICY.upOnlyStartPct}% to +${upOnlyTopPct(vol)}%; each rung turns into ${NET.native} as the price climbs through it.`
       : `Two-sided range of ±${Math.round(rangeHalfWidth(vol) * 100)}% around the price, sized for score ${score}.`
     if (CONFIG.review) {
       try {
@@ -327,7 +327,7 @@ async function enter(p: PoolRec, strategy: 'upOnly' | 'range', sizeUsd: number, 
     base: { tokens: units(o.tokensInLp, p.decimals), eth: eth(o.ethInLp) },
     realizedEth: 0, realizedUsd: 0, collectedUsd: 0, collectedEth: 0, feeTokens: '0', spareTokens: (spare > 0n ? spare : 0n).toString(),
     pendingUsd: 0, feesUsd: 0, scoreAtEntry: score, score, thesis, lastReview: t, rebalances: 0,
-    events: [{ t, kind: 'open', text: strategy === 'upOnly' ? `Bought ${fmt(units(o.tokensBought, p.decimals))} ${p.symbol} for ${spentEth.toFixed(4)} ETH and placed ${o.nfts.length} rungs.` : `Opened a two-sided range with ${spentEth.toFixed(4)} ETH.`, tx: o.hashes[0] }],
+    events: [{ t, kind: 'open', text: strategy === 'upOnly' ? `Bought ${fmt(units(o.tokensBought, p.decimals))} ${p.symbol} for ${spentEth.toFixed(4)} ${NET.native} and placed ${o.nfts.length} rungs.` : `Opened a two-sided range with ${spentEth.toFixed(4)} ${NET.native}.`, tx: o.hashes[0] }],
     txs: o.hashes,
   }
   if (!isLive()) st.paperEth = (BigInt(st.paperEth) - o.ethSpent).toString()
@@ -409,7 +409,7 @@ async function reviewExits(pos: PosRec, p: PoolRec, t: number) {
     for (const n of pos.nfts) {
       if (n.filledAt === undefined && p.tick < n.tickLower) await fillRung(pos, p, pos.nfts.indexOf(n), t)
     }
-    if (pos.nfts.every((n) => n.filledAt !== undefined)) return exit(pos, p, 'All rungs filled: the position is fully in ETH.', t)
+    if (pos.nfts.every((n) => n.filledAt !== undefined)) return exit(pos, p, `All rungs filled: the position is fully in ${NET.native}.`, t)
     if (pos.nfts.every((n) => n.filledAt === undefined) && t - pos.openedAt > POLICY.upOnlyTimeoutH * HOUR && p.tick >= pos.nfts[0].tickUpper) {
       return exit(pos, p, `Timeout: the first rung was not reached in ${POLICY.upOnlyTimeoutH}h.`, t)
     }
@@ -463,8 +463,8 @@ async function fillRung(pos: PosRec, p: PoolRec, i: number, t: number) {
   pos.spareTokens = (BigInt(pos.spareTokens) + c.tokens).toString()
   bookFees(pos, p, c.fee0, c.fee1)
   pos.txs.push(...c.hashes)
-  pos.events.push({ t, kind: 'fill', text: `Rung ${i + 1} filled: withdrew ${n.outEth.toFixed(4)} ETH ($${n.outUsd.toFixed(2)}).`, tx: c.hashes[0] })
-  event({ kind: 'fill', title: `${p.symbol} rung ${i + 1} filled`, detail: `${n.outEth.toFixed(4)} ETH back to the treasury`, tokenId: p.id, positionId: pos.id, tx: c.hashes[0] }, t)
+  pos.events.push({ t, kind: 'fill', text: `Rung ${i + 1} filled: withdrew ${n.outEth.toFixed(4)} ${NET.native} ($${n.outUsd.toFixed(2)}).`, tx: c.hashes[0] })
+  event({ kind: 'fill', title: `${p.symbol} rung ${i + 1} filled`, detail: `${n.outEth.toFixed(4)} ${NET.native} back to the treasury`, tokenId: p.id, positionId: pos.id, tx: c.hashes[0] }, t)
 }
 
 async function exit(pos: PosRec, p: PoolRec, reason: string, t: number, opts: { rebalance?: boolean } = {}) {
@@ -497,7 +497,7 @@ async function exit(pos: PosRec, p: PoolRec, reason: string, t: number, opts: { 
   pos.exitValueUsd = principalEth * st.ethUsd
   pos.pendingUsd = 0
   p.status = 'dropped'
-  pos.events.push({ t, kind: 'exit', text: `${reason} Took out ${principalEth.toFixed(4)} ETH.`, tx: c.hashes[0] ?? sold.hashes[0] })
+  pos.events.push({ t, kind: 'exit', text: `${reason} Took out ${principalEth.toFixed(4)} ${NET.native}.`, tx: c.hashes[0] ?? sold.hashes[0] })
   event({ kind: 'exit', title: `Exited ${p.symbol}`, detail: reason, tokenId: p.id, positionId: pos.id, tx: c.hashes[0] ?? sold.hashes[0] }, t)
   return principalEth
 }
@@ -512,7 +512,7 @@ async function rebalance(pos: PosRec, p: PoolRec, t: number) {
   if (!o.ok || !('nfts' in o)) {
     pos.status = 'exited'
     pos.closedAt = t
-    pos.exitReason = `Re-centre failed, position closed in ETH: ${o.error}`
+    pos.exitReason = `Re-centre failed, position closed in ${NET.native}: ${o.error}`
     pos.exitValueEth = back
     pos.exitValueUsd = back * st.ethUsd
     event({ kind: 'exit', title: `Exited ${p.symbol}`, detail: pos.exitReason, tokenId: p.id, positionId: pos.id }, t)
@@ -551,7 +551,7 @@ async function maybeCollect() {
         pos.feeTokens = '0'
       }
     }
-    pos.events.push({ t, kind: 'collect', text: `Collected fees: ${eth(c.fee0).toFixed(5)} ETH and ${fmt(units(c.fee1, p.decimals))} ${p.symbol}.`, tx: c.hashes[0] })
+    pos.events.push({ t, kind: 'collect', text: `Collected fees: ${eth(c.fee0).toFixed(5)} ${NET.native} and ${fmt(units(c.fee1, p.decimals))} ${p.symbol}.`, tx: c.hashes[0] })
     pos.txs.push(...c.hashes)
   }
 }
@@ -631,8 +631,29 @@ async function maybeBuyback() {
 
 // ---------------------------------------------------------------- admin
 
-export async function adminAction(action: string) {
+export async function adminAction(action: string, args: { amount?: number } = {}) {
   const st = s()
+  if (action === 'feesSent' || action === 'feesArrived') {
+    const amount = Number(args.amount)
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error('amount must be a positive number of the native coin')
+    const wei = toWei(amount)
+    const fee = BigInt(st.feeEth)
+    if (action === 'feesSent') {
+      // The operator moved fees out of the treasury to bridge them to the RATCH chain.
+      if (wei > fee) throw new Error(`only ${eth(fee)} ${NET.native} of fees are in the vault`)
+      st.feeEth = (fee - wei).toString()
+      if (!isLive()) st.paperEth = (BigInt(st.paperEth) - wei).toString()
+      event({ kind: 'buyback', title: `Sent ${amount} ${NET.native} of fees to the bridge`, detail: `Fees earned on ${NET.name}, on their way to ${CONFIG.ratchChain === 'robinhood' ? 'Robinhood Chain' : 'Elysium'} to buy and burn RATCH.` })
+    } else {
+      // Bridged fees arrived in this treasury: they join the vault and burn at the next buyback.
+      if (isLive() && wei > agent.walletWei) throw new Error(`the wallet only holds ${eth(agent.walletWei)} ${NET.native}`)
+      st.feeEth = (fee + wei).toString()
+      if (!isLive()) st.paperEth = (BigInt(st.paperEth) + wei).toString()
+      event({ kind: 'buyback', title: `${amount} ${NET.native} of bridged fees arrived`, detail: 'Fees earned on the other chain; they burn with the next buyback.' })
+    }
+    saveState(st)
+    return { feeVault: eth(st.feeEth) }
+  }
   if (action === 'pause') { st.paused = true; event({ kind: 'reject', title: 'Agent paused', detail: 'No new positions until resumed. Exits still run.' }); return { paused: true } }
   if (action === 'resume') { st.paused = false; event({ kind: 'enter', title: 'Agent resumed', detail: 'Looking for new pools again.' }); return { paused: false } }
   if (action === 'exitAll') {

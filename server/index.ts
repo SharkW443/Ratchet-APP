@@ -14,9 +14,9 @@ import { gzipSync } from 'node:zlib'
 import Anthropic from '@anthropic-ai/sdk'
 import type { BetaMessageParam, BetaToolUnion } from '@anthropic-ai/sdk/resources/beta/messages/messages'
 import { AGENT_MODEL, AGENT_TOOLS, SYSTEM_PROMPT } from '../src/lib/agentSpec.ts'
-import { adminAction, agent as onchain, startAgent } from './agent/agent.ts'
-import { CONFIG } from './agent/config.ts'
-import { buildWorld } from './agent/view.ts'
+import { adminAction, health, mergedWorld, startAgents } from './hub.ts'
+
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || ''
 
 const PORT = Number(process.env.PORT ?? 8787)
 const DIST = fileURLToPath(new URL('../dist/', import.meta.url))
@@ -116,13 +116,13 @@ function serveStatic(req: IncomingMessage, res: ServerResponse) {
 
 let cached: { at: number; gz: Buffer } | undefined
 function state(req: IncomingMessage, res: ServerResponse) {
-  if (!cached || Date.now() - cached.at > 3_000) cached = { at: Date.now(), gz: gzipSync(JSON.stringify(buildWorld())) }
+  if (!cached || Date.now() - cached.at > 3_000) cached = { at: Date.now(), gz: gzipSync(JSON.stringify(mergedWorld())) }
   res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip', 'cache-control': 'no-store' })
   res.end(cached.gz)
 }
 
 function authorized(req: IncomingMessage) {
-  const token = CONFIG.adminToken
+  const token = ADMIN_TOKEN
   const got = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
   if (!token || token.length < 16 || got.length !== token.length) return false
   return timingSafeEqual(Buffer.from(got), Buffer.from(token))
@@ -131,8 +131,8 @@ function authorized(req: IncomingMessage) {
 async function admin(req: IncomingMessage, res: ServerResponse) {
   if (limited(req, 20, 10 * 60_000) || !authorized(req)) return send(res, 401, { error: 'unauthorized' })
   try {
-    const body = (await readJson(req)) as { action?: string }
-    send(res, 200, await adminAction(String(body.action)))
+    const body = (await readJson(req)) as { action?: string; chain?: string; amount?: number }
+    send(res, 200, await adminAction(String(body.action), body.chain, { amount: body.amount }))
   } catch (e) {
     send(res, 400, { error: (e as Error).message })
   }
@@ -145,7 +145,7 @@ createServer((req, res) => {
     return void chat(req, res)
   }
   if (url.pathname === '/api/state') return state(req, res)
-  if (url.pathname === '/api/health') return send(res, 200, { ok: Date.now() - onchain.lastTickAt < 5 * 60_000, mode: onchain.status, lastTickAt: onchain.lastTickAt, error: onchain.s.lastError ?? null })
+  if (url.pathname === '/api/health') return send(res, 200, health())
   if (url.pathname === '/api/admin') {
     if (req.method !== 'POST') return send(res, 405, { error: 'POST only' })
     return void admin(req, res)
@@ -154,5 +154,5 @@ createServer((req, res) => {
   send(res, 405, { error: 'Method not allowed' })
 }).listen(PORT, () => {
   console.log(`Ratchet server on http://localhost:${PORT}`)
-  if (process.env.AGENT_DISABLED !== 'true') void startAgent()
+  if (process.env.AGENT_DISABLED !== 'true') startAgents()
 })

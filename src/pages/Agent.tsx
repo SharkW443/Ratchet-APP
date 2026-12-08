@@ -69,15 +69,17 @@ export function Agent() {
             <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-[13px]">
               <div>
                 <dt className="label">Watching</dt>
-                <dd className="mt-1 space-y-1">
-                  <div>
-                    <ChainBadge chain="robinhood" /> <span className="text-dim">· Uniswap v4</span>
-                  </div>
-                  {w.live?.wallet && (
-                    <a className="block font-mono text-[12px] text-muted underline underline-offset-2" href={`https://robinhoodchain.blockscout.com/address/${w.live.wallet}`} target="_blank" rel="noreferrer">
-                      treasury {w.live.wallet.slice(0, 6)}…{w.live.wallet.slice(-4)}
-                    </a>
-                  )}
+                <dd className="mt-1 space-y-2">
+                  {(w.live?.chains ?? (w.live ? [w.live] : [])).map((c) => (
+                    <div key={c.chain}>
+                      <ChainBadge chain={c.chain} /> <span className="text-dim">· {c.mode === 'live' ? 'live' : 'paper'}</span>
+                      {c.wallet && (
+                        <a className="block font-mono text-[12px] text-muted underline underline-offset-2" href={`${c.explorer}/address/${c.wallet}`} target="_blank" rel="noreferrer">
+                          treasury {c.wallet.slice(0, 6)}…{c.wallet.slice(-4)} · {c.walletEth.toFixed(3)} {c.native}
+                        </a>
+                      )}
+                    </div>
+                  ))}
                 </dd>
               </div>
               <div>
@@ -99,8 +101,8 @@ export function Agent() {
           <Card title="Screening funnel" right={<span className="label">since the agent started · bars on √ scale</span>}>
             <Funnel
               steps={[
-                { label: 'New pools seen', value: w.scanned, note: 'Every Uniswap v4 pool created on Robinhood Chain' },
-                { label: 'Launch pools judged', value: w.candidates, note: `Hookless TOKEN/ETH pools at 1%, judged after ${POLICY.observeMinutes} min of trading` },
+                { label: 'New pools seen', value: w.scanned, note: 'Every Uniswap v4 pool created on Robinhood Chain and Elysium' },
+                { label: 'Launch pools judged', value: w.candidates, note: `Hookless pools against ETH (1%) or HYPE (0.5% and 1%), judged after ${POLICY.observeMinutes} min of trading` },
                 { label: 'Enough liquidity and trading', value: w.candidates - w.rejectedByLiquidity, note: `At least ${fmtUsd(POLICY.minLiquidityUsd).replace('.00', '')} of exit liquidity, 25 swaps and $3K of volume` },
                 { label: 'Passed all safety gates', value: passedGates, note: `${fmtNum(w.rejectedByGate, 0)} failed at least one gate` },
                 { label: `Scored ${POLICY.enterScore} or more`, value: passedGates - w.rejectedByScore, note: w.rejectedByCapacity ? `${fmtNum(w.rejectedByCapacity, 0)} of these waited for room under the treasury caps` : undefined },

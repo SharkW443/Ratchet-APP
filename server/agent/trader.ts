@@ -13,7 +13,13 @@ import type { Nft } from './state.ts'
 
 export const PAPER: Address = '0x9a9e700000000000000000000000000000009a9e'
 export const actor = (): Address => treasury?.address ?? PAPER
-export const isLive = () => CONFIG.live && Boolean(wallet && treasury)
+let liveBlock = ''
+/** Keep the agent in paper mode even though live was asked for, and say why. */
+export const blockLive = (why: string) => {
+  liveBlock = why
+}
+export const liveBlocked = () => liveBlock || null
+export const isLive = () => CONFIG.live && Boolean(wallet && treasury) && !liveBlock
 export const keyOf = (token: Address, fee: number, tickSpacing: number): PoolKey => ({ currency0: ETH, currency1: token, fee, tickSpacing, hooks: ETH })
 
 export interface StepResult { ok: boolean; error?: string; calls: SimCall[]; reads: SimCall[]; hashes: string[]; gasWei: bigint }

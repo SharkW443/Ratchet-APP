@@ -96,7 +96,10 @@ function StatusBar() {
     text = 'Agent offline: cannot reach the agent server. Figures below are from the last update.'
     tone = 'text-down'
   } else if (!live) text = 'Connecting to the agent…'
-  else if (live.mode === 'paper')
+  else if (live.mode === 'paper' && live.liveBlocked) {
+    text = `Live mode was refused, so the agent is running in paper mode and moves no funds: ${live.liveBlocked}.`
+    tone = 'text-down'
+  } else if (live.mode === 'paper')
     text = `Paper mode: the agent reads Robinhood Chain live and simulates every trade on current chain state. No funds move until it is switched to live.${live.paused ? ' New entries are paused.' : ''}`
   else {
     text = `Live on Robinhood Chain with real funds, capped at ${fmtUsd(live.caps.totalUsd)} in positions and ${fmtUsd(live.caps.positionUsd)} per position.${live.paused ? ' New entries are paused by the operator.' : ''}`

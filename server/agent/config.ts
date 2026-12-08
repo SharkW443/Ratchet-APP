@@ -12,6 +12,8 @@ export const CONFIG = {
   /** Requests per second to the RPC. The public endpoint allows little; a paid RPC can take 25+. */
   rpcRps: num(env.RPC_RPS, 8),
   privateKey: (env.TREASURY_PRIVATE_KEY || '').trim(),
+  /** Expected treasury address. When set, live mode refuses to start with a key for any other wallet. */
+  treasuryAddress: addr(env.TREASURY_ADDRESS),
   /** 'live' sends transactions. Anything else simulates every transaction and sends nothing. */
   live: env.AGENT_MODE === 'live',
   /** Hard cap on capital in open positions, at cost. */

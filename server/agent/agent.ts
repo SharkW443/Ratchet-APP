@@ -2,14 +2,14 @@
 import { formatEther, parseEther, type Address } from 'viem'
 import { checkGates, POLICY, rangeHalfWidth, scoreFactors, sizePct, totalScore, upOnlyTopPct, type Gates, type Signals } from '../../src/lib/policy.ts'
 import { ADDR, DEAD, ETH, erc20Abi, poolManagerEvents, pub, treasury } from './chain.ts'
-import { runChecks } from './checks.ts'
+import { runChecks, ethBalanceCall } from './checks.ts'
 import { CONFIG } from './config.ts'
 import { activeLiquidityEth, dailyVol, ingest, isDrained, refreshEthUsd, startCursor, windowStats } from './market.ts'
 import { amountsFor, priceFromSqrt, units } from './math.ts'
 import { reviewEntry } from './review.ts'
-import { freshState, loadState, saveState, type AgentState, type EventRec, type PoolRec, type PosRec } from './state.ts'
-import { actor, buyAndBurn, closeNfts, collectFees, isLive, keyOf, openRange, openUpOnly, owedFees, sellTokens, walletEth } from './trader.ts'
-import { slot0, type PoolKey } from './v4.ts'
+import { freshState, loadState, saveState, type AgentState, type EventRec, type PoolRec, type PosRec, archiveState } from './state.ts'
+import { actor, buyAndBurn, closeNfts, collectFees, isLive, keyOf, openRange, openUpOnly, owedFees, sellTokens, walletEth, blockLive, liveBlocked } from './trader.ts'
+import { slot0, type PoolKey, simulate } from './v4.ts'
 
 const HOUR = 3_600_000
 const DAY = 86_400_000
@@ -57,13 +57,46 @@ function idleWei() {
 
 // ---------------------------------------------------------------- startup
 
+/** Live mode only starts with the right key, on the right chain, with an RPC that can simulate. */
+async function liveGuards() {
+  if (!treasury) return blockLive('AGENT_MODE=live but TREASURY_PRIVATE_KEY is missing or invalid')
+  if (CONFIG.treasuryAddress && treasury.address.toLowerCase() !== CONFIG.treasuryAddress.toLowerCase())
+    return blockLive(`the private key is for ${treasury.address}, not TREASURY_ADDRESS ${CONFIG.treasuryAddress}`)
+  try {
+    const id = await pub.getChainId()
+    if (id !== 4663) return blockLive(`RPC_URL is on chain ${id}, not Robinhood Chain (4663)`)
+    const r = await simulate(treasury.address, [ethBalanceCall(treasury.address)])
+    if (!r[0]?.status) throw new Error('the probe call failed')
+  } catch (e) {
+    return blockLive(`the RPC cannot simulate transactions (eth_simulateV1): ${(e as Error).message.split('\n')[0].slice(0, 160)}`)
+  }
+}
+
 export async function startAgent() {
+  if (CONFIG.live) await liveGuards()
+  const mode = isLive() ? 'live' : 'paper'
+  const who = actor().toLowerCase()
+  const old = s()
+  if ((old.mode && old.mode !== mode) || (old.wallet && old.wallet !== who)) {
+    // New mode or wallet: archive the old books and start clean, so paper positions,
+    // paper fees and the paper principal never reach a live wallet.
+    archiveState(`${old.mode ?? 'old'}-${Date.now()}`)
+    const fresh = freshState()
+    fresh.rugList = old.rugList ?? []
+    fresh.ethUsd = old.ethUsd
+    agent.s = fresh
+    event({ kind: 'reject', title: `Started ${mode} books`, detail: `Switched from ${old.mode ?? 'earlier'} books (${old.wallet ?? 'unknown wallet'}) to ${mode} for ${actor()}. The old history is archived on the server.` })
+    console.log(`[agent] mode or wallet changed (${old.mode}/${old.wallet} -> ${mode}/${who}): old state archived, new books started`)
+  }
   const st = s()
+  st.mode = mode
+  st.wallet = who
   st.paused = st.paused || CONFIG.pausedAtBoot
   await startCursor(st)
-  agent.status = isLive() ? 'live' : 'paper'
+  agent.status = mode
   console.log(`[agent] ${agent.status} mode as ${actor()} · caps $${CONFIG.maxTotalUsd} total / $${CONFIG.maxPositionUsd} per position · RATCH ${CONFIG.ratchAddress ?? 'not set'}`)
-  if (CONFIG.live && !treasury) console.warn('[agent] AGENT_MODE=live but no valid TREASURY_PRIVATE_KEY: staying in paper mode')
+  if (liveBlocked()) console.error(`[agent] live mode refused, running in paper mode: ${liveBlocked()}`)
+  saveState(st)
   const loop = () => void tick()
   loop()
   agent.timer = setInterval(loop, CONFIG.tickMs)

@@ -193,6 +193,8 @@ export interface LiveInfo {
   lastTickAt: number
   lastTickMs: number
   lastError: string | null
+  /** Why live mode was asked for but refused (the agent then runs in paper mode). */
+  liveBlocked: string | null
   cursor: string
   watching: number
 }

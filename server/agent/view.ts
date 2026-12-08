@@ -14,7 +14,7 @@ import { CONFIG } from './config.ts'
 import { activeLiquidityEth } from './market.ts'
 import { priceFromTick, units } from './math.ts'
 import { agent } from './agent.ts'
-import { actor, isLive } from './trader.ts'
+import { actor, isLive, liveBlocked } from './trader.ts'
 import type { PoolRec, PosRec } from './state.ts'
 
 const NO_GATES: Gates = { verified: false, noMint: false, canSell: false, lowTax: false, lpSafe: false, deployerClean: true }
@@ -36,6 +36,7 @@ export interface LiveInfo {
   lastTickAt: number
   lastTickMs: number
   lastError: string | null
+  liveBlocked: string | null
   cursor: string
   watching: number
 }
@@ -146,6 +147,7 @@ export function buildWorld(): LiveWorld {
       lastTickAt: agent.lastTickAt,
       lastTickMs: agent.lastTickMs,
       lastError: st.lastError ?? null,
+      liveBlocked: liveBlocked(),
       cursor: st.cursor,
       watching: Object.values(st.pools).filter((p) => p.status === 'watch' && !p.verdict).length,
     },

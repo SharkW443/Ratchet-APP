@@ -1,6 +1,6 @@
 // The agent's memory, saved as one JSON file (Railway: put DATA_DIR on a volume).
 // bigints are stored as decimal strings.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync, copyFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Address, Hex } from 'viem'
 import type { FactorKey, Gates, Signals } from '../../src/lib/policy.ts'
@@ -132,6 +132,9 @@ export interface EventRec { id: string; t: number; kind: 'enter' | 'create' | 'l
 
 export interface AgentState {
   version: 1
+  /** Mode and wallet these books belong to; a change starts new books. */
+  mode?: 'paper' | 'live'
+  wallet?: string
   startedAt: number
   cursor: string
   ethUsd: number
@@ -165,6 +168,15 @@ export function loadState(): AgentState | undefined {
     return JSON.parse(readFileSync(file(), 'utf8')) as AgentState
   } catch {
     return undefined
+  }
+}
+
+/** Keep a copy of the current state file next to it, under a new name. */
+export function archiveState(tag: string) {
+  try {
+    copyFileSync(file(), join(CONFIG.dataDir, `agent-state.${tag}.json`))
+  } catch {
+    // nothing saved yet
   }
 }
 

@@ -1,0 +1,277 @@
+// Execution. Every transaction is simulated on current mainnet state (eth_simulateV1)
+// right before it is signed; a step that would revert is never sent.
+// Paper mode (AGENT_MODE != live): entries are fully simulated from the treasury address
+// with its balance replaced by the paper balance, then booked at the simulated amounts;
+// later actions (fills, collects, exits) are booked from exact pool math and live quotes.
+import { decodeEventLog, toHex, type Address, type Hex } from 'viem'
+import { ADDR, DEAD, ETH, erc20Abi, positionManagerAbi, pub, robinhood, stateViewAbi, treasury, wallet } from './chain.ts'
+import { ethBalanceCall } from './checks.ts'
+import { CONFIG } from './config.ts'
+import { amount1For, amountsFor, ceilTick, feesOwed, floorTick, liquidityFor1, liquidityForAmounts, priceFromSqrt, sqrtAtTick, tickForPrice } from './math.ts'
+import { approvalTxs, balanceOfCall, burnTx, collectTx, mintTx, quoteExactIn, simulate, slippageMin, slot0, swapTx, type PoolKey, type SimCall, type Tx } from './v4.ts'
+import type { Nft } from './state.ts'
+
+export const PAPER: Address = '0x9a9e700000000000000000000000000000009a9e'
+export const actor = (): Address => treasury?.address ?? PAPER
+export const isLive = () => CONFIG.live && Boolean(wallet && treasury)
+export const keyOf = (token: Address, fee: number, tickSpacing: number): PoolKey => ({ currency0: ETH, currency1: token, fee, tickSpacing, hooks: ETH })
+
+export interface StepResult { ok: boolean; error?: string; calls: SimCall[]; reads: SimCall[]; hashes: string[]; gasWei: bigint }
+
+/** One plan (e.g. an entry): in paper mode earlier steps are replayed before each new one. */
+export class Exec {
+  private pre: Tx[] = []
+  readonly from = actor()
+  readonly live = isLive()
+  private paperEth: bigint
+  constructor(paperEth: bigint) {
+    this.paperEth = paperEth
+  }
+
+  private overrides() {
+    return this.live ? {} : { [this.from]: { balance: this.paperEth } }
+  }
+
+  async step(txs: Tx[], reads: Tx[] = []): Promise<StepResult> {
+    const sim = await simulate(this.from, [...this.pre, ...txs, ...reads], this.overrides())
+    const own = sim.slice(this.pre.length, this.pre.length + txs.length)
+    const bad = own.findIndex((c) => !c.status)
+    if (bad >= 0) return { ok: false, error: `${txs[bad].label} would revert: ${own[bad].error ?? 'no reason'}`, calls: own, reads: [], hashes: [], gasWei: 0n }
+    if (!this.live) {
+      this.pre.push(...txs)
+      return { ok: true, calls: own, reads: sim.slice(this.pre.length), hashes: [], gasWei: 0n }
+    }
+    const hashes: string[] = []
+    const calls: SimCall[] = []
+    let gasWei = 0n
+    for (let i = 0; i < txs.length; i++) {
+      const t = txs[i]
+      const hash = await wallet!.sendTransaction({ account: treasury!, chain: robinhood, to: t.to, data: t.data, value: t.value, gas: (own[i].gasUsed * 14n) / 10n + 60_000n })
+      hashes.push(hash)
+      const rc = await pub.waitForTransactionReceipt({ hash, timeout: 180_000 })
+      gasWei += rc.gasUsed * rc.effectiveGasPrice
+      calls.push({ status: rc.status === 'success', returnData: '0x', logs: rc.logs.map((l) => ({ address: l.address, topics: l.topics as Hex[], data: l.data })), gasUsed: rc.gasUsed })
+      if (rc.status !== 'success') return { ok: false, error: `${t.label} reverted on chain (${hash})`, calls, reads: [], hashes, gasWei }
+    }
+    const r = reads.length ? await simulate(this.from, reads) : []
+    return { ok: true, calls, reads: r, hashes, gasWei }
+  }
+}
+
+const big = (r: SimCall | undefined) => (r && r.returnData && r.returnData !== '0x' ? BigInt(r.returnData) : 0n)
+
+async function tokenBalance(token: Address, who: Address) {
+  return pub.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [who] })
+}
+
+export async function feeGrowthNow(poolId: Hex, tickLower: number, tickUpper: number) {
+  return pub.readContract({ address: ADDR.stateView, abi: stateViewAbi, functionName: 'getFeeGrowthInside', args: [poolId, tickLower, tickUpper] })
+}
+
+async function feeGrowthLast(poolId: Hex, n: { tokenId?: string; tickLower: number; tickUpper: number }) {
+  if (!n.tokenId) return feeGrowthNow(poolId, n.tickLower, n.tickUpper)
+  const r = await pub.readContract({ address: ADDR.stateView, abi: stateViewAbi, functionName: 'getPositionInfo', args: [poolId, ADDR.positionManager, n.tickLower, n.tickUpper, toHex(BigInt(n.tokenId), { size: 32 })] })
+  return [r[1], r[2]] as const
+}
+
+/** Fees owed to each NFT right now, raw (ETH wei, token raw). */
+export async function owedFees(poolId: Hex, nfts: Nft[]) {
+  const out: [bigint, bigint][] = []
+  for (const n of nfts) {
+    if (n.filledAt !== undefined) { out.push([0n, 0n]); continue }
+    const [g0, g1] = await feeGrowthNow(poolId, n.tickLower, n.tickUpper)
+    const L = BigInt(n.liquidity)
+    out.push([feesOwed(L, g0, BigInt(n.fg0)), feesOwed(L, g1, BigInt(n.fg1))])
+  }
+  return out
+}
+
+function mintedIds(calls: SimCall[], to: Address) {
+  const ids: bigint[] = []
+  for (const c of calls) for (const l of c.logs) {
+    if (l.address.toLowerCase() !== ADDR.positionManager || l.topics.length !== 4) continue
+    const ev = decodeEventLog({ abi: positionManagerAbi, data: l.data, topics: l.topics as [Hex, ...Hex[]] })
+    const a = ev.args as { from: Address; to: Address; id: bigint }
+    if (ev.eventName === 'Transfer' && a.from === ETH && a.to.toLowerCase() === to.toLowerCase()) ids.push(a.id)
+  }
+  return ids
+}
+
+export interface Opened { ok: boolean; error?: string; nfts: Nft[]; ethSpent: bigint; tokensBought: bigint; tokensInLp: bigint; ethInLp: bigint; priceEth: number; hashes: string[]; gasWei: bigint }
+
+/** Buy with ETH, capping the buy so it moves the price at most `maxImpactPct`. */
+async function sizedBuy(key: PoolKey, ethIn: bigint, maxImpactPct: number) {
+  let amt = ethIn
+  for (let i = 0; i < 4; i++) {
+    const [small, big] = await Promise.all([quoteExactIn(key, true, amt / 100n), quoteExactIn(key, true, amt)])
+    const impact = small > 0n ? 1 - Number(big) / (Number(small) * 100) : 1
+    if (impact <= maxImpactPct / 100) return { amt, quote: big, impact }
+    amt = (amt * 6n) / 10n
+  }
+  throw new Error('price impact too high even at a third of the size')
+}
+
+/**
+ * Up-only launch range: buy the token, then place it in `rungs` single-sided ranges above the
+ * price, from +startPct to +topPct. Each rung turns into ETH as the price climbs through it.
+ */
+export async function openUpOnly(poolId: Hex, key: PoolKey, decimals: number, ethIn: bigint, o: { startPct: number; topPct: number; rungs: number; maxImpactPct: number }, paperEth: bigint): Promise<Opened> {
+  const ex = new Exec(paperEth)
+  const fail = (error: string, hashes: string[] = [], gasWei = 0n): Opened => ({ ok: false, error, nfts: [], ethSpent: 0n, tokensBought: 0n, tokensInLp: 0n, ethInLp: 0n, priceEth: 0, hashes, gasWei })
+  const { amt, quote } = await sizedBuy(key, ethIn, o.maxImpactPct)
+  const before = ex.live ? await tokenBalance(key.currency1, ex.from) : 0n
+  const r1 = await ex.step([swapTx(key, true, amt, slippageMin(quote))], [balanceOfCall(key.currency1, ex.from)])
+  if (!r1.ok) return fail(r1.error!, r1.hashes, r1.gasWei)
+  const bought = big(r1.reads[0]) - before
+  if (bought <= 0n) return fail('buy returned no tokens', r1.hashes, r1.gasWei)
+  const st = await slot0(poolId)
+  const price = priceFromSqrt(st.sqrtP, decimals)
+  const start = price * (1 + o.startPct / 100)
+  const top = price * (1 + o.topPct / 100)
+  const bounds: number[] = []
+  for (let i = 0; i <= o.rungs; i++) bounds.push(floorTick(tickForPrice(start * (top / start) ** (i / o.rungs), decimals), key.tickSpacing))
+  // strictly decreasing ticks, all at or below the current tick (single-sided in the token)
+  bounds[0] = Math.min(bounds[0], floorTick(st.tick, key.tickSpacing))
+  for (let i = 1; i < bounds.length; i++) if (bounds[i] >= bounds[i - 1]) bounds[i] = bounds[i - 1] - key.tickSpacing
+  const per = bought / BigInt(o.rungs)
+  const specs = []
+  const nfts: Nft[] = []
+  for (let i = 0; i < o.rungs; i++) {
+    const tickUpper = bounds[i]
+    const tickLower = bounds[i + 1]
+    const L = liquidityFor1(sqrtAtTick(tickLower), sqrtAtTick(tickUpper), (per * 998n) / 1000n)
+    specs.push({ tickLower, tickUpper, liquidity: L, amount0Max: 0n, amount1Max: per })
+    nfts.push({ tickLower, tickUpper, liquidity: L.toString(), fg0: '0', fg1: '0', tokensFull: amount1For(sqrtAtTick(tickLower), sqrtAtTick(tickUpper), L).toString() })
+  }
+  const approvals = await approvalTxs(key.currency1, ex.from)
+  const r2 = await ex.step([...approvals, mintTx(key, specs, ex.from)])
+  if (!r2.ok) return fail(r2.error!, [...r1.hashes, ...r2.hashes], r1.gasWei + r2.gasWei)
+  const ids = mintedIds(r2.calls, ex.from)
+  for (let i = 0; i < nfts.length; i++) {
+    if (ex.live) nfts[i].tokenId = ids[i]?.toString()
+    const [g0, g1] = await feeGrowthLast(poolId, nfts[i])
+    nfts[i].fg0 = g0.toString()
+    nfts[i].fg1 = g1.toString()
+  }
+  const inLp = nfts.reduce((s, n) => s + BigInt(n.tokensFull), 0n)
+  return { ok: true, nfts, ethSpent: amt, tokensBought: bought, tokensInLp: inLp, ethInLp: 0n, priceEth: price, hashes: [...r1.hashes, ...r2.hashes], gasWei: r1.gasWei + r2.gasWei }
+}
+
+/** Two-sided range around the price: buy the token share of the range, then mint. */
+export async function openRange(poolId: Hex, key: PoolKey, decimals: number, ethIn: bigint, halfWidth: number, paperEth: bigint): Promise<Opened> {
+  const ex = new Exec(paperEth)
+  const fail = (error: string, hashes: string[] = [], gasWei = 0n): Opened => ({ ok: false, error, nfts: [], ethSpent: 0n, tokensBought: 0n, tokensInLp: 0n, ethInLp: 0n, priceEth: 0, hashes, gasWei })
+  let st = await slot0(poolId)
+  const price = priceFromSqrt(st.sqrtP, decimals)
+  const tickLower = floorTick(tickForPrice(price * (1 + halfWidth), decimals), key.tickSpacing)
+  const tickUpper = ceilTick(tickForPrice(price / (1 + halfWidth), decimals), key.tickSpacing)
+  if (!(tickLower < st.tick && st.tick < tickUpper)) return fail('range does not contain the price')
+  const unit = 10n ** 18n
+  const [a0, a1] = amountsFor(st.sqrtP, tickLower, tickUpper, unit)
+  const tokVal = (Number(a1) / 10 ** decimals) * price
+  const ethVal = Number(a0) / 1e18
+  const frac = tokVal / (tokVal + ethVal)
+  const buyEth = (ethIn * BigInt(Math.round(frac * 10_000))) / 10_000n
+  const before = ex.live ? await tokenBalance(key.currency1, ex.from) : 0n
+  const q = await quoteExactIn(key, true, buyEth)
+  const r1 = await ex.step([swapTx(key, true, buyEth, slippageMin(q))], [balanceOfCall(key.currency1, ex.from)])
+  if (!r1.ok) return fail(r1.error!, r1.hashes, r1.gasWei)
+  const bought = big(r1.reads[0]) - before
+  st = await slot0(poolId)
+  const ethLeft = ethIn - buyEth
+  const L = (liquidityForAmounts(st.sqrtP, tickLower, tickUpper, ethLeft, bought) * 97n) / 100n
+  const need = amountsFor(st.sqrtP, tickLower, tickUpper, L)
+  const max0 = need[0] + need[0] / 25n > ethLeft ? ethLeft : need[0] + need[0] / 25n
+  const approvals = await approvalTxs(key.currency1, ex.from)
+  const r2 = await ex.step([...approvals, mintTx(key, [{ tickLower, tickUpper, liquidity: L, amount0Max: max0, amount1Max: bought }], ex.from)])
+  if (!r2.ok) return fail(r2.error!, [...r1.hashes, ...r2.hashes], r1.gasWei + r2.gasWei)
+  const nft: Nft = { tickLower, tickUpper, liquidity: L.toString(), fg0: '0', fg1: '0', tokensFull: amount1For(sqrtAtTick(tickLower), sqrtAtTick(tickUpper), L).toString() }
+  if (ex.live) nft.tokenId = mintedIds(r2.calls, ex.from)[0]?.toString()
+  const [g0, g1] = await feeGrowthLast(poolId, nft)
+  nft.fg0 = g0.toString()
+  nft.fg1 = g1.toString()
+  return { ok: true, nfts: [nft], ethSpent: buyEth + need[0], tokensBought: bought, tokensInLp: need[1], ethInLp: need[0], priceEth: price, hashes: [...r1.hashes, ...r2.hashes], gasWei: r1.gasWei + r2.gasWei }
+}
+
+export interface Closed { ok: boolean; error?: string; eth: bigint; tokens: bigint; fee0: bigint; fee1: bigint; hashes: string[]; gasWei: bigint }
+
+/** Remove liquidity and fees from NFTs (burn). Amounts come back to the treasury. */
+export async function closeNfts(poolId: Hex, key: PoolKey, nfts: Nft[], paperEth: bigint): Promise<Closed> {
+  const st = await slot0(poolId)
+  let eth = 0n, tokens = 0n
+  for (const n of nfts) {
+    const [a0, a1] = amountsFor(st.sqrtP, n.tickLower, n.tickUpper, BigInt(n.liquidity))
+    eth += a0
+    tokens += a1
+  }
+  const owed = await owedFees(poolId, nfts)
+  const fee0 = owed.reduce((s, x) => s + x[0], 0n)
+  const fee1 = owed.reduce((s, x) => s + x[1], 0n)
+  if (!isLive() || nfts.some((n) => !n.tokenId)) return { ok: true, eth, tokens, fee0, fee1, hashes: [], gasWei: 0n }
+  const ex = new Exec(paperEth)
+  const r = await ex.step([burnTx(key, nfts.map((n) => ({ tokenId: BigInt(n.tokenId!), amount0Min: 0n, amount1Min: 0n })), ex.from)])
+  if (!r.ok) return { ok: false, error: r.error, eth: 0n, tokens: 0n, fee0: 0n, fee1: 0n, hashes: r.hashes, gasWei: r.gasWei }
+  return { ok: true, eth, tokens, fee0, fee1, hashes: r.hashes, gasWei: r.gasWei }
+}
+
+/** Collect fees without touching liquidity. */
+export async function collectFees(poolId: Hex, key: PoolKey, nfts: Nft[], paperEth: bigint): Promise<Closed> {
+  const live = nfts.filter((n) => n.filledAt === undefined)
+  const owed = await owedFees(poolId, live)
+  const fee0 = owed.reduce((s, x) => s + x[0], 0n)
+  const fee1 = owed.reduce((s, x) => s + x[1], 0n)
+  let hashes: string[] = []
+  let gasWei = 0n
+  if (isLive() && live.every((n) => n.tokenId)) {
+    const ex = new Exec(paperEth)
+    const r = await ex.step([collectTx(key, live.map((n) => BigInt(n.tokenId!)), ex.from)])
+    if (!r.ok) return { ok: false, error: r.error, eth: 0n, tokens: 0n, fee0: 0n, fee1: 0n, hashes: r.hashes, gasWei: r.gasWei }
+    hashes = r.hashes
+    gasWei = r.gasWei
+  }
+  for (const n of live) {
+    const [g0, g1] = await feeGrowthNow(poolId, n.tickLower, n.tickUpper)
+    n.fg0 = g0.toString()
+    n.fg1 = g1.toString()
+  }
+  return { ok: true, eth: 0n, tokens: 0n, fee0, fee1, hashes, gasWei }
+}
+
+/** Sell tokens for ETH through the pool. Returns ETH received (quoted in paper mode). */
+export async function sellTokens(key: PoolKey, amount: bigint, paperEth: bigint): Promise<{ ok: boolean; error?: string; eth: bigint; hashes: string[]; gasWei: bigint }> {
+  if (amount <= 0n) return { ok: true, eth: 0n, hashes: [], gasWei: 0n }
+  let q: bigint
+  try {
+    q = await quoteExactIn(key, false, amount)
+  } catch (e) {
+    return { ok: false, error: 'no quote: ' + (e as Error).message.split('\n')[0].slice(0, 100), eth: 0n, hashes: [], gasWei: 0n }
+  }
+  if (!isLive()) return { ok: true, eth: q, hashes: [], gasWei: 0n }
+  const ex = new Exec(paperEth)
+  const approvals = await approvalTxs(key.currency1, ex.from)
+  const before = await pub.getBalance({ address: ex.from })
+  const r = await ex.step([...approvals, swapTx(key, false, amount, slippageMin(q))])
+  if (!r.ok) return { ok: false, error: r.error, eth: 0n, hashes: r.hashes, gasWei: r.gasWei }
+  const after = await pub.getBalance({ address: ex.from })
+  return { ok: true, eth: after - before + r.gasWei, hashes: r.hashes, gasWei: r.gasWei }
+}
+
+/** Buy RATCH with ETH and send it straight to the dead address in the same transaction. */
+export async function buyAndBurn(key: PoolKey, ratch: Address, ethIn: bigint, paperEth: bigint): Promise<{ ok: boolean; error?: string; burned: bigint; hashes: string[] }> {
+  const zeroForOne = key.currency1.toLowerCase() === ratch.toLowerCase()
+  const wrapFirst = (zeroForOne ? key.currency0 : key.currency1).toLowerCase() === ADDR.weth.toLowerCase()
+  const q = await quoteExactIn(key, zeroForOne, ethIn)
+  const ex = new Exec(paperEth)
+  const before = await tokenBalance(ratch, DEAD)
+  const r = await ex.step([swapTx(key, zeroForOne, ethIn, slippageMin(q), { recipient: DEAD, wrapFirst })], [balanceOfCall(ratch, DEAD)])
+  if (!r.ok) return { ok: false, error: r.error, burned: 0n, hashes: r.hashes }
+  const after = ex.live ? await tokenBalance(ratch, DEAD) : big(r.reads[0])
+  return { ok: true, burned: after - before, hashes: r.hashes }
+}
+
+/** ETH balance of the actor, from the chain (live) or the paper book. */
+export async function walletEth() {
+  return pub.getBalance({ address: actor() })
+}
+
+export { ethBalanceCall }

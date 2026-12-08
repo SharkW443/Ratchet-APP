@@ -14,7 +14,6 @@ type Sort = 'fees' | 'apr' | 'pnl' | 'value' | 'newest'
 const KINDS: { value: Kind; label: string }[] = [
   { value: 'all', label: 'All strategies' },
   { value: 'join', label: 'Joined pools' },
-  { value: 'create', label: 'New pairs' },
   { value: 'upOnly', label: 'Up-only' },
 ]
 

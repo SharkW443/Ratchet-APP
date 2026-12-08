@@ -1,0 +1,622 @@
+// The agent loop: read the chain, score new pools, enter, manage, collect, buy back RATCH.
+import { formatEther, parseEther, type Address } from 'viem'
+import { checkGates, POLICY, rangeHalfWidth, scoreFactors, sizePct, totalScore, upOnlyTopPct, type Gates, type Signals } from '../../src/lib/policy.ts'
+import { ADDR, DEAD, ETH, erc20Abi, poolManagerEvents, pub, treasury } from './chain.ts'
+import { runChecks } from './checks.ts'
+import { CONFIG } from './config.ts'
+import { activeLiquidityEth, dailyVol, ingest, isDrained, refreshEthUsd, startCursor, windowStats } from './market.ts'
+import { amountsFor, priceFromSqrt, units } from './math.ts'
+import { reviewEntry } from './review.ts'
+import { freshState, loadState, saveState, type AgentState, type EventRec, type PoolRec, type PosRec } from './state.ts'
+import { actor, buyAndBurn, closeNfts, collectFees, isLive, keyOf, openRange, openUpOnly, owedFees, sellTokens, walletEth } from './trader.ts'
+import { slot0, type PoolKey } from './v4.ts'
+
+const HOUR = 3_600_000
+const DAY = 86_400_000
+const REEVAL_MS = 30 * 60_000
+const CHECKS_TTL = 2 * HOUR
+const DEEP_PER_TICK = 2
+
+export const agent = {
+  s: (loadState() ?? freshState()) as AgentState,
+  status: 'starting' as string,
+  lastTickAt: 0,
+  lastTickMs: 0,
+  walletWei: 0n,
+  busy: false,
+  timer: undefined as ReturnType<typeof setInterval> | undefined,
+}
+
+const s = () => agent.s
+const now = () => Date.now()
+const toWei = (eth: number) => parseEther(eth.toFixed(18))
+const eth = (wei: bigint | string) => Number(formatEther(BigInt(wei)))
+
+function event(e: Omit<EventRec, 'id' | 't'>, t = now()) {
+  const st = s()
+  st.events.push({ id: `e${++st.seq}`, t, ...e })
+  if (st.events.length > 1500) st.events.splice(0, st.events.length - 1500)
+}
+
+function addFeeHour(t: number, usd: number) {
+  if (!(usd > 0)) return
+  const k = Math.floor(t / HOUR)
+  s().feeHours[k] = (s().feeHours[k] ?? 0) + usd
+}
+
+const key = (p: PoolRec): PoolKey => keyOf(p.token, p.fee, p.tickSpacing)
+const activePositions = () => s().positionOrder.map((id) => s().positions[id]).filter((p) => p.status === 'active')
+
+/** ETH the agent may still put to work: wallet (or paper) balance minus fees owed to the buyback and the gas reserve. */
+function idleWei() {
+  const st = s()
+  const bal = isLive() ? agent.walletWei - toWei(CONFIG.gasReserveEth) : BigInt(st.paperEth)
+  const r = bal - BigInt(st.feeEth)
+  return r > 0n ? r : 0n
+}
+
+// ---------------------------------------------------------------- startup
+
+export async function startAgent() {
+  const st = s()
+  st.paused = st.paused || CONFIG.pausedAtBoot
+  await startCursor(st)
+  agent.status = isLive() ? 'live' : 'paper'
+  console.log(`[agent] ${agent.status} mode as ${actor()} · caps $${CONFIG.maxTotalUsd} total / $${CONFIG.maxPositionUsd} per position · RATCH ${CONFIG.ratchAddress ?? 'not set'}`)
+  if (CONFIG.live && !treasury) console.warn('[agent] AGENT_MODE=live but no valid TREASURY_PRIVATE_KEY: staying in paper mode')
+  const loop = () => void tick()
+  loop()
+  agent.timer = setInterval(loop, CONFIG.tickMs)
+}
+
+async function tick() {
+  if (agent.busy) return
+  agent.busy = true
+  const t0 = now()
+  const st = s()
+  try {
+    if (st.cycle % 4 === 0 || !st.ethUsd) await refreshEthUsd(st)
+    if (!st.ethUsd) throw new Error('waiting for the ETH/USD price')
+    agent.walletWei = await walletEth()
+    initBooks()
+    // catch up in slices; a long backfill spreads over several ticks
+    for (let i = 0; i < 8; i++) {
+      const t1 = now()
+      const r = await ingest(st, now())
+      if (r.behind > 2_000) console.log(`[agent] catching up: ${r.blocks} blocks, ${r.logs} logs in ${now() - t1}ms, ${r.behind} blocks behind`)
+      if (r.behind < 200) break
+    }
+    flagRugs()
+    await managePositions()
+    if (!st.paused) await evaluatePools()
+    await maybeCollect()
+    await maybeBuyback()
+    if (st.cycle % 20 === 0) await refreshRatch()
+    st.cycle++
+    st.lastError = undefined
+  } catch (e) {
+    st.lastError = (e as Error).message.split('\n')[0].slice(0, 300)
+    console.error('[agent] tick error:', st.lastError)
+  } finally {
+    agent.lastTickAt = now()
+    agent.lastTickMs = agent.lastTickAt - t0
+    agent.busy = false
+    try { saveState(st) } catch (e) { console.error('[agent] save failed', (e as Error).message) }
+  }
+}
+
+function initBooks() {
+  const st = s()
+  if (!isLive() && st.paperEth === '0') {
+    // Paper treasury: the real wallet balance if there is one, else enough to fill the caps.
+    const w = agent.walletWei > 0n ? agent.walletWei : toWei((CONFIG.maxTotalUsd * 1.25) / st.ethUsd)
+    st.paperEth = w.toString()
+  }
+  if (!st.startUsd) {
+    const fromEnv = Number(process.env.TREASURY_START_USD)
+    const bal = isLive() ? agent.walletWei : BigInt(st.paperEth)
+    if (fromEnv > 0) st.startUsd = fromEnv
+    else if (bal > 0n) st.startUsd = eth(bal) * st.ethUsd
+  }
+}
+
+// ---------------------------------------------------------------- discovery and decisions
+
+function flagRugs() {
+  const st = s()
+  for (const p of Object.values(st.pools)) {
+    if (p.rugged) continue
+    if (isDrained(p)) {
+      p.rugged = true
+      if (p.creator && !st.rugList.includes(p.creator.toLowerCase())) st.rugList.push(p.creator.toLowerCase())
+    }
+  }
+}
+
+function signalsOf(p: PoolRec, t: number): Signals {
+  const st = s()
+  const w = windowStats(p, t)
+  const c = p.checks
+  return {
+    ageH: (t - p.createdAt) / HOUR,
+    liquidityUsd: activeLiquidityEth(p) * st.ethUsd,
+    volume24h: w.vEth * st.ethUsd,
+    holders: c?.holders ?? 0,
+    holderGrowth: c?.holderGrowth ?? 0,
+    top10: c?.top10 ?? 1,
+    buyers24h: c?.buyers24h ?? w.buys,
+    sellers24h: c?.sellers24h ?? w.swaps - w.buys,
+    mentions24h: 0,
+    vol: dailyVol(p, t) ?? 0.8,
+    taxPct: c?.taxPct ?? 0,
+    routed: {},
+  }
+}
+
+function gatesOf(p: PoolRec): Gates {
+  const c = p.checks
+  return {
+    verified: Boolean(c?.codeClean),
+    noMint: Boolean(c?.noMint),
+    canSell: Boolean(c?.canSell),
+    lowTax: (c?.taxPct ?? 100) <= POLICY.maxTaxPct,
+    lpSafe: Boolean(c?.lpSafe) && !p.rugged,
+    deployerClean: !s().rugList.includes((p.creator || '').toLowerCase()),
+  }
+}
+
+type Verdict = 'gate' | 'score' | 'liquidity' | 'capacity'
+
+function reject(p: PoolRec, why: Verdict, reason: string, t: number) {
+  const st = s()
+  const first = !p.verdict
+  p.verdict = 'rejected'
+  p.reason = reason
+  if (!first) return
+  p.firstVerdictAt = t
+  if (why === 'gate') st.counters.rejectedByGate++
+  else if (why === 'score') st.counters.rejectedByScore++
+  else if (why === 'liquidity') st.counters.rejectedByLiquidity++
+  else st.counters.rejectedByCapacity++
+  event({ kind: 'reject', title: `Passed on ${p.symbol}`, detail: reason, tokenId: p.id }, t)
+}
+
+function plannedSize(score: number, launch: boolean) {
+  const max = CONFIG.maxPositionUsd
+  return launch ? (max * POLICY.upOnlySizePct) / POLICY.maxPositionPct : (max * sizePct(score)) / POLICY.maxPositionPct
+}
+
+function capacity(wanted: number): { size: number; why?: string } {
+  const st = s()
+  const act = activePositions()
+  if (act.length >= POLICY.maxPositions) return { size: 0, why: `${POLICY.maxPositions} positions open, the most allowed` }
+  const deployed = act.reduce((a, p) => a + p.depositedUsd, 0)
+  const room = CONFIG.maxTotalUsd - deployed
+  const idleUsd = eth(idleWei()) * st.ethUsd
+  const reserve = ((idleUsd + deployed) * POLICY.reservePct) / 100
+  const size = Math.min(wanted, CONFIG.maxPositionUsd, room, idleUsd - reserve)
+  if (size < CONFIG.minPositionUsd) {
+    if (room < CONFIG.minPositionUsd) return { size: 0, why: `cap reached: $${Math.round(deployed)} of $${CONFIG.maxTotalUsd} deployed` }
+    return { size: 0, why: `not enough idle ETH above the ${POLICY.reservePct}% reserve` }
+  }
+  return { size }
+}
+
+async function evaluatePools() {
+  const st = s()
+  const t = now()
+  let deep = 0
+  const due = Object.values(st.pools)
+    .filter((p) => p.status === 'watch' && t - p.createdAt >= POLICY.observeMinutes * 60_000)
+    .filter((p) => !p.evaluatedAt || (p.verdict === 'rejected' && t - p.evaluatedAt >= REEVAL_MS && t - p.createdAt < DAY))
+    .sort((a, b) => (a.evaluatedAt ?? 0) - (b.evaluatedAt ?? 0))
+  for (const p of due) {
+    if (deep >= DEEP_PER_TICK) break
+    p.evaluations++
+    p.evaluatedAt = t
+    const sl = await slot0(p.id).catch(() => undefined)
+    if (sl) {
+      p.sqrtP = sl.sqrtP.toString()
+      p.tick = sl.tick
+      p.liquidity = sl.liquidity.toString()
+      p.price = priceFromSqrt(sl.sqrtP, p.decimals)
+    }
+    if (p.rugged) { reject(p, 'gate', 'Launch liquidity was pulled from the pool.', t); p.status = 'dropped'; continue }
+    const sig = signalsOf(p, t)
+    p.signals = sig
+    if (sig.liquidityUsd < POLICY.minLiquidityUsd) { reject(p, 'liquidity', `Liquidity $${Math.round(sig.liquidityUsd).toLocaleString('en-US')} is under the $${POLICY.minLiquidityUsd.toLocaleString('en-US')} floor.`, t); continue }
+    const w = windowStats(p, t)
+    if (w.swaps < 25 || sig.volume24h < 3_000) { reject(p, 'liquidity', `Too little trading so far: ${w.swaps} swaps, $${Math.round(sig.volume24h).toLocaleString('en-US')} volume.`, t); continue }
+    if (!p.checks || t - p.checks.at > CHECKS_TTL) {
+      deep++
+      const t1 = now()
+      p.checks = await runChecks(p, key(p), t, treasury?.address)
+      console.log(`[agent] checked ${p.symbol} in ${now() - t1}ms: sell ${p.checks.canSell ? 'ok' : 'FAIL'}, tax ${p.checks.taxPct.toFixed(2)}%, lp ${p.checks.lpSafe ? 'locked' : 'pullable'}, holders ${p.checks.holders}`)
+    }
+    const signals = signalsOf(p, t)
+    const launch = signals.ageH <= POLICY.upOnlyMaxAgeH
+    const gates = gatesOf(p)
+    const size0 = plannedSize(80, launch)
+    const factors = scoreFactors(signals, size0)
+    const score = totalScore(factors)
+    Object.assign(p, { signals, gates, factors, score })
+    const failed = checkGates(gates)
+    if (failed.length) { reject(p, 'gate', `Failed: ${failed.map((g) => g.label.toLowerCase()).join(', ')}.${p.checks?.notes.length ? ' ' + p.checks.notes.slice(0, 3).join('; ') + '.' : ''}`, t); continue }
+    if (score < POLICY.enterScore) { reject(p, 'score', `Score ${score} is under the ${POLICY.enterScore} needed to enter.`, t); continue }
+    const upOnly = launch && score >= POLICY.upOnlyMinScore
+    if (!upOnly && !CONFIG.enableRange) { reject(p, 'score', 'Qualified for a two-sided range, which is switched off.', t); continue }
+    const cap = capacity(plannedSize(score, upOnly))
+    if (!cap.size) { reject(p, 'capacity', `Qualified (score ${score}) but ${cap.why}.`, t); continue }
+    const vol = signals.vol
+    const plan = upOnly
+      ? { strategy: 'up-only launch range', sizeUsd: Math.round(cap.size), rungs: POLICY.upOnlyRungs, fromPct: POLICY.upOnlyStartPct, toPct: upOnlyTopPct(vol) }
+      : { strategy: 'two-sided range', sizeUsd: Math.round(cap.size), halfWidthPct: Math.round(rangeHalfWidth(vol) * 100) }
+    let thesis = upOnly
+      ? `Launch entry: bought ${p.symbol} and laid it out in ${POLICY.upOnlyRungs} rungs from +${POLICY.upOnlyStartPct}% to +${upOnlyTopPct(vol)}%; each rung turns into ETH as the price climbs through it.`
+      : `Two-sided range of ±${Math.round(rangeHalfWidth(vol) * 100)}% around the price, sized for score ${score}.`
+    if (CONFIG.review) {
+      try {
+        const r = await reviewEntry({ token: { symbol: p.symbol, name: p.name, address: p.token }, pool: { fee: '1%', ageHours: +signals.ageH.toFixed(2) }, signals: { ...signals, routed: undefined }, checks: p.checks, score, factors, plan })
+        p.review = r
+        if (!r.approve) { reject(p, 'gate', `Vetoed by review: ${r.concerns}`, t); continue }
+        if (r.thesis) thesis = r.thesis
+      } catch (e) {
+        p.reason = 'Qualified; waiting for the review to answer: ' + (e as Error).message.slice(0, 120)
+        p.evaluatedAt = t - REEVAL_MS + 5 * 60_000
+        continue
+      }
+    }
+    await enter(p, upOnly ? 'upOnly' : 'range', cap.size, score, thesis, t)
+  }
+}
+
+async function enter(p: PoolRec, strategy: 'upOnly' | 'range', sizeUsd: number, score: number, thesis: string, t: number) {
+  const st = s()
+  const vol = p.signals?.vol ?? 0.8
+  const ethIn = toWei(sizeUsd / st.ethUsd)
+  const o = strategy === 'upOnly'
+    ? await openUpOnly(p.id, key(p), p.decimals, ethIn, { startPct: POLICY.upOnlyStartPct, topPct: upOnlyTopPct(vol), rungs: POLICY.upOnlyRungs, maxImpactPct: POLICY.upOnlyMaxImpactPct }, BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: e.message.split('\n')[0], hashes: [] as string[] }))
+    : await openRange(p.id, key(p), p.decimals, ethIn, rangeHalfWidth(vol), BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: e.message.split('\n')[0], hashes: [] as string[] }))
+  if (!o.ok || !('nfts' in o)) {
+    p.reason = `Entry failed: ${o.error}`
+    p.evaluatedAt = t
+    event({ kind: 'reject', title: `Entry into ${p.symbol} failed`, detail: o.error ?? 'unknown error', tokenId: p.id }, t)
+    if (isLive()) await sweepToken(p)
+    return
+  }
+  const id = `p${++st.seq}`
+  const spentEth = eth(o.ethSpent)
+  const spare = o.tokensBought - o.tokensInLp
+  const pos: PosRec = {
+    id, poolId: p.id, token: p.token, symbol: p.symbol, decimals: p.decimals, strategy, status: 'active', paper: !isLive(),
+    openedAt: t, nfts: o.nfts, entryPriceEth: o.priceEth, ethUsdAtEntry: st.ethUsd,
+    depositedEth: spentEth, depositedUsd: spentEth * st.ethUsd,
+    base: { tokens: units(o.tokensInLp, p.decimals), eth: eth(o.ethInLp) },
+    realizedEth: 0, realizedUsd: 0, collectedUsd: 0, collectedEth: 0, feeTokens: '0', spareTokens: (spare > 0n ? spare : 0n).toString(),
+    pendingUsd: 0, feesUsd: 0, scoreAtEntry: score, score, thesis, lastReview: t, rebalances: 0,
+    events: [{ t, kind: 'open', text: strategy === 'upOnly' ? `Bought ${fmt(units(o.tokensBought, p.decimals))} ${p.symbol} for ${spentEth.toFixed(4)} ETH and placed ${o.nfts.length} rungs.` : `Opened a two-sided range with ${spentEth.toFixed(4)} ETH.`, tx: o.hashes[0] }],
+    txs: o.hashes,
+  }
+  if (!isLive()) st.paperEth = (BigInt(st.paperEth) - o.ethSpent).toString()
+  st.positions[id] = pos
+  st.positionOrder.push(id)
+  p.status = 'entered'
+  p.positionId = id
+  if (!p.verdict) p.firstVerdictAt = t
+  p.verdict = 'entered'
+  p.reason = thesis
+  event({ kind: strategy === 'upOnly' ? 'launch' : 'enter', title: `${strategy === 'upOnly' ? 'Launch position' : 'Entered'} ${p.symbol}`, detail: `$${Math.round(sizeUsd)} · score ${score}${pos.paper ? ' · paper' : ''}`, tokenId: p.id, positionId: id, tx: o.hashes[0] }, t)
+}
+
+/** After a failed live entry, sell back whatever token the buy left in the wallet. */
+async function sweepToken(p: PoolRec) {
+  const bal = await pub.readContract({ address: p.token, abi: erc20Abi, functionName: 'balanceOf', args: [actor()] }).catch(() => 0n)
+  if (bal > 0n) await sellTokens(key(p), bal, BigInt(s().paperEth)).catch(() => undefined)
+}
+
+const fmt = (x: number) => (x >= 1e9 ? (x / 1e9).toFixed(2) + 'B' : x >= 1e6 ? (x / 1e6).toFixed(2) + 'M' : x >= 1e3 ? (x / 1e3).toFixed(1) + 'K' : x.toFixed(2))
+
+// ---------------------------------------------------------------- managing positions
+
+async function managePositions() {
+  const st = s()
+  const t = now()
+  for (const pos of activePositions()) {
+    const p = st.pools[pos.poolId]
+    if (!p) continue
+    try {
+      const sl = await slot0(p.id)
+      p.sqrtP = sl.sqrtP.toString()
+      p.tick = sl.tick
+      p.liquidity = sl.liquidity.toString()
+      p.price = priceFromSqrt(sl.sqrtP, p.decimals)
+      await refreshFees(pos, p, t)
+      if (t - pos.lastReview > REEVAL_MS) {
+        pos.lastReview = t
+        const sig = signalsOf(p, t)
+        p.signals = sig
+        p.factors = scoreFactors(sig, pos.depositedUsd)
+        p.score = totalScore(p.factors)
+        pos.score = p.score
+      }
+      await reviewExits(pos, p, t)
+    } catch (e) {
+      console.error(`[agent] position ${pos.id}:`, (e as Error).message.split('\n')[0])
+    }
+  }
+}
+
+async function refreshFees(pos: PosRec, p: PoolRec, t: number) {
+  const st = s()
+  const owed = await owedFees(p.id, pos.nfts)
+  const f0 = owed.reduce((a, x) => a + x[0], 0n)
+  const f1 = owed.reduce((a, x) => a + x[1], 0n)
+  pos.pendingUsd = (eth(f0) + units(f1, p.decimals) * p.price) * st.ethUsd
+  const total = pos.collectedUsd + pos.pendingUsd
+  if (total > pos.feesUsd) addFeeHour(t, total - pos.feesUsd)
+  pos.feesUsd = Math.max(pos.feesUsd, total)
+}
+
+function valueUsd(pos: PosRec, p: PoolRec) {
+  const sp = BigInt(p.sqrtP)
+  let e = 0, tok = 0
+  for (const n of pos.nfts) {
+    if (n.filledAt !== undefined) continue
+    const a = amountsFor(sp, n.tickLower, n.tickUpper, BigInt(n.liquidity))
+    e += eth(a[0])
+    tok += units(a[1], p.decimals)
+  }
+  return (e + tok * p.price) * s().ethUsd
+}
+
+async function reviewExits(pos: PosRec, p: PoolRec, t: number) {
+  const st = s()
+  // up-only: withdraw every rung the price has cleared (all ETH: pool tick below the rung's lower tick)
+  if (pos.strategy === 'upOnly') {
+    for (const n of pos.nfts) {
+      if (n.filledAt === undefined && p.tick < n.tickLower) await fillRung(pos, p, pos.nfts.indexOf(n), t)
+    }
+    if (pos.nfts.every((n) => n.filledAt !== undefined)) return exit(pos, p, 'All rungs filled: the position is fully in ETH.', t)
+    if (pos.nfts.every((n) => n.filledAt === undefined) && t - pos.openedAt > POLICY.upOnlyTimeoutH * HOUR && p.tick >= pos.nfts[0].tickUpper) {
+      return exit(pos, p, `Timeout: the first rung was not reached in ${POLICY.upOnlyTimeoutH}h.`, t)
+    }
+  } else {
+    const n = pos.nfts[0]
+    const above = p.tick < n.tickLower
+    const below = p.tick >= n.tickUpper
+    if (above || below) {
+      if (!pos.outSince || pos.outAbove !== above) { pos.outSince = t; pos.outAbove = above }
+      if (above && !st.paused && t - pos.outSince >= POLICY.rebalanceAfterMinutes * 60_000) return rebalance(pos, p, t)
+      if (below && t - pos.outSince >= POLICY.belowRangeExitHours * HOUR) return exit(pos, p, `Below the range for ${POLICY.belowRangeExitHours}h: exited instead of chasing it down.`, t)
+    } else pos.outSince = undefined
+  }
+  if (p.rugged) return exit(pos, p, 'Rug signal: launch liquidity was pulled.', t)
+  const dropPct = (1 - p.price / pos.entryPriceEth) * 100
+  if (dropPct >= POLICY.rugDropPct) return exit(pos, p, `Rug signal: price ${Math.round(dropPct)}% under entry.`, t)
+  const worth = valueUsd(pos, p) + pos.realizedUsd + pos.feesUsd
+  if (worth < pos.depositedUsd * (1 - POLICY.stopLossPct / 100)) return exit(pos, p, `Stop loss: worth $${worth.toFixed(0)} against $${pos.depositedUsd.toFixed(0)} put in.`, t)
+  const ageH = (t - p.createdAt) / HOUR
+  if (ageH > 6 && pos.score < POLICY.exitScore) return exit(pos, p, `Score fell to ${pos.score}, under the exit line of ${POLICY.exitScore}.`, t)
+  if (ageH > 24 && (p.signals?.volume24h ?? 0) < POLICY.minVolume24h) return exit(pos, p, `24h volume under $${POLICY.minVolume24h.toLocaleString('en-US')}.`, t)
+  if (t - pos.openedAt > 2 * DAY) {
+    const days = (t - pos.openedAt) / DAY
+    const apr = ((pos.feesUsd / Math.max(1, pos.depositedUsd)) * 365 * 100) / days
+    if (apr < POLICY.minFeeAprPct) return exit(pos, p, `Fee yield ${Math.round(apr)}% APR is under the ${POLICY.minFeeAprPct}% floor.`, t)
+  }
+}
+
+function bookFees(pos: PosRec, p: PoolRec, fee0: bigint, fee1: bigint) {
+  const st = s()
+  st.feeEth = (BigInt(st.feeEth) + fee0).toString()
+  if (!isLive()) st.paperEth = (BigInt(st.paperEth) + fee0).toString()
+  pos.feeTokens = (BigInt(pos.feeTokens) + fee1).toString()
+  const usd = (eth(fee0) + units(fee1, p.decimals) * p.price) * st.ethUsd
+  pos.collectedUsd += usd
+  pos.collectedEth += eth(fee0) + units(fee1, p.decimals) * p.price
+  pos.pendingUsd = 0
+}
+
+async function fillRung(pos: PosRec, p: PoolRec, i: number, t: number) {
+  const st = s()
+  const n = pos.nfts[i]
+  const c = await closeNfts(p.id, key(p), [n], BigInt(st.paperEth))
+  if (!c.ok) { pos.events.push({ t, kind: 'fill', text: `Rung ${i + 1} withdrawal failed: ${c.error}` }); return }
+  n.filledAt = t
+  n.outEth = eth(c.eth)
+  n.outUsd = n.outEth * st.ethUsd
+  pos.realizedEth += n.outEth
+  pos.realizedUsd += n.outUsd
+  if (!isLive()) st.paperEth = (BigInt(st.paperEth) + c.eth).toString()
+  pos.spareTokens = (BigInt(pos.spareTokens) + c.tokens).toString()
+  bookFees(pos, p, c.fee0, c.fee1)
+  pos.txs.push(...c.hashes)
+  pos.events.push({ t, kind: 'fill', text: `Rung ${i + 1} filled: withdrew ${n.outEth.toFixed(4)} ETH ($${n.outUsd.toFixed(2)}).`, tx: c.hashes[0] })
+  event({ kind: 'fill', title: `${p.symbol} rung ${i + 1} filled`, detail: `${n.outEth.toFixed(4)} ETH back to the treasury`, tokenId: p.id, positionId: pos.id, tx: c.hashes[0] }, t)
+}
+
+async function exit(pos: PosRec, p: PoolRec, reason: string, t: number, opts: { rebalance?: boolean } = {}) {
+  const st = s()
+  const active = pos.nfts.filter((n) => n.filledAt === undefined)
+  const c = await closeNfts(p.id, key(p), active, BigInt(st.paperEth))
+  if (!c.ok) {
+    pos.events.push({ t, kind: 'exit', text: `Exit failed, will retry: ${c.error}` })
+    return
+  }
+  bookFees(pos, p, c.fee0, c.fee1)
+  if (!isLive()) st.paperEth = (BigInt(st.paperEth) + c.eth).toString()
+  const feeTok = BigInt(pos.feeTokens)
+  const tokens = c.tokens + BigInt(pos.spareTokens) + feeTok
+  const sold = await sellTokens(key(p), tokens, BigInt(st.paperEth))
+  const soldEth = sold.ok ? sold.eth : 0n
+  const feeShare = tokens > 0n ? Number(feeTok) / Number(tokens) : 0
+  const feePart = toWei(eth(soldEth) * feeShare)
+  st.feeEth = (BigInt(st.feeEth) + feePart).toString()
+  if (!isLive()) st.paperEth = (BigInt(st.paperEth) + soldEth).toString()
+  const principalEth = eth(c.eth) + eth(soldEth) - eth(feePart)
+  pos.feeTokens = '0'
+  pos.spareTokens = sold.ok ? '0' : tokens.toString()
+  pos.txs.push(...c.hashes, ...sold.hashes)
+  if (opts.rebalance) return principalEth
+  pos.status = 'exited'
+  pos.closedAt = t
+  pos.exitReason = reason + (sold.ok ? '' : ` Tokens could not be sold yet (${sold.error}).`)
+  pos.exitValueEth = principalEth
+  pos.exitValueUsd = principalEth * st.ethUsd
+  pos.pendingUsd = 0
+  p.status = 'dropped'
+  pos.events.push({ t, kind: 'exit', text: `${reason} Took out ${principalEth.toFixed(4)} ETH.`, tx: c.hashes[0] ?? sold.hashes[0] })
+  event({ kind: 'exit', title: `Exited ${p.symbol}`, detail: reason, tokenId: p.id, positionId: pos.id, tx: c.hashes[0] ?? sold.hashes[0] }, t)
+  return principalEth
+}
+
+/** Price ran above a two-sided range: close it and re-open around the new price with the same ETH. */
+async function rebalance(pos: PosRec, p: PoolRec, t: number) {
+  const st = s()
+  const back = await exit(pos, p, 'Re-centring above the range.', t, { rebalance: true })
+  if (back === undefined) return
+  const vol = p.signals?.vol ?? 0.8
+  const o = await openRange(p.id, key(p), p.decimals, toWei(back), rangeHalfWidth(vol), BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: e.message, hashes: [] as string[] }))
+  if (!o.ok || !('nfts' in o)) {
+    pos.status = 'exited'
+    pos.closedAt = t
+    pos.exitReason = `Re-centre failed, position closed in ETH: ${o.error}`
+    pos.exitValueEth = back
+    pos.exitValueUsd = back * st.ethUsd
+    event({ kind: 'exit', title: `Exited ${p.symbol}`, detail: pos.exitReason, tokenId: p.id, positionId: pos.id }, t)
+    return
+  }
+  if (!isLive()) st.paperEth = (BigInt(st.paperEth) - o.ethSpent).toString()
+  pos.nfts = o.nfts
+  pos.base = { tokens: units(o.tokensInLp, p.decimals), eth: eth(o.ethInLp) }
+  pos.spareTokens = (BigInt(pos.spareTokens) + o.tokensBought - o.tokensInLp).toString()
+  pos.rebalances++
+  pos.outSince = undefined
+  pos.txs.push(...o.hashes)
+  pos.events.push({ t, kind: 'rebalance', text: `Re-centred on ${(o.priceEth * st.ethUsd).toPrecision(4)} USD.`, tx: o.hashes[0] })
+  event({ kind: 'rebalance', title: `Re-centred ${p.symbol}`, detail: 'Price ran above the range; moved it up.', tokenId: p.id, positionId: pos.id, tx: o.hashes[0] }, t)
+}
+
+// ---------------------------------------------------------------- fees and buyback
+
+async function maybeCollect() {
+  const st = s()
+  const t = now()
+  if (t - st.lastCollect < POLICY.collectEveryHours * HOUR) return
+  st.lastCollect = t
+  for (const pos of activePositions()) {
+    if (pos.pendingUsd < POLICY.collectMinUsd) continue
+    const p = st.pools[pos.poolId]
+    const c = await collectFees(p.id, key(p), pos.nfts, BigInt(st.paperEth))
+    if (!c.ok) { pos.events.push({ t, kind: 'collect', text: `Collect failed: ${c.error}` }); continue }
+    bookFees(pos, p, c.fee0, c.fee1)
+    const feeTok = BigInt(pos.feeTokens)
+    if (units(feeTok, p.decimals) * p.price * st.ethUsd >= 1) {
+      const sold = await sellTokens(key(p), feeTok, BigInt(st.paperEth))
+      if (sold.ok) {
+        st.feeEth = (BigInt(st.feeEth) + sold.eth).toString()
+        if (!isLive()) st.paperEth = (BigInt(st.paperEth) + sold.eth).toString()
+        pos.feeTokens = '0'
+      }
+    }
+    pos.events.push({ t, kind: 'collect', text: `Collected fees: ${eth(c.fee0).toFixed(5)} ETH and ${fmt(units(c.fee1, p.decimals))} ${p.symbol}.`, tx: c.hashes[0] })
+    pos.txs.push(...c.hashes)
+  }
+}
+
+async function findRatchPool(ratch: Address) {
+  const latest = await pub.getBlockNumber()
+  const ev = poolManagerEvents[0]
+  const queries = [
+    { currency0: ETH, currency1: ratch }, { currency0: ADDR.weth, currency1: ratch }, { currency0: ratch, currency1: ADDR.weth },
+  ]
+  // RATCH is new: look back about 10 days first, the whole chain only if that finds nothing
+  const read = (fromBlock: bigint) => Promise.all(queries.map((args) => pub.getLogs({ address: ADDR.poolManager, event: ev, args, fromBlock, toBlock: latest }).catch(() => []))).then((x) => x.flat())
+  let logs = await read(latest > 8_000_000n ? latest - 8_000_000n : 0n)
+  if (!logs.length) logs = await read(0n)
+  let best: (typeof logs)[number] | undefined
+  let bestL = -1n
+  for (const l of logs) {
+    if (CONFIG.ratchPoolId && l.args.id !== CONFIG.ratchPoolId) continue
+    const sl = await slot0(l.args.id!).catch(() => undefined)
+    if (sl && sl.liquidity > bestL) { bestL = sl.liquidity; best = l }
+  }
+  return best
+}
+
+async function refreshRatch() {
+  const st = s()
+  const ratch = CONFIG.ratchAddress
+  if (!ratch) return
+  if (!st.ratch || st.ratch.address.toLowerCase() !== ratch.toLowerCase() || !st.ratch.poolId) {
+    const l = await findRatchPool(ratch)
+    const decimals = await pub.readContract({ address: ratch, abi: erc20Abi, functionName: 'decimals' }).catch(() => 18)
+    st.ratch = { address: ratch, poolId: l?.args.id, c0: l?.args.currency0 ?? '', c1: l?.args.currency1 ?? '', fee: l?.args.fee ?? 0, tickSpacing: l?.args.tickSpacing ?? 0, hooks: l?.args.hooks ?? ETH, decimals, supply: 0, burned: 0, price: 0, history: st.ratch?.history ?? [] }
+  }
+  const r = st.ratch
+  const [supply, burned, burned0] = await Promise.all([
+    pub.readContract({ address: ratch, abi: erc20Abi, functionName: 'totalSupply' }),
+    pub.readContract({ address: ratch, abi: erc20Abi, functionName: 'balanceOf', args: [DEAD] }),
+    pub.readContract({ address: ratch, abi: erc20Abi, functionName: 'balanceOf', args: [ETH] }).catch(() => 0n),
+  ])
+  r.supply = units(supply, r.decimals)
+  r.burned = units(burned + burned0, r.decimals)
+  if (r.poolId) {
+    const sl = await slot0(r.poolId)
+    const P = (Number(sl.sqrtP) / 2 ** 96) ** 2
+    const ratchIs1 = r.c1.toLowerCase() === ratch.toLowerCase()
+    const ethPer = ratchIs1 ? 10 ** (r.decimals - 18) / P : P * 10 ** (r.decimals - 18)
+    r.price = ethPer * st.ethUsd
+  }
+  const t = now()
+  const last = r.history[r.history.length - 1]
+  if (!last || t - last.t >= HOUR) r.history.push({ t, p: r.price, burned: r.burned })
+  if (r.history.length > 24 * 120) r.history.splice(0, r.history.length - 24 * 120)
+}
+
+async function maybeBuyback() {
+  const st = s()
+  const t = now()
+  if (!CONFIG.ratchAddress || st.paused) return
+  if (t - st.lastBuyback < CONFIG.buybackEveryHours * HOUR) return
+  const fee = BigInt(st.feeEth)
+  if (fee < toWei(CONFIG.buybackMinEth)) return
+  st.lastBuyback = t
+  await refreshRatch()
+  const r = st.ratch
+  if (!r?.poolId) { st.lastError = 'RATCH pool not found yet; fees stay in the vault'; return }
+  const key: PoolKey = { currency0: r.c0 as Address, currency1: r.c1 as Address, fee: r.fee, tickSpacing: r.tickSpacing, hooks: r.hooks as Address }
+  const res = await buyAndBurn(key, CONFIG.ratchAddress, fee, BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: e.message.split('\n')[0], burned: 0n, hashes: [] as string[] }))
+  if (!res.ok) { event({ kind: 'buyback', title: 'Buyback failed', detail: res.error ?? 'unknown error' }, t); return }
+  st.feeEth = '0'
+  if (!isLive()) st.paperEth = (BigInt(st.paperEth) - fee).toString()
+  const burned = units(res.burned, r.decimals)
+  const usd = eth(fee) * st.ethUsd
+  st.buybacks.push({ id: `b${++st.seq}`, t, eth: eth(fee), usd, ratch: burned, price: burned > 0 ? usd / burned : 0, positions: activePositions().length, tx: res.hashes[0] ?? '', paper: !isLive() })
+  event({ kind: 'buyback', title: `Bought back and burned ${fmt(burned)} RATCH`, detail: `$${usd.toFixed(2)} of fees${isLive() ? '' : ' · paper'}`, tx: res.hashes[0] }, t)
+  await refreshRatch()
+}
+
+// ---------------------------------------------------------------- admin
+
+export async function adminAction(action: string) {
+  const st = s()
+  if (action === 'pause') { st.paused = true; event({ kind: 'reject', title: 'Agent paused', detail: 'No new positions until resumed. Exits still run.' }); return { paused: true } }
+  if (action === 'resume') { st.paused = false; event({ kind: 'enter', title: 'Agent resumed', detail: 'Looking for new pools again.' }); return { paused: false } }
+  if (action === 'exitAll') {
+    st.paused = true
+    // never run alongside a tick: both could try to close the same position
+    for (let i = 0; agent.busy && i < 600; i++) await new Promise((r) => setTimeout(r, 250))
+    if (agent.busy) throw new Error('the agent is busy; try again in a minute')
+    agent.busy = true
+    try {
+      const t = now()
+      for (const pos of activePositions()) await exit(pos, st.pools[pos.poolId], 'Closed by the operator.', t)
+    } finally {
+      agent.busy = false
+      try { saveState(st) } catch (e) { console.error('[agent] save failed', (e as Error).message) }
+    }
+    return { paused: true, open: activePositions().length }
+  }
+  throw new Error('unknown action')
+}
+

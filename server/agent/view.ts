@@ -1,0 +1,156 @@
+// The agent's state in the shape the dashboard renders (src/lib/world.ts types), in USD.
+// Shapes match src/lib/world.ts (Token, Position, World); kept structural here so the
+// server does not type-check the client's simulation module.
+type Obj = Record<string, unknown>
+type Token = Obj & { id: string; discoveredAt: number }
+type Position = Obj
+type PricePoint = { t: number; p: number; v: number }
+type AgentEvent = Obj
+type Buyback = Obj
+type World = Obj
+import { POLICY, type Gates, type Signals } from '../../src/lib/policy.ts'
+import { treasury } from './chain.ts'
+import { CONFIG } from './config.ts'
+import { activeLiquidityEth } from './market.ts'
+import { priceFromTick, units } from './math.ts'
+import { agent } from './agent.ts'
+import { actor, isLive } from './trader.ts'
+import type { PoolRec, PosRec } from './state.ts'
+
+const NO_GATES: Gates = { verified: false, noMint: false, canSell: false, lowTax: false, lpSafe: false, deployerClean: true }
+const hash = (s: string) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0 }
+
+export interface LiveInfo {
+  mode: 'live' | 'paper'
+  paused: boolean
+  wallet: string | null
+  walletEth: number
+  ethUsd: number
+  feeVaultEth: number
+  feeVaultUsd: number
+  paperEth: number
+  caps: { totalUsd: number; positionUsd: number }
+  ratchAddress: string | null
+  ratchPool: string | null
+  review: boolean
+  lastTickAt: number
+  lastTickMs: number
+  lastError: string | null
+  cursor: string
+  watching: number
+}
+
+export type LiveWorld = World & { live: LiveInfo }
+
+function signalsOf(p: PoolRec, E: number): Signals {
+  return p.signals ?? { ageH: 0, liquidityUsd: activeLiquidityEth(p) * E, volume24h: 0, holders: 0, holderGrowth: 0, top10: 1, buyers24h: 0, sellers24h: 0, mentions24h: 0, vol: 0, taxPct: 0, routed: {} }
+}
+
+function tokenOf(p: PoolRec, E: number, full: boolean): Token {
+  const keep = full ? p.buckets : p.buckets.slice(-144)
+  const history: PricePoint[] = keep.map((b) => ({ t: b.t, p: b.p * E, v: b.v * E }))
+  const sig = { ...signalsOf(p, E), ageH: (Date.now() - p.createdAt) / 3_600_000 }
+  return {
+    id: p.id, symbol: p.symbol, name: p.name, chain: 'robinhood', address: p.token, deployer: p.creator,
+    launchedAt: p.createdAt, discoveredAt: p.createdAt, artSeed: hash(p.token), price: p.price * E, history,
+    signals: sig, gates: p.gates ?? NO_GATES,
+    factors: p.factors ?? { volume: 0, holders: 0, flow: 0, liquidity: 0, attention: 0, yield: 0 },
+    score: p.score ?? 0, verdict: p.verdict === 'entered' ? 'entered' : 'rejected', reason: p.reason ?? '',
+    positionId: p.positionId, rugged: p.rugged, checks: p.checks, review: p.review,
+  }
+}
+
+function positionOf(pos: PosRec, p: PoolRec, E: number, mine: number): Position {
+  const d = pos.decimals
+  const rungs = pos.nfts.map((n) => {
+    const lo = priceFromTick(n.tickUpper, d) * E
+    const hi = priceFromTick(n.tickLower, d) * E
+    const tokens = units(BigInt(n.tokensFull), d)
+    const L = tokens / (1 / Math.sqrt(lo) - 1 / Math.sqrt(hi))
+    return { lo, hi, L, tokens, filledAt: n.filledAt, outUsd: n.outUsd }
+  })
+  const range = pos.strategy === 'range'
+  const liqUsd = activeLiquidityEth(p) * E
+  return {
+    id: pos.id, tokenId: pos.poolId, chain: 'robinhood', dex: 'Uniswap v4', strategy: pos.strategy, kind: 'join', pair: 'ETH',
+    poolAddress: pos.poolId, volShare: 1, rivalLiq: Math.max(0, liqUsd - mine),
+    venue: { kind: 'join', joinApr: 0 }, feeTier: p.fee / 1e6, openedAt: pos.openedAt, closedAt: pos.closedAt, status: pos.status,
+    scoreAtEntry: pos.scoreAtEntry, score: pos.score, thesis: pos.thesis, depositedUsd: pos.depositedUsd,
+    L: range ? rungs[0].L : 0, lo: range ? rungs[0].lo : rungs[0]?.lo ?? 0, hi: range ? rungs[0].hi : rungs[rungs.length - 1]?.hi ?? 0,
+    rungs: range ? [] : rungs,
+    entryPrice: pos.entryPriceEth * pos.ethUsdAtEntry,
+    base: { token: pos.base.tokens, usd: pos.base.eth * pos.ethUsdAtEntry },
+    realizedUsd: pos.realizedUsd, feesUsd: pos.feesUsd, pendingUsd: pos.pendingUsd, collectedUsd: pos.collectedUsd,
+    outSince: pos.outSince, outAbove: pos.outAbove, lastReview: pos.lastReview, rebalances: pos.rebalances,
+    exitValueUsd: pos.exitValueUsd, exitReason: pos.exitReason,
+    events: pos.events.map((e) => ({ t: e.t, kind: e.kind, text: e.text, tx: e.tx })),
+    swaps: p.swaps.slice(-30).reverse().map((x) => ({ id: x.id, t: x.t, side: x.side, usd: x.eth * E, tokens: x.tokens, trader: x.trader })),
+    paper: pos.paper, txs: pos.txs,
+  }
+}
+
+export function buildWorld(): LiveWorld {
+  const st = agent.s
+  const E = st.ethUsd || 0
+  const tokens: Record<string, Token> = {}
+  const positions: Record<string, Position> = {}
+  for (const id of st.positionOrder) {
+    const pos = st.positions[id]
+    const p = st.pools[pos.poolId]
+    if (!p) continue
+    tokens[p.id] = tokenOf(p, E, true)
+    const mineEst = pos.status === 'active' ? pos.depositedUsd : 0
+    positions[id] = positionOf(pos, p, E, mineEst)
+  }
+  const decided = Object.values(st.pools)
+    .filter((p) => p.verdict === 'rejected' && !tokens[p.id])
+    .sort((a, b) => (b.firstVerdictAt ?? 0) - (a.firstVerdictAt ?? 0))
+    .slice(0, 100)
+  for (const p of decided) tokens[p.id] = tokenOf(p, E, false)
+  const tokenOrder = Object.values(tokens).sort((a, b) => a.discoveredAt - b.discoveredAt).map((t) => t.id)
+  // newest first, as the dashboard expects; rejections never push real decisions out
+  const kept = [...st.events.filter((e) => e.kind !== 'reject').slice(-400), ...st.events.filter((e) => e.kind === 'reject').slice(-200)]
+  const events: AgentEvent[] = kept.sort((a, b) => b.t - a.t).map((e) => ({ ...e, chain: 'robinhood' }))
+  const buybacks: Buyback[] = [...st.buybacks].reverse().map((b) => ({ id: b.id, t: b.t, usd: b.usd, ratch: b.ratch, price: b.price, positions: b.positions, tx: b.tx }))
+  const feeEth = Number(BigInt(st.feeEth)) / 1e18
+  const balEth = isLive() ? Number(agent.walletWei) / 1e18 : Number(BigInt(st.paperEth)) / 1e18
+  const idleEth = Math.max(0, balEth - feeEth)
+  const r = st.ratch
+  return {
+    now: Date.now(),
+    startedAt: st.startedAt,
+    tokens, tokenOrder, positions, positionOrder: st.positionOrder.filter((id) => positions[id]),
+    buybacks, events,
+    treasury: { startUsd: st.startUsd, idleUsd: idleEth * E },
+    ratch: { supply0: r?.supply ?? 0, burned: r?.burned ?? 0, price: r?.price ?? 0, L: 0, history: r?.history ?? [] },
+    feeHours: st.feeHours,
+    // pools that reached a verdict, so each funnel step is a subset of the one above
+    scanned: st.counters.scanned,
+    candidates: st.counters.rejectedByGate + st.counters.rejectedByScore + st.counters.rejectedByLiquidity + st.counters.rejectedByCapacity + st.positionOrder.length,
+    rejectedByGate: st.counters.rejectedByGate, rejectedByScore: st.counters.rejectedByScore,
+    rejectedByLiquidity: st.counters.rejectedByLiquidity, rejectedByCapacity: st.counters.rejectedByCapacity,
+    pairsChecked: 0, lastCollect: st.lastCollect, cycle: st.cycle, seq: st.seq,
+    live: {
+      mode: isLive() ? 'live' : 'paper',
+      paused: st.paused,
+      wallet: treasury?.address ?? null,
+      walletEth: Number(agent.walletWei) / 1e18,
+      ethUsd: E,
+      feeVaultEth: feeEth,
+      feeVaultUsd: feeEth * E,
+      paperEth: isLive() ? 0 : balEth,
+      caps: { totalUsd: CONFIG.maxTotalUsd, positionUsd: CONFIG.maxPositionUsd },
+      ratchAddress: CONFIG.ratchAddress ?? null,
+      ratchPool: r?.poolId ?? null,
+      review: CONFIG.review,
+      lastTickAt: agent.lastTickAt,
+      lastTickMs: agent.lastTickMs,
+      lastError: st.lastError ?? null,
+      cursor: st.cursor,
+      watching: Object.values(st.pools).filter((p) => p.status === 'watch' && !p.verdict).length,
+    },
+  }
+}
+
+export const actorAddress = actor
+export const policyView = POLICY

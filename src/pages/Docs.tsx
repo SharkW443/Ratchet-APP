@@ -79,10 +79,10 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <P>
-          The agent listens to the pool factories on each chain: <B>PoolCreated</B> on the Uniswap v3 factory and <B>Initialize</B> on the v4 PoolManager. That means it sees a new pool in the block it is created, before it shows up on any screener.
+          The agent reads the Uniswap v4 PoolManager on Robinhood Chain directly: every <B>Initialize</B> (a new pool), every <B>Swap</B> and every <B>ModifyLiquidity</B>. It sees a new pool in the block it is created, before it shows up on any screener, and it rebuilds each pool’s liquidity from its events, so a liquidity pull is caught the moment it happens. For now it trades hookless TOKEN/ETH pools at the 1% tier, where most launches on the chain happen.
         </P>
         <P>
-          A pool is then watched for {POLICY.observeMinutes} minutes of trading before it is scored, and it needs at least {fmtUsd(POLICY.minLiquidityUsd)} of liquidity. Launch-stage tokens are scored as soon as that window closes, which is what makes the up-only range below possible.
+          A pool is then watched for {POLICY.observeMinutes} minutes of trading before it is scored. It needs at least {fmtUsd(POLICY.minLiquidityUsd)} of exit liquidity, counted as twice the ETH actually in the pool, so launch supply parked above the price does not count. Launch-stage tokens are scored as soon as that window closes, which is what makes the up-only range below possible.
         </P>
       </>
     ),
@@ -92,7 +92,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     title: 'Safety gates',
     body: (
       <>
-        <P>Before any scoring, a token has to pass all six checks. One failure is enough to skip it, however good its numbers look.</P>
+        <P>Before any scoring, a token has to pass all six checks. One failure is enough to skip it, however good its numbers look. Everything is read from the chain or simulated on its current state: the bytecode, the owner, the launch liquidity NFT and who holds it, and a real buy followed by a sell through the Universal Router.</P>
         <List
           items={GATES.map((g) => (
             <>
@@ -109,7 +109,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <P>
-          Tokens that pass the gates get a score from 0 to 100: six factors, each scored 0 to 100, weighted and summed. The agent enters at <B>{POLICY.enterScore}</B> or above, rescores every open position each hour, and exits below <B>{POLICY.exitScore}</B>.
+          Tokens that pass the gates get a score from 0 to 100: factors scored 0 to 100, weighted and summed. Attention on X is not measured until the X feed is connected; until then its weight is spread over the others. The agent enters at <B>{POLICY.enterScore}</B> or above, rescores every open position every 30 minutes, and exits below <B>{POLICY.exitScore}</B>. Before any entry, Claude reviews the candidate and can veto it, for example a token impersonating a real company or numbers that look manipulated. It cannot loosen a rule.
         </P>
         <List
           items={FACTORS.map((f) => (
@@ -126,21 +126,17 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
   },
   {
     id: 'strategies',
-    title: 'Three ways in',
+    title: 'Two ways in',
     body: (
       <>
         <P>Once a token qualifies, the agent decides where and how to provide liquidity.</P>
-        <h3 className="mt-6 text-[18px] font-semibold">Join the existing pool</h3>
+        <h3 className="mt-6 text-[18px] font-semibold">Two-sided range in the existing pool</h3>
         <P>
-          The default. A two-sided range in the token’s main pool, as wide as {POLICY.rangeVolMultiple}× its daily volatility on each side ({Math.round(POLICY.rangeMin * 100)}% to {Math.round(POLICY.rangeMax * 100)}%). It earns its share of every trade while the price is inside the range.
-        </P>
-        <h3 className="mt-6 text-[18px] font-semibold">Create a pair that does not exist</h3>
-        <P>
-          Most new tokens only have a pool against the chain’s main asset. Someone swapping the token for USDC pays twice, through two pools. The agent measures how much of a token’s volume takes that route. When at least {Math.round(POLICY.createMinRoutedShare * 100)}% does, it prices a direct pool: it assumes {Math.round(POLICY.createCapture * 100)}% of the routed volume would move there, and that it would start as the only LP and keep every fee. If that beats joining the crowded main pool by {POLICY.createAdvantage}×, it creates the pair. Aggregators route to the new pool on their own because it is cheaper for traders. Other LPs usually follow within days, and the agent’s share falls with them.
+          For pools past their launch window. A two-sided range in the token’s main pool, as wide as {POLICY.rangeVolMultiple}× its daily volatility on each side ({Math.round(POLICY.rangeMin * 100)}% to {Math.round(POLICY.rangeMax * 100)}%). It earns its share of every trade while the price is inside the range.
         </P>
         <h3 className="mt-6 text-[18px] font-semibold">Up-only range at launch</h3>
         <P>
-          For a token caught in its first {POLICY.upOnlyMaxAgeH} hours with a score of {POLICY.upOnlyMinScore}+, the agent buys a small amount of supply ({POLICY.upOnlySizePct}% of the treasury, capped so the buy moves the price by less than {POLICY.upOnlyMaxImpactPct}%). It places those tokens single-sided in a range starting just above the price. Below the range the position just holds tokens; as the price climbs through it, the pool sells them into the quote asset and pays fees on every trade.
+          For a token caught in its first {POLICY.upOnlyMaxAgeH} hours with a score of {POLICY.upOnlyMinScore}+, the agent buys a small amount of supply ({Math.round((POLICY.upOnlySizePct / POLICY.maxPositionPct) * 100)}% of the per-position cap, cut down until the buy moves the price by less than {POLICY.upOnlyMaxImpactPct}%). It places those tokens single-sided in a range starting just above the price. Below the range the position just holds tokens; as the price climbs through it, the pool sells them into ETH and pays fees on every trade.
         </P>
         <P>
           A plain range has a catch: if the price comes back down, the pool buys the tokens back and the gain disappears. So the agent splits the range into <B>{POLICY.upOnlyRungs} rungs</B> and withdraws each one as soon as the price clears it, locking in that rung’s proceeds. The top of the range is set by volatility, between +{POLICY.upOnlyTopMinPct}% and +{POLICY.upOnlyTopMaxPct}%.
@@ -166,10 +162,10 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
       <List
         items={[
           <>
-            <B>Per position:</B> {POLICY.minPositionPct}% of the treasury at a score of {POLICY.enterScore}, scaling to {POLICY.maxPositionPct}% at 90 and above.
+            <B>Hard caps:</B> a fixed dollar cap per position and on everything deployed, set by the operator and shown on the Agent page. The agent cannot raise them.
           </>,
           <>
-            <B>Per chain:</B> at most {POLICY.maxChainPct}% of the treasury.
+            <B>Per position:</B> {Math.round((POLICY.minPositionPct / POLICY.maxPositionPct) * 100)}% of the per-position cap at a score of {POLICY.enterScore}, scaling to the full cap at 90 and above. Up-only launch buys are smaller.
           </>,
           <>
             <B>Reserve:</B> {POLICY.reservePct}% always stays idle.
@@ -202,13 +198,13 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
       <List
         items={[
           <>
-            <B>Rug signal:</B> a {POLICY.rugDropPct}% drop in one step or liquidity being pulled. Exits immediately.
+            <B>Rug signal:</B> launch liquidity pulled from the pool, or the price {POLICY.rugDropPct}% under entry. Exits immediately.
           </>,
           <>
             <B>Stop loss:</B> the position, plus anything already taken out of it, is worth less than {100 - POLICY.stopLossPct}% of what went in.
           </>,
           <>
-            <B>Score:</B> falls under {POLICY.exitScore} at the hourly rescore.
+            <B>Score:</B> falls under {POLICY.exitScore} at a rescore.
           </>,
           <>
             <B>Volume:</B> 24h volume under {fmtUsd(POLICY.minVolume24h)} after the first day.
@@ -232,7 +228,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <P>
-          Every {POLICY.collectEveryHours} hours, or as soon as {fmtUsd(POLICY.collectMinUsd)} is waiting, the agent collects the fees from all open positions, swaps them for {TOKEN} and sends it to the burn address. Each buyback is in the burn log with its transaction.
+          Every {POLICY.collectEveryHours} hours the agent collects the fees from its open positions; fees paid in the token are sold for ETH. The ETH buys {TOKEN} in its pool, and the router sends it straight to the burn address in the same transaction. Each buyback is in the burn log with its transaction. Until {TOKEN}’s address is configured, fees wait in a fee vault that is kept apart from the principal and shown on the dashboard; the first buyback spends all of it.
         </P>
         <P>
           Fees never go back into the treasury and none go to the team. The principal stays in the treasury and keeps working; what it earns is spent entirely on {TOKEN}.
@@ -260,10 +256,10 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <P>
-          Two layers. Hard rules (the gates, caps, sizes, stop losses) are plain code that the agent cannot override, and the same code checks every transaction before it is sent. Above them, an AI model does the reading and the judgement: it writes the thesis for each position, explains each exit, and handles the cases the rules leave open.
+          Two layers. Hard rules (the gates, caps, sizes, stop losses) are plain code that the agent cannot override. Every transaction is simulated on current chain state right before it is signed, and a step that would revert is never sent. Above the rules, Claude reviews each entry: it can veto one and writes the thesis shown on the position, but it cannot loosen a rule or move funds itself.
         </P>
         <P>
-          The dashboard’s <Link to="/agent" className="text-ink underline underline-offset-4">Ask the agent</Link> chat uses Claude with read-only tools over the same data you see. It can explain any decision but cannot move funds. Posting decisions to X comes next.
+          The agent runs in paper mode or live. In paper mode it reads the chain and decides exactly as in live mode, but trades are simulated on current chain state and nothing is sent; the status bar at the top of every page says which mode is on. The dashboard’s <Link to="/agent" className="text-ink underline underline-offset-4">Ask the agent</Link> chat uses Claude with read-only tools over the same data you see. It can explain any decision but cannot move funds. Posting decisions to X comes next.
         </P>
       </>
     ),
@@ -290,13 +286,13 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
             <B>Impermanent loss.</B> A two-sided range ends up holding more of whichever side fell. Fees offset this, not always fully.
           </>,
           <>
-            <B>Smart contracts.</B> Uniswap, the tokens and the treasury contracts can all have bugs.
+            <B>Smart contracts and keys.</B> Uniswap and the tokens can have bugs. The treasury is a hot wallet run by the agent’s server; the caps limit what is at stake.
           </>,
           <>
             <B>The agent can be wrong.</B> The rules limit how much any single mistake costs; they do not prevent mistakes.
           </>,
           <>
-            <B>This site is a demo.</B> The agent, pools, prices and burns shown here are simulated in your browser from a fixed seed. Nothing moves real funds.
+            <B>Not financial advice.</B> Positions and burns are shown as they happen, including the bad ones. Past fees say nothing certain about future ones.
           </>,
         ]}
       />

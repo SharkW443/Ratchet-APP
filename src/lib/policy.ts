@@ -33,12 +33,12 @@ export interface Gates {
 export type GateKey = keyof Gates
 
 export const GATES: { key: GateKey; label: string; why: string }[] = [
-  { key: 'verified', label: 'Source code verified', why: 'Unverified contracts can hide anything.' },
-  { key: 'noMint', label: 'No one can mint more', why: 'A live mint function lets the deployer dilute holders and drain pools.' },
-  { key: 'canSell', label: 'Sell simulation passes', why: 'A test sell is run on a fork; if it reverts, the token is a honeypot.' },
-  { key: 'lowTax', label: 'Buy and sell tax ≤ 5%', why: 'High taxes eat the fees the position earns.' },
-  { key: 'lpSafe', label: 'Deployer liquidity locked or burned', why: 'Unlocked deployer liquidity can be pulled in one transaction.' },
-  { key: 'deployerClean', label: 'Deployer has no rugged tokens', why: 'Wallets with past rugs are skipped, along with wallets they funded.' },
+  { key: 'verified', label: 'Contract checks pass', why: 'Not an upgradeable proxy, and no owner-controlled pause, blacklist, fee or limit switches unless ownership is renounced.' },
+  { key: 'noMint', label: 'No one can mint more', why: 'A mint function that an owner or role still controls lets the deployer dilute holders and drain pools.' },
+  { key: 'canSell', label: 'Sell simulation passes', why: 'A test buy and sell run on current chain state; if the sell reverts, the token is a honeypot.' },
+  { key: 'lowTax', label: 'No transfer tax', why: 'Taxed tokens break Uniswap v4 settlement and eat the fees a position earns.' },
+  { key: 'lpSafe', label: 'Launch liquidity locked or burned', why: 'If one wallet holds most of the launch liquidity NFT, it can pull it in one transaction.' },
+  { key: 'deployerClean', label: 'Creator has not pulled a pool before', why: 'Wallets that created a pool the agent saw drained are skipped from then on.' },
 ]
 
 export type FactorKey = 'volume' | 'holders' | 'flow' | 'liquidity' | 'attention' | 'yield'
@@ -48,7 +48,7 @@ export const FACTORS: { key: FactorKey; label: string; weight: number; reads: st
   { key: 'holders', label: 'Holder spread', weight: 20, reads: 'Holder count, its 24h growth and how much the top 10 wallets hold' },
   { key: 'flow', label: 'Buyer flow', weight: 15, reads: 'Unique buyers against unique sellers over 24h' },
   { key: 'liquidity', label: 'Liquidity depth', weight: 15, reads: 'Liquidity already in the pool; too thin moves too much, too deep dilutes our share' },
-  { key: 'attention', label: 'Attention', weight: 10, reads: 'Mentions on X over 24h from accounts that are not bots' },
+  { key: 'attention', label: 'Attention', weight: 10, reads: 'Mentions on X over 24h from accounts that are not bots. Off until the X feed is connected; its weight is spread over the other factors' },
   { key: 'yield', label: 'Fee yield', weight: 15, reads: 'Fee APR a new position of our size would earn at current volume' },
 ]
 
@@ -59,6 +59,10 @@ export const POLICY = {
   enterScore: 70,
   exitScore: 45,
   feeTier: 0.01,
+  /** Highest transfer tax (%) measured by the sell simulation that still passes. */
+  maxTaxPct: 0.5,
+  /** Attention (X mentions) counts toward the score only once the X feed is connected. */
+  attentionLive: false,
   /** Position size as % of the treasury: min at the entry score, max at 90+. */
   minPositionPct: 1,
   maxPositionPct: 4,
@@ -103,7 +107,7 @@ export const POLICY = {
   /** After two days, a position whose fee yield falls under this APR (%) is closed to free capital for newer pools. */
   minFeeAprPct: 250,
   collectEveryHours: 4,
-  collectMinUsd: 500,
+  collectMinUsd: 2,
 }
 
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x))
@@ -134,8 +138,11 @@ export function scoreFactors(s: Signals, sizeUsd = 8_000): Record<FactorKey, num
   return { volume, holders, flow, liquidity, attention, yield: yieldScore }
 }
 
+export const liveFactors = () => FACTORS.filter((x) => x.key !== 'attention' || POLICY.attentionLive)
 export function totalScore(f: Record<FactorKey, number>) {
-  return Math.round(FACTORS.reduce((s, x) => s + (f[x.key] * x.weight) / 100, 0))
+  const xs = liveFactors()
+  const w = xs.reduce((s, x) => s + x.weight, 0)
+  return Math.round(xs.reduce((s, x) => s + f[x.key] * x.weight, 0) / w)
 }
 
 /** Position size in % of treasury for a score at or above the entry threshold. */

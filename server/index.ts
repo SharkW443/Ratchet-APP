@@ -1,18 +1,22 @@
-// Ratchet server: serves the built app and proxies the dashboard's "Ask the agent"
-// chat to Claude. The API key stays here; the browser only ever sends the
-// conversation and runs the read-only tools itself against its live world.
+// Ratchet server: runs the on-chain agent, serves its live state and the built app,
+// and proxies the dashboard's "Ask the agent" chat to Claude. Keys stay here.
 //
-//   ANTHROPIC_API_KEY=... npm run server        (or: ant auth login)
+//   npm run server            (see README for the environment variables)
 //
 // Runs on Node 22.18+ with type stripping, no build step.
 
 import { createReadStream, existsSync, statSync } from 'node:fs'
+import { timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { extname, join, normalize } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { gzipSync } from 'node:zlib'
 import Anthropic from '@anthropic-ai/sdk'
 import type { BetaMessageParam, BetaToolUnion } from '@anthropic-ai/sdk/resources/beta/messages/messages'
 import { AGENT_MODEL, AGENT_TOOLS, SYSTEM_PROMPT } from '../src/lib/agentSpec.ts'
+import { adminAction, agent as onchain, startAgent } from './agent/agent.ts'
+import { CONFIG } from './agent/config.ts'
+import { buildWorld } from './agent/view.ts'
 
 const PORT = Number(process.env.PORT ?? 8787)
 const DIST = fileURLToPath(new URL('../dist/', import.meta.url))
@@ -53,7 +57,20 @@ function validMessages(x: unknown): x is BetaMessageParam[] {
   return Array.isArray(x) && x.length > 0 && x.length <= MAX_MESSAGES && x.every((m) => m && (m.role === 'user' || m.role === 'assistant') && (typeof m.content === 'string' || Array.isArray(m.content)))
 }
 
-async function agent(req: IncomingMessage, res: ServerResponse) {
+// Per-IP limits on the public chat so nobody can run up the Anthropic bill.
+const hits = new Map<string, number[]>()
+function limited(req: IncomingMessage, max: number, windowMs: number) {
+  const ip = String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? '?').split(',')[0].trim()
+  const t = Date.now()
+  const xs = (hits.get(ip) ?? []).filter((x) => t - x < windowMs)
+  xs.push(t)
+  hits.set(ip, xs)
+  if (hits.size > 5000) hits.clear()
+  return xs.length > max
+}
+
+async function chat(req: IncomingMessage, res: ServerResponse) {
+  if (limited(req, 40, 10 * 60_000)) return send(res, 429, { error: 'rate_limited', detail: 'Too many questions; try again in a few minutes.' })
   let body: { messages?: unknown }
   try {
     body = await readJson(req)
@@ -97,12 +114,45 @@ function serveStatic(req: IncomingMessage, res: ServerResponse) {
   createReadStream(file).pipe(res)
 }
 
+let cached: { at: number; gz: Buffer } | undefined
+function state(req: IncomingMessage, res: ServerResponse) {
+  if (!cached || Date.now() - cached.at > 3_000) cached = { at: Date.now(), gz: gzipSync(JSON.stringify(buildWorld())) }
+  res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip', 'cache-control': 'no-store' })
+  res.end(cached.gz)
+}
+
+function authorized(req: IncomingMessage) {
+  const token = CONFIG.adminToken
+  const got = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
+  if (!token || token.length < 16 || got.length !== token.length) return false
+  return timingSafeEqual(Buffer.from(got), Buffer.from(token))
+}
+
+async function admin(req: IncomingMessage, res: ServerResponse) {
+  if (limited(req, 20, 10 * 60_000) || !authorized(req)) return send(res, 401, { error: 'unauthorized' })
+  try {
+    const body = (await readJson(req)) as { action?: string }
+    send(res, 200, await adminAction(String(body.action)))
+  } catch (e) {
+    send(res, 400, { error: (e as Error).message })
+  }
+}
+
 createServer((req, res) => {
   const url = new URL(req.url ?? '/', 'http://x')
   if (url.pathname === '/api/agent') {
     if (req.method !== 'POST') return send(res, 405, { error: 'POST only' })
-    return void agent(req, res)
+    return void chat(req, res)
+  }
+  if (url.pathname === '/api/state') return state(req, res)
+  if (url.pathname === '/api/health') return send(res, 200, { ok: Date.now() - onchain.lastTickAt < 5 * 60_000, mode: onchain.status, lastTickAt: onchain.lastTickAt, error: onchain.s.lastError ?? null })
+  if (url.pathname === '/api/admin') {
+    if (req.method !== 'POST') return send(res, 405, { error: 'POST only' })
+    return void admin(req, res)
   }
   if (req.method === 'GET') return serveStatic(req, res)
   send(res, 405, { error: 'Method not allowed' })
-}).listen(PORT, () => console.log(`Ratchet server on http://localhost:${PORT}`))
+}).listen(PORT, () => {
+  console.log(`Ratchet server on http://localhost:${PORT}`)
+  if (process.env.AGENT_DISABLED !== 'true') void startAgent()
+})

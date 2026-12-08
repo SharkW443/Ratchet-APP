@@ -2,24 +2,22 @@ import { ArrowRight, Flame, Radar, ScanSearch, Droplets } from 'lucide-react'
 import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { BarChart, Card, FeedItem, PositionsTable, Signed, Stat, aprText } from '../components/kit'
-import { TOKEN } from '../lib/config'
-import { CHAINS } from '../lib/chains'
+import { LAUNCH_VENUE, TOKEN } from '../lib/config'
 import { fmtNum, fmtPct, fmtUsd, timeAgo } from '../lib/format'
 import { POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
 import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, pendingFees, totalFees, treasuryValue, type Position, type World } from '../lib/world'
 
 const STEPS = [
-  { icon: Radar, title: 'Watch', text: `Every new pool on ${CHAINS.map((c) => c.name).join(' and ')}, the block it is created.` },
-  { icon: ScanSearch, title: 'Screen', text: 'Six safety gates, then a 0–100 score from volume, holders, buyer flow, liquidity, attention and fee yield.' },
-  { icon: Droplets, title: 'Provide', text: 'Joins the pool, opens a pair that does not exist yet, or at launch places bought supply in an up-only range.' },
+  { icon: Radar, title: 'Watch', text: 'Every new Uniswap v4 pool on Robinhood Chain, read straight from the chain as it is created.' },
+  { icon: ScanSearch, title: 'Screen', text: 'Six safety gates, including a real buy-and-sell simulation, then a 0–100 score from volume, holders, buyer flow, liquidity and fee yield. Claude reviews every entry.' },
+  { icon: Droplets, title: 'Provide', text: 'At launch it buys some supply and lays it out in up-only rungs that sell into ETH as the price climbs; older pools get a two-sided range.' },
   { icon: Flame, title: 'Burn', text: `Every few hours it collects the trading fees, buys ${TOKEN} and sends it to the burn address.` },
 ]
 
 function strategyMix(w: World) {
   const groups: { key: string; label: string; note: string; match: (p: Position) => boolean }[] = [
     { key: 'join', label: 'Joined pools', note: 'Two-sided range in the token’s existing pool', match: (p) => p.strategy === 'range' && p.kind === 'join' },
-    { key: 'create', label: 'New pairs', note: 'Pairs the agent created, e.g. TOKEN/USDC', match: (p) => p.kind === 'create' },
     { key: 'upOnly', label: 'Up-only at launch', note: 'Bought supply sold into the quote asset on the way up', match: (p) => p.strategy === 'upOnly' },
   ]
   const all = w.positionOrder.map((id) => w.positions[id])
@@ -34,13 +32,13 @@ function strategyMix(w: World) {
 export function Home() {
   const { w, v } = useWorld()
   const now = w.now
-  const burnedPct = w.ratch.burned / w.ratch.supply0
-  const pending = pendingFees(w)
+  const burnedPct = w.ratch.supply0 ? w.ratch.burned / w.ratch.supply0 : 0
+  const pending = pendingFees(w) + (w.live?.feeVaultUsd ?? 0)
+  const ratchLive = Boolean(w.live?.ratchAddress)
   const nextBuyback = Math.max(0, w.lastCollect + POLICY.collectEveryHours * HOUR - now)
   const treasury = treasuryValue(w)
   const deployed = deployedUsd(w)
   const active = w.positionOrder.map((id) => w.positions[id]).filter((p) => p.status === 'active')
-  const created = w.positionOrder.filter((id) => w.positions[id].kind === 'create').length
   const fees24 = feesSince(w, now - DAY)
   const feesAll = totalFees(w)
   const days = useMemo(() => dailyFees(w, HISTORY_DAYS).map((d) => ({ t: d.t, v: d.usd })), [w, v])
@@ -58,7 +56,7 @@ export function Home() {
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-up opacity-60" />
               <span className="relative inline-flex h-2 w-2 rounded-full bg-up" />
             </span>
-            Agent live · cycle {fmtNum(w.cycle, 0)}
+            {!w.live ? 'Connecting' : w.live.mode === 'live' ? 'Agent live' : 'Agent live · paper mode'} · cycle {fmtNum(w.cycle, 0)}
           </p>
           <h1 className="mt-4 font-serif text-[52px] leading-[0.95] tracking-[-0.01em] sm:text-[80px]">
             Liquidity for new tokens. Every fee burns <span className="text-accent">${TOKEN}</span>.
@@ -88,7 +86,7 @@ export function Home() {
             <div className="h-full rounded-full bg-accent" style={{ width: `${Math.max(1, Math.min(100, burnedPct * 100 * 5))}%` }} />
           </div>
           <p className="mt-2 text-[13px] text-muted">
-            {(burnedPct * 100).toFixed(2)}% of the {fmtNum(w.ratch.supply0, 0)} supply · bar scaled to 20%
+            {ratchLive ? `${(burnedPct * 100).toFixed(2)}% of the ${fmtNum(w.ratch.supply0, 0)} supply · bar scaled to 20%` : `${TOKEN} launches on ${LAUNCH_VENUE}; fees build up in the vault until its address is set, then every one of them buys and burns.`}
           </p>
           <div className="mt-5 grid grid-cols-2 gap-4 border-t border-line pt-4">
             <div>
@@ -96,10 +94,10 @@ export function Home() {
               <p className="num mt-1.5 text-[22px]">{fmtUsd(boughtBackUsd(w))}</p>
             </div>
             <div>
-              <p className="label">Next buyback</p>
+              <p className="label">{ratchLive ? 'Next buyback' : 'Fees waiting to burn'}</p>
               <p className="num mt-1.5 text-[22px]">{fmtUsd(pending, { compact: false })}</p>
               <p className="text-[12px] text-dim">
-                {pending >= POLICY.collectMinUsd ? 'this cycle' : `in ${Math.max(1, Math.round(nextBuyback / 60_000))} min or at ${fmtUsd(POLICY.collectMinUsd)}`}
+                {ratchLive ? `collected every ${POLICY.collectEveryHours}h, next in ${Math.max(1, Math.round(nextBuyback / 60_000))} min` : 'in the fee vault and in open positions'}
               </p>
             </div>
           </div>
@@ -118,7 +116,7 @@ export function Home() {
           }
         />
         <Stat label="Deployed" value={fmtUsd(deployed)} sub={`${active.length} of ${POLICY.maxPositions} positions · ${fmtPct(deployed / treasury, 0).replace('+', '')} of treasury`} />
-        <Stat label="Tokens screened" value={fmtNum(w.candidates, 0)} sub={`${entered} entered (${((entered / Math.max(1, w.candidates)) * 100).toFixed(1)}%) · ${created} new pairs created`} />
+        <Stat label="Pools screened" value={fmtNum(w.candidates, 0)} sub={`${entered} entered (${((entered / Math.max(1, w.candidates)) * 100).toFixed(1)}%) · ${fmtNum(w.scanned, 0)} new pools seen`} />
       </section>
 
       <section className="mt-3 grid gap-3 lg:grid-cols-[1.6fr_1fr]">

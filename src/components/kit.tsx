@@ -183,6 +183,11 @@ export function FeedItem({ e, now, expand = false }: { e: AgentEvent; now: numbe
             {m.label}
           </span>
           {e.chain && <ChainBadge chain={e.chain} short />}
+          {e.tx && e.chain && getChain(e.chain).explorer && (
+            <a href={`${getChain(e.chain).explorer}/tx/${e.tx}`} target="_blank" rel="noreferrer" className="font-mono text-[10px] uppercase tracking-[0.06em] text-dim underline underline-offset-2 hover:text-ink">
+              tx
+            </a>
+          )}
         </div>
         <p className={`mt-1.5 text-[13px] leading-relaxed text-muted ${open ? '' : 'line-clamp-2'}`}>{e.detail}</p>
         {e.detail.length > 150 && (

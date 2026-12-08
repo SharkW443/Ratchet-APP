@@ -33,7 +33,7 @@ export function Burn() {
               ${TOKEN} launches on {LAUNCH_VENUE}
             </p>
             <p className="mt-3 text-[14px] leading-relaxed text-muted">
-              Fair launch on {LAUNCH_VENUE}. The contract address will be posted here and on X at launch; until then, any {TOKEN} you see elsewhere is not ours. Prices and supply on this page are from the demo simulation.
+              Fair launch on {LAUNCH_VENUE}. {w.live?.ratchAddress ? <>Contract <button className="underline underline-offset-2" onClick={() => copy(w.live!.ratchAddress!, 'Contract address')}>{shortAddr(w.live.ratchAddress)}</button>. Supply, burns and price on this page are read from Robinhood Chain.</> : <>The contract address will be posted here and on X at launch; until then, any {TOKEN} you see elsewhere is not ours. Until then the agent keeps every fee in its vault ({fmtUsd(w.live?.feeVaultUsd ?? 0)} so far) for the first buyback.</>}
             </p>
           </div>
           <div className="mt-6 flex flex-wrap items-center gap-3">
@@ -50,7 +50,7 @@ export function Burn() {
           </div>
         </div>
         <div className="grid grid-cols-2 gap-3">
-          <Stat label={`${TOKEN} burned`} value={fmtNum(r.burned, 2)} sub={`${((r.burned / r.supply0) * 100).toFixed(2)}% of the starting supply`} accent />
+          <Stat label={`${TOKEN} burned`} value={fmtNum(r.burned, 2)} sub={r.supply0 ? `${((r.burned / r.supply0) * 100).toFixed(2)}% of the supply` : 'starts at launch'} accent />
           <Stat label="Spent on buybacks" value={fmtUsd(total)} sub={`${w.buybacks.length} buybacks`} />
           <Stat label="Supply now" value={fmtNum(ratchSupply(w), 2)} sub={`from ${fmtNum(r.supply0, 0)}`} />
           <Stat label="Burned, last 7 days" value={fmtNum(weekBurn, 2)} sub={`${fmtUsd(week.reduce((s, b) => s + b.usd, 0))} of fees`} />
@@ -61,12 +61,12 @@ export function Burn() {
         <Card title={`${TOKEN} supply`} right={<span className="label">only goes down</span>}>
           <LineChart data={supply} fmt={(n) => fmtNum(n, 1)} label="Supply" height={240} />
         </Card>
-        <Card title={`${TOKEN} price`} right={<span className="label">simulated · {fmtPrice(r.price)}</span>}>
+        <Card title={`${TOKEN} price`} right={<span className="label">{r.price ? fmtPrice(r.price) : 'after launch'}</span>}>
           <LineChart data={price} fmt={fmtPrice} label="Price" height={240} color="var(--color-ink)" />
         </Card>
       </div>
 
-      <Card className="mt-3" title="Buybacks" right={<span className="label">every {POLICY.collectEveryHours}h or at {fmtUsd(POLICY.collectMinUsd)} pending</span>} pad={false}>
+      <Card className="mt-3" title="Buybacks" right={<span className="label">every {POLICY.collectEveryHours}h from collected fees</span>} pad={false}>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[640px] text-[14px]">
             <thead>

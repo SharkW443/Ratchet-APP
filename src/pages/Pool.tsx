@@ -46,10 +46,10 @@ function triggers(pos: Position, tok: Token, now: number) {
   const held = now - pos.openedAt
   const out = pos.outSince !== undefined ? now - pos.outSince : 0
   const list = [
-    { ok: pos.score >= POLICY.exitScore, label: `Score stays at or above ${POLICY.exitScore}`, detail: `Now ${pos.score}/100, rescored every hour (${pos.scoreAtEntry} at entry).` },
+    { ok: pos.score >= POLICY.exitScore, label: `Score stays at or above ${POLICY.exitScore}`, detail: `Now ${pos.score}/100, rescored every 30 minutes (${pos.scoreAtEntry} at entry).` },
     { ok: worth >= stop, label: `Stop loss at −${POLICY.stopLossPct}%`, detail: `Worth ${fmtUsd(worth)} against a floor of ${fmtUsd(stop)}.` },
     { ok: held < DAY || tok.signals.volume24h >= POLICY.minVolume24h, label: `24h volume above ${fmtUsd(POLICY.minVolume24h)}`, detail: `Now ${fmtUsd(tok.signals.volume24h)}${held < DAY ? '; checked after the first day' : ''}.` },
-    { ok: !tok.sim.rugged, label: `No rug: a ${POLICY.rugDropPct}% drop in one step exits at once`, detail: 'Liquidity pulls and crashes are checked every block in production.' },
+    { ok: !tok.rugged && tok.price > pos.entryPrice * (1 - POLICY.rugDropPct / 100), label: `No rug: a pulled pool or a ${POLICY.rugDropPct}% drop from entry exits at once`, detail: tok.rugged ? 'Launch liquidity was pulled from the pool.' : `Price is ${fmtPct(tok.price / pos.entryPrice - 1)} from entry. Liquidity changes are read from every block.` },
   ]
   if (pos.strategy === 'range') {
     const apr = currentApr(pos, tok)
@@ -246,6 +246,11 @@ export function Pool() {
                   <span className={`absolute -left-[5px] top-1.5 h-2.5 w-2.5 rounded-full ${e.kind === 'exit' ? 'bg-down' : e.kind === 'fill' ? 'bg-up' : e.kind === 'collect' ? 'bg-accent' : 'bg-muted'}`} aria-hidden="true" />
                   <p className="label !text-dim">{fmtDateTime(e.t)}</p>
                   <p className="mt-1 text-[14px] leading-relaxed">{e.text}</p>
+                  {e.tx && chain.explorer && (
+                    <a href={`${chain.explorer}/tx/${e.tx}`} target="_blank" rel="noreferrer" className="label mt-1 inline-block underline underline-offset-4">
+                      View transaction
+                    </a>
+                  )}
                 </li>
               ))}
             </ol>
@@ -269,36 +274,19 @@ export function Pool() {
             <Row k="Pair">
               {tok.symbol}/{pos.pair}
             </Row>
-            <Row k="Opened by">{pos.kind === 'create' ? 'the agent (new pair)' : 'the token’s deployer'}</Row>
+            <Row k="Venue">
+              {chain.name} · {chain.dex} · {Math.round(pos.feeTier * 10000) / 100}%
+            </Row>
+            <Row k="Mode">{pos.paper ? 'paper (simulated, no funds moved)' : 'live'}</Row>
             <Row k="Strategy">{STRATEGY_LABEL[pos.strategy]}</Row>
             <Row k="Range">
               {fmtPrice(pos.lo)} – {fmtPrice(pos.hi)}
             </Row>
             <Row k="Entry price">{fmtPrice(pos.entryPrice)}</Row>
             <Row k="In range">{active ? (isInRange(pos, tok) ? 'yes' : 'no') : '—'}</Row>
-            <Row k="Our share of volume">{pos.kind === 'create' ? `${Math.round(pos.volShare * 100)}% of ${tok.symbol} volume routes here` : 'main pool'}</Row>
             <Row k="Other LPs">{fmtUsd(pos.rivalLiq)}</Row>
             {pos.strategy === 'range' && <Row k="Re-centred">{pos.rebalances}×</Row>}
           </Card>
-
-          {pos.strategy === 'range' && (
-            <Card title="Pool choice">
-              <p className="text-[14px] leading-relaxed text-muted">
-                Before opening, the agent compares joining {tok.symbol}/{chain.quote} with creating a direct pair for any asset the token’s volume already routes to.
-              </p>
-              <Row k={`Join ${tok.symbol}/${chain.quote}`}>{aprText(pos.venue.joinApr)} APR</Row>
-              {pos.venue.createApr !== undefined ? (
-                <Row k={`Create ${tok.symbol}/${pos.venue.pair}`}>
-                  {aprText(pos.venue.createApr)} APR · {Math.round((pos.venue.routedShare ?? 0) * 100)}% routed
-                </Row>
-              ) : (
-                <Row k="New pair">no asset with routed volume</Row>
-              )}
-              <p className="mt-2 text-[12px] text-dim">
-                A new pair needs ≥{Math.round(POLICY.createMinRoutedShare * 100)}% of volume already routing to it and a projected APR {POLICY.createAdvantage}× the main pool’s.
-              </p>
-            </Card>
-          )}
 
           <Card title="Recent swaps" pad={false}>
             {pos.swaps.length ? (

@@ -11,13 +11,15 @@ export interface Chain {
   quote: string
   /** Assets the agent may open a brand-new pair against when no direct pool exists. */
   pairWith: string[]
+  /** Block explorer base URL, for transaction links. */
+  explorer?: string
 }
 
-// Add a chain here and the scanner, filters and dashboards pick it up.
+// Chains the agent runs on. Elysium is next; its Uniswap v4 deployment is already mapped.
 export const CHAINS: Chain[] = [
-  { id: 'elysium', name: 'Elysium', color: '#8ee6b0', ink: '#0b5130', dex: 'Uniswap v4', quote: 'HYPE', pairWith: ['USDC', 'kHYPE'] },
-  { id: 'robinhood', name: 'Robinhood Chain', color: '#d7f36b', ink: '#3a4a00', dex: 'Uniswap v3', quote: 'ETH', pairWith: ['USDC'] },
+  { id: 'robinhood', name: 'Robinhood Chain', color: '#d7f36b', ink: '#3a4a00', dex: 'Uniswap v4', quote: 'ETH', pairWith: [], explorer: 'https://robinhoodchain.blockscout.com' },
 ]
+const LATER: Chain[] = [{ id: 'elysium', name: 'Elysium', color: '#8ee6b0', ink: '#0b5130', dex: 'Uniswap v4', quote: 'HYPE', pairWith: [] }]
 
-const BY_ID = new Map(CHAINS.map((c) => [c.id, c]))
+const BY_ID = new Map([...CHAINS, ...LATER].map((c) => [c.id, c]))
 export const getChain = (id: ChainId) => BY_ID.get(id)!

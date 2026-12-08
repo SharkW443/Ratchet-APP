@@ -1,8 +1,10 @@
 import { NavLink, Link, Outlet, useLocation } from 'react-router-dom'
 import { useEffect } from 'react'
 import { Flame } from 'lucide-react'
-import { APP_NAME, DEMO_MODE, LAUNCH_URL, LAUNCH_VENUE, TOKEN, X_URL } from '../lib/config'
+import { APP_NAME, LAUNCH_URL, LAUNCH_VENUE, TOKEN, X_URL } from '../lib/config'
 import { CHAINS } from '../lib/chains'
+import { fmtUsd } from '../lib/format'
+import { useFeedStatus, useWorld } from '../lib/store'
 import { Toaster } from './ui'
 
 const NAV = [
@@ -65,11 +67,7 @@ export function Layout() {
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-ink focus:px-3 focus:py-2 focus:text-[#111]">
         Skip to content
       </a>
-      {DEMO_MODE && (
-        <div className="border-b border-line bg-card px-4 py-2 text-center text-[12px] text-muted">
-          Demo: the agent, its pools, prices and burns are simulated in your browser from a fixed seed. Nothing here moves real funds.
-        </div>
-      )}
+      <StatusBar />
       <header className="mx-auto flex w-full max-w-[1240px] items-center justify-between gap-4 px-4 pb-2 pt-6 sm:px-8 md:pb-6">
         <Link to="/" aria-label={`${APP_NAME} home`}>
           <Wordmark className="text-[40px]" />
@@ -85,6 +83,26 @@ export function Layout() {
       <Toaster />
     </div>
   )
+}
+
+/** One line on what the agent is doing with money right now. */
+function StatusBar() {
+  const status = useFeedStatus()
+  const { w } = useWorld()
+  const live = w.live
+  let text: string
+  let tone = 'text-muted'
+  if (status === 'offline') {
+    text = 'Agent offline: cannot reach the agent server. Figures below are from the last update.'
+    tone = 'text-down'
+  } else if (!live) text = 'Connecting to the agent…'
+  else if (live.mode === 'paper')
+    text = `Paper mode: the agent reads Robinhood Chain live and simulates every trade on current chain state. No funds move until it is switched to live.${live.paused ? ' New entries are paused.' : ''}`
+  else {
+    text = `Live on Robinhood Chain with real funds, capped at ${fmtUsd(live.caps.totalUsd)} in positions and ${fmtUsd(live.caps.positionUsd)} per position.${live.paused ? ' New entries are paused by the operator.' : ''}`
+    tone = live.paused ? 'text-accent' : 'text-ink'
+  }
+  return <div className={`border-b border-line bg-card px-4 py-2 text-center text-[12px] ${tone}`}>{text}</div>
 }
 
 function Footer() {

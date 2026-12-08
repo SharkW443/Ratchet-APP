@@ -1,5 +1,5 @@
-// Runs the chat agent's tools in the browser against the live simulated world.
-// Every tool is read-only, and none exposes the simulation's hidden state.
+// Runs the chat agent's tools in the browser against the state the agent server publishes.
+// Every tool is read-only.
 
 import type { AgentToolName } from './agentSpec'
 import { CHAINS, getChain } from './chains'
@@ -124,7 +124,11 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
       const count = (f: (p: Position) => boolean) => ({ opened: all.filter(f).length, active: all.filter((p) => f(p) && p.status === 'active').length })
       return JSON.stringify({
         as_of: iso(w.now),
-        simulated_demo: true,
+        mode: w.live?.mode ?? 'unknown',
+        new_entries_paused: w.live?.paused ?? null,
+        caps_usd: w.live?.caps ?? null,
+        fee_vault_usd: w.live ? r2(w.live.feeVaultUsd) : null,
+        ratch_address: w.live?.ratchAddress ?? null,
         treasury_usd: r2(treasury),
         treasury_start_usd: w.treasury.startUsd,
         deployed_usd: r2(deployedUsd(w)),
@@ -145,7 +149,6 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
           scored_below_entry: w.rejectedByScore,
           qualified_but_no_room_under_caps: w.rejectedByCapacity,
           positions_opened: all.length,
-          tokens_with_volume_routed_to_a_missing_pair: w.pairsChecked,
         },
       })
     }
@@ -179,22 +182,14 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
         range: { lo: p.lo, hi: p.hi },
         rungs: p.strategy === 'upOnly' ? p.rungs.map((r, k) => ({ rung: k + 1, lo: r.lo, hi: r.hi, tokens: Math.round(r.tokens), filled: Boolean(r.filledAt), sold_for_usd: r.outUsd ? r2(r.outUsd) : null })) : undefined,
         vs_holding_usd: r2(positionValue(p, tok) + p.realizedUsd - hodlValue(p, tok)),
-        pool_choice:
-          p.strategy === 'range'
-            ? {
-                join_main_pool: `${tok.symbol}/${chain.quote}`,
-                join_projected_apr_pct: Math.round(p.venue.joinApr * 100),
-                best_new_pair: p.venue.pair ? `${tok.symbol}/${p.venue.pair}` : null,
-                new_pair_projected_apr_pct: p.venue.createApr !== undefined ? Math.round(p.venue.createApr * 100) : null,
-                new_pair_routed_share_pct: p.venue.routedShare !== undefined ? Math.round(p.venue.routedShare * 100) : null,
-                chosen: p.kind,
-              }
-            : undefined,
+        pool: `${tok.symbol}/${chain.quote} on ${chain.dex}`,
+        paper: Boolean(p.paper),
+        transactions: p.txs ?? [],
         other_lps_usd: Math.round(p.rivalLiq),
         thesis: p.thesis,
         score_breakdown: Object.fromEntries(FACTORS.map((f) => [f.key, Math.round(tok.factors[f.key])])),
         exit_triggers: p.status === 'active' ? triggers(w, p, tok) : undefined,
-        timeline: p.events.slice(-12).map((e) => ({ at: iso(e.t), kind: e.kind, text: e.text })),
+        timeline: p.events.slice(-12).map((e) => ({ at: iso(e.t), kind: e.kind, text: e.text, tx: e.tx ?? null })),
       })
     }
     case 'list_decisions': {
@@ -208,6 +203,7 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
           reasoning: e.detail,
           chain: e.chain ? getChain(e.chain).name : null,
           position_id: e.positionId ?? null,
+          tx: e.tx ?? null,
         })),
       })
     }
@@ -229,6 +225,9 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
         score: tok.score,
         factors: Object.fromEntries(FACTORS.map((f) => [f.key, Math.round(tok.factors[f.key])])),
         gates: Object.fromEntries(GATES.map((g) => [g.key, tok.gates[g.key]])),
+        rugged: Boolean(tok.rugged),
+        checks: tok.checks ?? null,
+        review: tok.review ?? null,
         signals: {
           liquidity_usd: Math.round(s.liquidityUsd),
           volume_24h_usd: Math.round(s.volume24h),
@@ -240,7 +239,6 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
           mentions_24h: Math.round(s.mentions24h),
           daily_volatility_pct: Math.round(s.vol * 100),
           tax_pct: s.taxPct,
-          volume_routed_to_missing_pairs_pct: Object.fromEntries(Object.entries(s.routed).map(([k, v]) => [k, Math.round(v * 100)])),
         },
       })
     }

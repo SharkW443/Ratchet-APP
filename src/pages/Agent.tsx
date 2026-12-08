@@ -1,11 +1,7 @@
 import { Check } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { AgentChat } from '../components/AgentChat'
-import { Card, ChainBadge, FeedItem, PageHead, aprText } from '../components/kit'
-import { TokenArt } from '../components/TokenArt'
-import { CHAINS } from '../lib/chains'
-import { AGENT_MODEL } from '../lib/agentSpec'
+import { Card, ChainBadge, FeedItem, PageHead } from '../components/kit'
 import { fmtNum, fmtUsd } from '../lib/format'
 import { FACTORS, GATES, POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
@@ -47,7 +43,6 @@ export function Agent() {
   const [shown, setShown] = useState(20)
   const all = useMemo(() => w.positionOrder.map((id) => w.positions[id]), [w, v])
   const passedGates = w.candidates - w.rejectedByLiquidity - w.rejectedByGate
-  const pairs = all.filter((p) => p.strategy === 'range' && p.venue.createApr !== undefined).reverse()
   const kinds = FILTERS.find((f) => f.key === filter)?.kinds ?? null
   const log = w.events.filter((e) => !kinds || kinds.includes(e.kind))
 
@@ -68,23 +63,26 @@ export function Agent() {
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-up opacity-60" />
                 <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-up" />
               </span>
-              <span className="font-medium">Running</span>
+              <span className="font-medium">{!w.live ? 'Connecting' : w.live.paused ? 'Paused (exits still run)' : w.live.mode === 'live' ? 'Running · live funds' : 'Running · paper mode'}</span>
               <span className="text-dim">· cycle {fmtNum(w.cycle, 0)}</span>
             </div>
             <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 text-[13px]">
               <div>
                 <dt className="label">Watching</dt>
                 <dd className="mt-1 space-y-1">
-                  {CHAINS.map((c) => (
-                    <div key={c.id}>
-                      <ChainBadge chain={c.id} /> <span className="text-dim">· {c.dex}</span>
-                    </div>
-                  ))}
+                  <div>
+                    <ChainBadge chain="robinhood" /> <span className="text-dim">· Uniswap v4</span>
+                  </div>
+                  {w.live?.wallet && (
+                    <a className="block font-mono text-[12px] text-muted underline underline-offset-2" href={`https://robinhoodchain.blockscout.com/address/${w.live.wallet}`} target="_blank" rel="noreferrer">
+                      treasury {w.live.wallet.slice(0, 6)}…{w.live.wallet.slice(-4)}
+                    </a>
+                  )}
                 </dd>
               </div>
               <div>
                 <dt className="label">Reasoning</dt>
-                <dd className="mt-1 font-mono text-[12px] text-muted">{AGENT_MODEL}</dd>
+                <dd className="mt-1 font-mono text-[12px] text-muted">Claude{w.live && !w.live.review ? ' · entry review off' : ' · reviews every entry'}</dd>
               </div>
               <div>
                 <dt className="label">Positions</dt>
@@ -94,78 +92,24 @@ export function Agent() {
               </div>
               <div>
                 <dt className="label">Next buyback</dt>
-                <dd className="mt-1">every {POLICY.collectEveryHours}h or at {fmtUsd(POLICY.collectMinUsd)}</dd>
+                <dd className="mt-1">{w.live?.ratchAddress ? `every ${POLICY.collectEveryHours}h` : `at launch · ${fmtUsd(w.live?.feeVaultUsd ?? 0)} waiting`}</dd>
               </div>
             </dl>
           </Card>
-          <Card title="Screening funnel" right={<span className="label">last 21 days · bars on √ scale</span>}>
+          <Card title="Screening funnel" right={<span className="label">since the agent started · bars on √ scale</span>}>
             <Funnel
               steps={[
-                { label: 'Contracts seen', value: w.scanned, note: 'Every token and pool deployment on both chains' },
-                { label: 'New pools screened', value: w.candidates, note: `After ${POLICY.observeMinutes} min of trading and ${fmtUsd(POLICY.minLiquidityUsd)} liquidity` },
+                { label: 'New pools seen', value: w.scanned, note: 'Every Uniswap v4 pool created on Robinhood Chain' },
+                { label: 'Launch pools judged', value: w.candidates, note: `Hookless TOKEN/ETH pools at 1%, judged after ${POLICY.observeMinutes} min of trading` },
+                { label: 'Enough liquidity and trading', value: w.candidates - w.rejectedByLiquidity, note: `At least ${fmtUsd(POLICY.minLiquidityUsd).replace('.00', '')} of exit liquidity, 25 swaps and $3K of volume` },
                 { label: 'Passed all safety gates', value: passedGates, note: `${fmtNum(w.rejectedByGate, 0)} failed at least one gate` },
                 { label: `Scored ${POLICY.enterScore} or more`, value: passedGates - w.rejectedByScore, note: w.rejectedByCapacity ? `${fmtNum(w.rejectedByCapacity, 0)} of these waited for room under the treasury caps` : undefined },
-                { label: 'Positions opened', value: all.length, note: `${all.filter((p) => p.kind === 'create').length} new pairs · ${all.filter((p) => p.strategy === 'upOnly').length} up-only at launch` },
+                { label: 'Positions opened', value: all.length, note: `${all.filter((p) => p.strategy === 'upOnly').length} up-only at launch · ${all.filter((p) => p.strategy === 'range').length} two-sided` },
               ]}
             />
           </Card>
         </div>
       </div>
-
-      <Card className="mt-3" title="Pair finder" right={<span className="label">join the pool or create a new pair?</span>} pad={false}>
-        <p className="max-w-[820px] px-5 pb-4 text-[14px] leading-relaxed text-muted">
-          Many new tokens only have a pool against the chain’s main asset, so a trader going to USDC pays two pool fees through two hops. When at least {Math.round(POLICY.createMinRoutedShare * 100)}% of a token’s volume already takes that route, the agent prices a direct pair: it assumes {Math.round(POLICY.createCapture * 100)}% of the routed volume would move to it, and it would be the only LP at first. If that beats joining the crowded main pool by {POLICY.createAdvantage}×, it creates the pair.
-        </p>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[760px] text-[14px]">
-            <thead>
-              <tr className="label text-left">
-                <th className="px-5 py-2.5 font-normal">Token</th>
-                <th className="px-3 py-2.5 font-normal">Missing pair</th>
-                <th className="px-3 py-2.5 text-right font-normal">Volume routed</th>
-                <th className="px-3 py-2.5 text-right font-normal">Join main pool</th>
-                <th className="px-3 py-2.5 text-right font-normal">Create pair</th>
-                <th className="px-5 py-2.5 font-normal">Decision</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pairs.slice(0, 10).map((p) => {
-                const tok = w.tokens[p.tokenId]
-                const created = p.kind === 'create'
-                return (
-                  <tr key={p.id} className="border-t border-line">
-                    <td className="px-5 py-2.5">
-                      <Link to={`/pool/${p.id}`} className="flex items-center gap-2.5 hover:underline">
-                        <TokenArt seed={tok.artSeed} ticker={tok.symbol} className="h-7 w-7 rounded-md" />${tok.symbol}
-                        <ChainBadge chain={p.chain} short />
-                      </Link>
-                    </td>
-                    <td className="px-3 py-2.5 font-mono text-[13px]">
-                      {tok.symbol}/{p.venue.pair}
-                    </td>
-                    <td className="num px-3 py-2.5 text-right">{Math.round((p.venue.routedShare ?? 0) * 100)}%</td>
-                    <td className={`num px-3 py-2.5 text-right ${created ? 'text-dim' : ''}`}>{aprText(p.venue.joinApr)}</td>
-                    <td className={`num px-3 py-2.5 text-right ${created ? 'text-accent' : 'text-dim'}`}>{aprText(p.venue.createApr ?? 0)}</td>
-                    <td className="px-5 py-2.5">
-                      {created ? (
-                        <span className="inline-flex items-center gap-1.5 text-accent">
-                          <Check size={14} /> Created {tok.symbol}/{p.venue.pair}
-                        </span>
-                      ) : (
-                        <span className="text-muted">
-                          Joined {tok.symbol}/{p.pair}
-                          {(p.venue.routedShare ?? 0) < POLICY.createMinRoutedShare ? ' · too little routed' : ''}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
-        <p className="px-5 pt-3 text-[12px] text-dim">APRs are the agent’s projections at entry. {w.pairsChecked.toLocaleString('en-US')} screened tokens had volume routing to a pair that did not exist.</p>
-      </Card>
 
       <section className="mt-10" id="rules">
         <p className="label">Rulebook</p>
@@ -187,7 +131,7 @@ export function Agent() {
           </Card>
           <Card title="2 · Score, 0–100">
             <p className="mb-4 text-[13px] text-muted">
-              Weighted sum of six factors, each scored 0–100; bars show each weight (widest is 25%). Enters at {POLICY.enterScore}+, rescored every hour, exits under {POLICY.exitScore}.
+              Weighted sum of the factors, each scored 0–100; bars show each weight (widest is 25%). Attention stays off until the X feed is connected and its weight is spread over the rest. Enters at {POLICY.enterScore}+, rescored every 30 minutes, exits under {POLICY.exitScore}.
             </p>
             <div className="space-y-3.5">
               {FACTORS.map((f) => (
@@ -207,22 +151,19 @@ export function Agent() {
           <Card title="3 · Size, place, exit">
             <ul className="space-y-3 text-[14px] leading-relaxed">
               <li>
-                <span className="font-medium">Size.</span> <span className="text-muted">{POLICY.minPositionPct}% of the treasury at score {POLICY.enterScore}, rising to {POLICY.maxPositionPct}% at 90+. At most {POLICY.maxChainPct}% on one chain, {POLICY.maxPositions} positions, and {POLICY.reservePct}% always idle.</span>
+                <span className="font-medium">Size.</span> <span className="text-muted">Hard caps: {fmtUsd(w.live?.caps.positionUsd ?? 250)} per position, scaled from {Math.round((POLICY.minPositionPct / POLICY.maxPositionPct) * 100)}% at score {POLICY.enterScore} to the full cap at 90+, and {fmtUsd(w.live?.caps.totalUsd ?? 2000)} across all positions. At most {POLICY.maxPositions} positions, {POLICY.reservePct}% of the treasury always idle.</span>
               </li>
               <li>
                 <span className="font-medium">Join.</span> <span className="text-muted">Two-sided range in the token’s pool, ±{POLICY.rangeVolMultiple}× daily volatility ({Math.round(POLICY.rangeMin * 100)}–{Math.round(POLICY.rangeMax * 100)}%). Re-centred only after {POLICY.rebalanceAfterMinutes / 60}h above it.</span>
               </li>
               <li>
-                <span className="font-medium">Create.</span> <span className="text-muted">A direct pair when routed volume makes it pay better than joining (see the pair finder).</span>
+                <span className="font-medium">Up-only at launch.</span> <span className="text-muted">Pool under {POLICY.upOnlyMaxAgeH}h old and score {POLICY.upOnlyMinScore}+: buy {Math.round((POLICY.upOnlySizePct / POLICY.maxPositionPct) * 100)}% of the position cap in supply (price impact under {POLICY.upOnlyMaxImpactPct}%), place it single-sided in {POLICY.upOnlyRungs} rungs from +{POLICY.upOnlyStartPct}% up to +{POLICY.upOnlyTopMinPct}–{POLICY.upOnlyTopMaxPct}% (set by volatility). Each rung is withdrawn once the price clears it.</span>
               </li>
               <li>
-                <span className="font-medium">Up-only at launch.</span> <span className="text-muted">Pool under {POLICY.upOnlyMaxAgeH}h old and score {POLICY.upOnlyMinScore}+: buy {POLICY.upOnlySizePct}% of the treasury in supply (price impact under {POLICY.upOnlyMaxImpactPct}%), place it single-sided in {POLICY.upOnlyRungs} rungs from +{POLICY.upOnlyStartPct}% up to +{POLICY.upOnlyTopMinPct}–{POLICY.upOnlyTopMaxPct}% (set by volatility). Each rung is withdrawn once the price clears it.</span>
+                <span className="font-medium">Exit.</span> <span className="text-muted">Rug signal (launch liquidity pulled, or {POLICY.rugDropPct}% under entry), stop loss at −{POLICY.stopLossPct}%, score under {POLICY.exitScore}, 24h volume under {fmtUsd(POLICY.minVolume24h)}, {POLICY.belowRangeExitHours}h below range, fee yield under {POLICY.minFeeAprPct}% a year after two days, or an up-only range with no fill in {POLICY.upOnlyTimeoutH}h.</span>
               </li>
               <li>
-                <span className="font-medium">Exit.</span> <span className="text-muted">Rug signal ({POLICY.rugDropPct}% drop), stop loss at −{POLICY.stopLossPct}%, score under {POLICY.exitScore}, 24h volume under {fmtUsd(POLICY.minVolume24h)}, {POLICY.belowRangeExitHours}h below range, fee yield under {POLICY.minFeeAprPct}% a year after two days, or an up-only range with no fill in {POLICY.upOnlyTimeoutH}h.</span>
-              </li>
-              <li>
-                <span className="font-medium">Burn.</span> <span className="text-muted">Fees are collected every {POLICY.collectEveryHours}h (or once {fmtUsd(POLICY.collectMinUsd)} is waiting), swapped for RATCH and burned.</span>
+                <span className="font-medium">Burn.</span> <span className="text-muted">Fees are collected every {POLICY.collectEveryHours}h, swapped for RATCH in its pool and sent to the burn address in the same transaction. Until RATCH’s address is set they wait in the fee vault.</span>
               </li>
             </ul>
           </Card>

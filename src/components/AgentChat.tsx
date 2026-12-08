@@ -190,7 +190,7 @@ export function AgentChat() {
                 <Bot size={18} />
               </span>
               <p className="max-w-[460px] text-[14px] leading-relaxed text-muted">
-                Ask why I opened, created or closed a pool, what my rules say, or where the burns come from. I answer from the same live data as this page.
+                Ask why I opened or closed a position, why I passed on a token, what my rules say, or where the burns come from. I answer from the same live data as this page.
               </p>
             </div>
             <div className="mt-5 flex flex-wrap gap-2">

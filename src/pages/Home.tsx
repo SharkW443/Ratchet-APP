@@ -1,255 +1,205 @@
-import { X } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowRight, Flame, Radar, ScanSearch, Droplets } from 'lucide-react'
+import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
-import { AssetIcon } from '../components/AssetIcon'
-import { IndexRowCard, TopIndexCard } from '../components/IndexCards'
-import { Empty, Select, useOutside } from '../components/ui'
-import { ASSETS } from '../lib/assets'
-import { CHAIN_DESCRIPTION, CHAIN_NAME } from '../lib/config'
-import { lastBuyAt, marketCap, tvl, volume24h, volumeSince, type IndexToken } from '../lib/engine'
-import { fmtUsd } from '../lib/format'
-import { useMarket } from '../lib/store'
+import { BarChart, Card, FeedItem, PositionsTable, Signed, Stat, aprText } from '../components/kit'
+import { TOKEN } from '../lib/config'
+import { CHAINS } from '../lib/chains'
+import { fmtNum, fmtPct, fmtUsd, timeAgo } from '../lib/format'
+import { POLICY } from '../lib/policy'
+import { useWorld } from '../lib/store'
+import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, pendingFees, totalFees, treasuryValue, type Position, type World } from '../lib/world'
 
-function useIndexList() {
-  const indexes = useMarket((s) => s.indexes)
-  const ids = useMarket((s) => s.ids)
-  return useMemo(() => ids.map((id) => indexes[id]), [ids, indexes])
-}
+const STEPS = [
+  { icon: Radar, title: 'Watch', text: `Every new pool on ${CHAINS.map((c) => c.name).join(' and ')}, the block it is created.` },
+  { icon: ScanSearch, title: 'Screen', text: 'Six safety gates, then a 0–100 score from volume, holders, buyer flow, liquidity, attention and fee yield.' },
+  { icon: Droplets, title: 'Provide', text: 'Joins the pool, opens a pair that does not exist yet, or at launch places bought supply in an up-only range.' },
+  { icon: Flame, title: 'Burn', text: `Every few hours it collects the trading fees, buys ${TOKEN} and sends it to the burn address.` },
+]
 
-function Stats({ list }: { list: IndexToken[] }) {
-  const now = useMarket((s) => s.now)
-  const cells = [
-    ['TVL', fmtUsd(list.reduce((s, i) => s + tvl(i), 0))],
-    ['24h volume', fmtUsd(list.reduce((s, i) => s + volume24h(i, now), 0))],
-    ['Distributed in fees', fmtUsd(list.reduce((s, i) => s + i.holdersUsd + i.creatorUsd + i.burnUsd + i.lockedUsd, 0))],
-    ['Tokens created', String(list.length)],
-    ['Total volume', fmtUsd(list.reduce((s, i) => s + i.volumeUsd, 0))],
-    ['Unique creators', String(new Set(list.map((i) => i.creator)).size)],
+function strategyMix(w: World) {
+  const groups: { key: string; label: string; note: string; match: (p: Position) => boolean }[] = [
+    { key: 'join', label: 'Joined pools', note: 'Two-sided range in the token’s existing pool', match: (p) => p.strategy === 'range' && p.kind === 'join' },
+    { key: 'create', label: 'New pairs', note: 'Pairs the agent created, e.g. TOKEN/USDC', match: (p) => p.kind === 'create' },
+    { key: 'upOnly', label: 'Up-only at launch', note: 'Bought supply sold into the quote asset on the way up', match: (p) => p.strategy === 'upOnly' },
   ]
-  return (
-    <dl className="grid grid-cols-2 overflow-hidden rounded-2xl border border-line bg-card" style={{ gap: 1, background: 'var(--color-line)' }}>
-      {cells.map(([k, v]) => (
-        <div key={k} className="bg-card px-4 py-3.5">
-          <dt className="label">{k}</dt>
-          <dd className="mt-1.5 text-[19px] font-medium num">{v}</dd>
-        </div>
-      ))}
-    </dl>
-  )
-}
-
-type Sort = 'newest' | 'recent' | 'oldest' | 'volume' | 'mcap'
-type Window = 'all' | '24h' | '7d'
-
-function AssetFilter({ selected, onChange }: { selected: string[]; onChange: (s: string[]) => void }) {
-  const [open, setOpen] = useState(false)
-  const ref = useOutside<HTMLDivElement>(open, () => setOpen(false))
-  const toggle = (sym: string) => onChange(selected.includes(sym) ? selected.filter((s) => s !== sym) : [...selected, sym])
-  return (
-    <div ref={ref} className="relative">
-      <button className="chip min-h-[40px] min-w-[150px] justify-between !px-3.5" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        {selected.length ? `${selected.length} asset${selected.length > 1 ? 's' : ''}` : 'All assets'}
-        <span aria-hidden="true">▾</span>
-      </button>
-      {open && (
-        <div className="absolute right-0 z-30 mt-2 w-[260px] rounded-xl border border-line-2 bg-card-2 p-2 shadow-xl">
-          <div className="flex items-center justify-between px-1.5 pb-2">
-            <span className="label">
-              {selected.length} / {ASSETS.length} selected
-            </span>
-            <button className="label hover:!text-ink" onClick={() => onChange([])}>
-              Clear assets
-            </button>
-          </div>
-          <ul className="max-h-[300px] overflow-y-auto">
-            {ASSETS.map((a) => (
-              <li key={a.symbol}>
-                <label className="flex min-h-[40px] cursor-pointer items-center gap-2.5 rounded-lg px-1.5 hover:bg-card-3">
-                  <input type="checkbox" className="h-4 w-4 accent-[var(--color-accent)]" checked={selected.includes(a.symbol)} onChange={() => toggle(a.symbol)} />
-                  <AssetIcon symbol={a.symbol} size={20} />
-                  <span className="text-sm">{a.symbol}</span>
-                  <span className="ml-auto truncate text-[12px] text-dim">{a.name}</span>
-                </label>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function Explore({ list }: { list: IndexToken[] }) {
-  const now = useMarket((s) => s.now)
-  const [q, setQ] = useState('')
-  const [sort, setSort] = useState<Sort>('newest')
-  const [win, setWin] = useState<Window>('all')
-  const [assets, setAssets] = useState<string[]>([])
-  const [limit, setLimit] = useState(12)
-  const input = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement
-      if (e.key === '/' && !/INPUT|TEXTAREA/.test(t.tagName)) {
-        e.preventDefault()
-        input.current?.focus()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
-
-  const filtered = useMemo(() => {
-    const term = q.trim().toLowerCase()
-    const since = win === '24h' ? now - 86_400_000 : win === '7d' ? now - 7 * 86_400_000 : 0
-    const out = list.filter((i) => {
-      if (i.createdAt < since) return false
-      if (assets.length && !i.pools.some((p) => assets.includes(p.asset))) return false
-      if (!term) return true
-      return i.name.toLowerCase().includes(term) || i.ticker.toLowerCase().includes(term) || i.pools.some((p) => p.asset.toLowerCase().includes(term))
-    })
-    const by: Record<Sort, (a: IndexToken, b: IndexToken) => number> = {
-      newest: (a, b) => b.createdAt - a.createdAt,
-      oldest: (a, b) => a.createdAt - b.createdAt,
-      recent: (a, b) => lastBuyAt(b) - lastBuyAt(a),
-      volume: (a, b) => (since ? volumeSince(b, since) - volumeSince(a, since) : b.volumeUsd - a.volumeUsd),
-      mcap: (a, b) => marketCap(b) - marketCap(a),
-    }
-    return out.sort(by[sort])
-  }, [list, q, sort, win, assets, now])
-
-  const clear = () => {
-    setQ('')
-    setAssets([])
-    setWin('all')
-  }
-
-  return (
-    <section id="explore" className="mt-20 scroll-mt-6">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5">
-        <div>
-          <h2 className="text-[32px] font-semibold leading-tight tracking-tight">Explore</h2>
-          <p className="mt-1 max-w-[260px] text-[15px] leading-snug text-muted">Find indexes by name, ticker or the assets inside them.</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Select<Sort>
-            label="Sort indexes"
-            value={sort}
-            onChange={setSort}
-            options={[
-              { value: 'newest', label: 'Newest' },
-              { value: 'recent', label: 'Recent buys' },
-              { value: 'oldest', label: 'Oldest' },
-              { value: 'volume', label: 'Volume' },
-              { value: 'mcap', label: 'Market cap' },
-            ]}
-          />
-          <AssetFilter selected={assets} onChange={setAssets} />
-          <div className="flex gap-1" role="group" aria-label="Launched within">
-            {(['all', '24h', '7d'] as Window[]).map((w) => (
-              <button key={w} className="chip min-h-[40px]" aria-pressed={win === w} onClick={() => setWin(w)}>
-                {w}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      <label className="mt-5 flex items-center gap-3 border-b border-line pb-5">
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-line-2 bg-card font-mono text-sm text-muted" aria-hidden="true">
-          /
-        </span>
-        <input
-          ref={input}
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Search for tokens or assets…"
-          aria-label="Search for tokens or assets"
-          className="w-full bg-transparent font-serif text-[28px] text-ink outline-none placeholder:text-dim sm:text-[34px]"
-        />
-        {q && (
-          <button onClick={() => setQ('')} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-muted hover:bg-card-2" aria-label="Clear search">
-            <X size={18} />
-          </button>
-        )}
-      </label>
-
-      <div className="mt-6">
-        {filtered.length === 0 ? (
-          <Empty title="No indexes found">
-            <button className="chip mt-2" onClick={clear}>
-              Clear filters
-            </button>
-          </Empty>
-        ) : (
-          <>
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-              {filtered.slice(0, limit).map((i) => (
-                <IndexRowCard key={i.id} idx={i} />
-              ))}
-            </div>
-            {filtered.length > limit && (
-              <div className="mt-6 text-center">
-                <button className="btn btn-ghost" onClick={() => setLimit((l) => l + 12)}>
-                  Show more ({filtered.length - limit})
-                </button>
-              </div>
-            )}
-          </>
-        )}
-      </div>
-    </section>
-  )
+  const all = w.positionOrder.map((id) => w.positions[id])
+  const fees = all.reduce((s, p) => s + p.feesUsd, 0) || 1
+  return groups.map((g) => {
+    const list = all.filter(g.match)
+    const f = list.reduce((s, p) => s + p.feesUsd, 0)
+    return { ...g, count: list.length, active: list.filter((p) => p.status === 'active').length, fees: f, share: f / fees }
+  })
 }
 
 export function Home() {
-  const list = useIndexList()
-  const top = useMemo(() => {
-    const proto = list.find((i) => i.protocolToken)
-    const rest = list.filter((i) => !i.protocolToken).sort((a, b) => marketCap(b) - marketCap(a))
-    return { proto, ranked: rest.slice(0, proto ? 7 : 8) }
-  }, [list])
+  const { w, v } = useWorld()
+  const now = w.now
+  const burnedPct = w.ratch.burned / w.ratch.supply0
+  const pending = pendingFees(w)
+  const nextBuyback = Math.max(0, w.lastCollect + POLICY.collectEveryHours * HOUR - now)
+  const treasury = treasuryValue(w)
+  const deployed = deployedUsd(w)
+  const active = w.positionOrder.map((id) => w.positions[id]).filter((p) => p.status === 'active')
+  const created = w.positionOrder.filter((id) => w.positions[id].kind === 'create').length
+  const fees24 = feesSince(w, now - DAY)
+  const feesAll = totalFees(w)
+  const days = useMemo(() => dailyFees(w, HISTORY_DAYS).map((d) => ({ t: d.t, v: d.usd })), [w, v])
+  const mix = useMemo(() => strategyMix(w), [w, v])
+  const top = [...active].sort((a, b) => b.feesUsd - a.feesUsd).slice(0, 8)
+  const feed = w.events.filter((e) => e.kind !== 'reject').slice(0, 8)
+  const entered = w.positionOrder.length
 
   return (
-    <>
-      <section className="grid items-start gap-10 pt-4 lg:grid-cols-[1fr_minmax(0,560px)]">
-        <div className="max-w-[460px]">
-          <p className="text-[13px] text-muted">
-            Built on top of <span className="text-ink">{CHAIN_NAME}</span>
+    <div>
+      <section className="grid gap-6 pb-10 pt-6 sm:pt-10 lg:grid-cols-[1.25fr_1fr] lg:items-end">
+        <div>
+          <p className="label flex items-center gap-2">
+            <span className="relative flex h-2 w-2">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-up opacity-60" />
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-up" />
+            </span>
+            Agent live · cycle {fmtNum(w.cycle, 0)}
           </p>
-          <h1 className="mt-3 text-balance text-[34px] font-semibold leading-[1.08] tracking-tight sm:text-[40px]">One token, many pools. The index launchpad for {CHAIN_NAME}.</h1>
-          <p className="mt-4 text-[16px] leading-relaxed text-muted">
-            Pair a single token with up to five assets on {CHAIN_DESCRIPTION}. Every trade pays its holders in a basket of real assets.
+          <h1 className="mt-4 font-serif text-[52px] leading-[0.95] tracking-[-0.01em] sm:text-[80px]">
+            Liquidity for new tokens. Every fee burns <span className="text-accent">${TOKEN}</span>.
+          </h1>
+          <p className="mt-5 max-w-[580px] text-[17px] leading-relaxed text-muted">
+            An AI agent screens every new pool, puts treasury capital into the ones worth it and pulls out of the ones that are not. The trading fees those pools earn all go to buying back and burning {TOKEN}. Revenue comes from volume, not from launching tokens.
           </p>
           <div className="mt-7 flex flex-wrap gap-3">
-            <Link to="/build" className="btn btn-primary">
-              Create your index
+            <Link to="/pools" className="btn btn-primary">
+              See the pools <ArrowRight size={16} />
             </Link>
-            <Link to="/docs" className="btn btn-ghost">
-              View docs
+            <Link to="/agent" className="btn btn-ghost">
+              How the agent decides
             </Link>
           </div>
         </div>
-        <Stats list={list} />
+
+        <div className="rounded-2xl border border-line bg-card p-5 sm:p-6">
+          <div className="flex items-center justify-between">
+            <p className="label">{TOKEN} burned</p>
+            <Link to="/burn" className="label !text-ink underline underline-offset-4 hover:!text-accent">
+              Burn log
+            </Link>
+          </div>
+          <p className="num mt-3 font-serif text-[64px] leading-none text-accent sm:text-[76px]">{fmtNum(w.ratch.burned, 2)}</p>
+          <div className="mt-4 h-2 overflow-hidden rounded-full bg-card-3" role="img" aria-label={`${(burnedPct * 100).toFixed(2)}% of supply burned`}>
+            <div className="h-full rounded-full bg-accent" style={{ width: `${Math.max(1, Math.min(100, burnedPct * 100 * 5))}%` }} />
+          </div>
+          <p className="mt-2 text-[13px] text-muted">
+            {(burnedPct * 100).toFixed(2)}% of the {fmtNum(w.ratch.supply0, 0)} supply · bar scaled to 20%
+          </p>
+          <div className="mt-5 grid grid-cols-2 gap-4 border-t border-line pt-4">
+            <div>
+              <p className="label">Bought back</p>
+              <p className="num mt-1.5 text-[22px]">{fmtUsd(boughtBackUsd(w))}</p>
+            </div>
+            <div>
+              <p className="label">Next buyback</p>
+              <p className="num mt-1.5 text-[22px]">{fmtUsd(pending, { compact: false })}</p>
+              <p className="text-[12px] text-dim">
+                {pending >= POLICY.collectMinUsd ? 'this cycle' : `in ${Math.max(1, Math.round(nextBuyback / 60_000))} min or at ${fmtUsd(POLICY.collectMinUsd)}`}
+              </p>
+            </div>
+          </div>
+        </div>
       </section>
 
-      <section className="mt-20">
-        <div className="mb-6 flex items-center gap-3">
-          <h2 className="text-[32px] font-semibold tracking-tight">Top indexes</h2>
-          <Link to="/leaderboard" className="chip">
-            View all
+      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat label="Fees, last 24h" value={fmtUsd(fees24)} sub={`${fmtUsd(feesAll)} since launch, all burned`} accent />
+        <Stat
+          label="Treasury"
+          value={fmtUsd(treasury)}
+          sub={
+            <>
+              <Signed value={treasury - w.treasury.startUsd} /> on {fmtUsd(w.treasury.startUsd)} principal
+            </>
+          }
+        />
+        <Stat label="Deployed" value={fmtUsd(deployed)} sub={`${active.length} of ${POLICY.maxPositions} positions · ${fmtPct(deployed / treasury, 0).replace('+', '')} of treasury`} />
+        <Stat label="Tokens screened" value={fmtNum(w.candidates, 0)} sub={`${entered} entered (${((entered / Math.max(1, w.candidates)) * 100).toFixed(1)}%) · ${created} new pairs created`} />
+      </section>
+
+      <section className="mt-3 grid gap-3 lg:grid-cols-[1.6fr_1fr]">
+        <Card title="Trading fees per day" right={<span className="label">UTC · all sent to the burn</span>}>
+          <BarChart data={days} label="Fees" />
+        </Card>
+        <Card title="Where the fees come from">
+          <ul className="space-y-5">
+            {mix.map((m) => (
+              <li key={m.key}>
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="font-medium">{m.label}</span>
+                  <span className="num font-mono text-[13px]">{fmtUsd(m.fees)}</span>
+                </div>
+                <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-card-3">
+                  <div className="h-full rounded-full bg-accent" style={{ width: `${Math.max(1, m.share * 100)}%` }} />
+                </div>
+                <p className="mt-1.5 text-[12px] text-dim">
+                  {m.note} · {m.count} opened, {m.active} active
+                </p>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      </section>
+
+      <section className="mt-10">
+        <div className="mb-4 flex items-end justify-between gap-4">
+          <div>
+            <p className="label">Live positions</p>
+            <h2 className="mt-2 font-serif text-[36px] leading-none">Pools the agent is in</h2>
+          </div>
+          <Link to="/pools" className="btn btn-ghost !min-h-[40px]">
+            All pools <ArrowRight size={15} />
           </Link>
         </div>
-        <div className="grid grid-cols-1 gap-4 min-[480px]:grid-cols-2 lg:grid-cols-4">
-          {top.proto && <TopIndexCard idx={top.proto} />}
-          {top.ranked.map((i, n) => (
-            <TopIndexCard key={i.id} idx={i} rank={n + 1} />
-          ))}
-        </div>
+        <Card pad={false}>
+          <PositionsTable list={top} w={w} compact />
+        </Card>
       </section>
 
-      <Explore list={list} />
-    </>
+      <section className="mt-10 grid gap-3 lg:grid-cols-[1fr_1.4fr]">
+        <div>
+          <p className="label">How it works</p>
+          <h2 className="mt-2 font-serif text-[36px] leading-none">Four steps, every cycle</h2>
+          <ol className="mt-6 space-y-3">
+            {STEPS.map((s, k) => (
+              <li key={s.title} className="flex gap-4 rounded-2xl border border-line bg-card p-4">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-card-2 text-accent">
+                  <s.icon size={18} />
+                </span>
+                <div>
+                  <p className="font-medium">
+                    <span className="font-mono text-[12px] text-dim">0{k + 1}</span> {s.title}
+                  </p>
+                  <p className="mt-1 text-[14px] leading-relaxed text-muted">{s.text}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
+          <p className="mt-4 text-[13px] text-muted">
+            Typical fee APR on an active position right now:{' '}
+            <span className="text-ink">{aprText(active.reduce((s, p) => s + p.feesUsd, 0) / Math.max(1, active.reduce((s, p) => s + p.depositedUsd * ((now - p.openedAt) / (365 * DAY)), 0)))}</span>.
+          </p>
+        </div>
+        <Card
+          title="Agent decisions"
+          right={
+            <Link to="/agent#log" className="label !text-ink underline underline-offset-4 hover:!text-accent">
+              Full log
+            </Link>
+          }
+        >
+          <ul aria-live="polite">
+            {feed.map((e) => (
+              <FeedItem key={e.id} e={e} now={now} />
+            ))}
+          </ul>
+          <p className="mt-2 text-[12px] text-dim">Last scan {timeAgo(now, now)} · {fmtNum(w.scanned, 0)} contracts seen</p>
+        </Card>
+      </section>
+    </div>
   )
 }

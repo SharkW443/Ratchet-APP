@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { APP_NAME, CHAIN_DESCRIPTION, CHAIN_NAME } from '../lib/config'
-import { CREATION_FEE, FEE_RATE, MAX_ASSETS, MIN_ASSETS, PROTOCOL_SHARE, START_MCAP } from '../lib/engine'
+import { APP_NAME, LAUNCH_VENUE, TOKEN } from '../lib/config'
+import { CHAINS } from '../lib/chains'
 import { fmtUsd } from '../lib/format'
+import { FACTORS, GATES, POLICY, upOnlyTopPct } from '../lib/policy'
 
 const P = ({ children }: { children: ReactNode }) => <p className="mt-4 leading-relaxed text-muted">{children}</p>
 const B = ({ children }: { children: ReactNode }) => <strong className="font-semibold text-ink">{children}</strong>
@@ -33,9 +34,19 @@ function Facts({ rows }: { rows: [string, string][] }) {
   )
 }
 
-const protocolPct = PROTOCOL_SHARE * 100
-const creatorPct = 100 - protocolPct
-const feePct = FEE_RATE * 100
+const chainNames = CHAINS.map((c) => c.name).join(' and ')
+
+// Worked example of an up-only range, computed from the live rulebook.
+const example = (() => {
+  const vol = 1
+  const top = 1 + upOnlyTopPct(vol) / 100
+  const lo0 = 1 + POLICY.upOnlyStartPct / 100
+  const n = POLICY.upOnlyRungs
+  const edges = Array.from({ length: n + 1 }, (_, i) => lo0 * (top / lo0) ** (i / n))
+  const tokens = (1 - POLICY.feeTier) / 1 // per $1 at an entry price of 1
+  const proceeds = edges.slice(0, n).reduce((s, lo, i) => s + (tokens / n) * Math.sqrt(lo * edges[i + 1]), 0)
+  return { topPct: Math.round((top - 1) * 100), edges, returnPct: Math.round((proceeds - 1) * 100) }
+})()
 
 const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
   {
@@ -44,208 +55,251 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <P>
-          A normal launch pairs a new token with one asset. A {APP_NAME} index opens against up to {MAX_ASSETS} assets at once, each in its own pool. Buyers come in through whichever asset they already hold, and every trade, in any of the pools, moves the same token.
+          {APP_NAME} is an AI agent that provides liquidity to new tokens with treasury capital. It screens every new pool on {chainNames}, puts liquidity into the tokens that pass, manages the positions and pulls out of the ones that stop being worth it.
         </P>
         <P>
-          Each trade pays a {feePct}% fee. At launch the creator decides where most of that fee goes: to holders, to themselves, to burning supply or to deeper liquidity. After launch that choice is fixed. No one can change it, us included.
+          Every trading fee those positions earn is used to buy back <B>${TOKEN}</B> and burn it. Revenue comes from trading volume in the pools, not from launching tokens: {APP_NAME} is not a launchpad and never deploys tokens of its own besides {TOKEN}.
         </P>
         <Facts
           rows={[
-            ['Supply', '1,000,000,000, fixed'],
-            ['Pools per index', `${MIN_ASSETS} to ${MAX_ASSETS}, one per asset`],
-            ['Trading fee', `${feePct}% of every trade`],
-            ['Fee split', 'Set by the creator, locked at launch'],
-            ['Liquidity', 'Locked for good, no withdraw function'],
-            ['Token contract', 'No owner, no minting, no upgrades'],
+            ['Chains', chainNames],
+            ['Pools', CHAINS.map((c) => c.dex).filter((x, i, a) => a.indexOf(x) === i).join(' and ')],
+            ['Capital', 'Protocol treasury, never user deposits'],
+            ['Fees go to', `Buying back and burning ${TOKEN}`],
+            ['Fee tier', `${POLICY.feeTier * 100}% pools`],
+            [`${TOKEN} launch`, LAUNCH_VENUE],
           ]}
         />
       </>
     ),
   },
   {
-    id: 'index',
-    title: 'What an index is',
+    id: 'discovery',
+    title: 'Finding new tokens',
     body: (
       <>
         <P>
-          An index is one token with several markets. When you create it you choose the assets it pairs with, for example HYPE, kHYPE and KNTQ, and what share of the supply each pool gets. Each pool is an ordinary constant-product pool, so wallets, explorers and aggregators can read it without any special support.
+          The agent listens to the pool factories on each chain: <B>PoolCreated</B> on the Uniswap v3 factory and <B>Initialize</B> on the v4 PoolManager. That means it sees a new pool in the block it is created, before it shows up on any screener.
         </P>
         <P>
-          The assets that build up in those pools are the index’s <B>treasury</B>. As people buy, each pool fills with its own asset, so the pools together show how much of each asset stands behind the token.
+          A pool is then watched for {POLICY.observeMinutes} minutes of trading before it is scored, and it needs at least {fmtUsd(POLICY.minLiquidityUsd)} of liquidity. Launch-stage tokens are scored as soon as that window closes, which is what makes the up-only range below possible.
         </P>
       </>
     ),
   },
   {
-    id: 'multipools',
-    title: 'Why several pools',
+    id: 'gates',
+    title: 'Safety gates',
+    body: (
+      <>
+        <P>Before any scoring, a token has to pass all six checks. One failure is enough to skip it, however good its numbers look.</P>
+        <List
+          items={GATES.map((g) => (
+            <>
+              <B>{g.label}.</B> {g.why}
+            </>
+          ))}
+        />
+      </>
+    ),
+  },
+  {
+    id: 'score',
+    title: 'The score',
+    body: (
+      <>
+        <P>
+          Tokens that pass the gates get a score from 0 to 100: six factors, each scored 0 to 100, weighted and summed. The agent enters at <B>{POLICY.enterScore}</B> or above, rescores every open position each hour, and exits below <B>{POLICY.exitScore}</B>.
+        </P>
+        <List
+          items={FACTORS.map((f) => (
+            <>
+              <B>
+                {f.label}, {f.weight}%.
+              </B>{' '}
+              {f.reads}.
+            </>
+          ))}
+        />
+      </>
+    ),
+  },
+  {
+    id: 'strategies',
+    title: 'Three ways in',
+    body: (
+      <>
+        <P>Once a token qualifies, the agent decides where and how to provide liquidity.</P>
+        <h3 className="mt-6 text-[18px] font-semibold">Join the existing pool</h3>
+        <P>
+          The default. A two-sided range in the token’s main pool, as wide as {POLICY.rangeVolMultiple}× its daily volatility on each side ({Math.round(POLICY.rangeMin * 100)}% to {Math.round(POLICY.rangeMax * 100)}%). It earns its share of every trade while the price is inside the range.
+        </P>
+        <h3 className="mt-6 text-[18px] font-semibold">Create a pair that does not exist</h3>
+        <P>
+          Most new tokens only have a pool against the chain’s main asset. Someone swapping the token for USDC pays twice, through two pools. The agent measures how much of a token’s volume takes that route. When at least {Math.round(POLICY.createMinRoutedShare * 100)}% does, it prices a direct pool: it assumes {Math.round(POLICY.createCapture * 100)}% of the routed volume would move there, and that it would start as the only LP and keep every fee. If that beats joining the crowded main pool by {POLICY.createAdvantage}×, it creates the pair. Aggregators route to the new pool on their own because it is cheaper for traders. Other LPs usually follow within days, and the agent’s share falls with them.
+        </P>
+        <h3 className="mt-6 text-[18px] font-semibold">Up-only range at launch</h3>
+        <P>
+          For a token caught in its first {POLICY.upOnlyMaxAgeH} hours with a score of {POLICY.upOnlyMinScore}+, the agent buys a small amount of supply ({POLICY.upOnlySizePct}% of the treasury, capped so the buy moves the price by less than {POLICY.upOnlyMaxImpactPct}%). It places those tokens single-sided in a range starting just above the price. Below the range the position just holds tokens; as the price climbs through it, the pool sells them into the quote asset and pays fees on every trade.
+        </P>
+        <P>
+          A plain range has a catch: if the price comes back down, the pool buys the tokens back and the gain disappears. So the agent splits the range into <B>{POLICY.upOnlyRungs} rungs</B> and withdraws each one as soon as the price clears it, locking in that rung’s proceeds. The top of the range is set by volatility, between +{POLICY.upOnlyTopMinPct}% and +{POLICY.upOnlyTopMaxPct}%.
+        </P>
+        <Facts
+          rows={[
+            ['Example', 'Daily volatility 100%, entry price 1.00'],
+            ['Range', `+${POLICY.upOnlyStartPct}% to +${example.topPct}%`],
+            ['Rung edges', example.edges.map((e) => e.toFixed(2)).join(' · ')],
+            ['Full fill returns', `+${example.returnPct}% on the buy, plus fees`],
+          ]}
+        />
+        <P>
+          If the price never gets there, the position is closed by the same rules as any other: the stop loss, a score drop, a rug signal, or no new rung reached within {POLICY.upOnlyTimeoutH} hours.
+        </P>
+      </>
+    ),
+  },
+  {
+    id: 'sizing',
+    title: 'Sizing and limits',
     body: (
       <List
         items={[
           <>
-            <B>For holders:</B> fees arrive as a basket of real assets, not as more of the same token.
+            <B>Per position:</B> {POLICY.minPositionPct}% of the treasury at a score of {POLICY.enterScore}, scaling to {POLICY.maxPositionPct}% at 90 and above.
           </>,
           <>
-            <B>For the paired assets:</B> every index is a new market and a new source of demand for each asset it lists.
+            <B>Per chain:</B> at most {POLICY.maxChainPct}% of the treasury.
           </>,
           <>
-            <B>For creators:</B> one launch reaches several communities at once, and the creator earns from every trade in every pool.
+            <B>Reserve:</B> {POLICY.reservePct}% always stays idle.
           </>,
           <>
-            <B>For traders:</B> arbitrage keeps the pools in line, so the token has one price however you enter.
+            <B>Positions:</B> at most {POLICY.maxPositions} open at once. When every slot is taken, a qualifying token is logged and skipped.
           </>,
         ]}
       />
     ),
   },
   {
-    id: 'lifecycle',
-    title: 'Launch lifecycle',
-    body: (
-      <>
-        <P>Creating an index is a single transaction. It either completes in full or nothing happens.</P>
-        <List
-          items={[
-            `Pick ${MIN_ASSETS} to ${MAX_ASSETS} assets and the share of supply each pool gets.`,
-            'Choose how the creator side of the fee is split.',
-            'Set the name, ticker, picture and description.',
-            'Optionally buy some of your own token in the same transaction.',
-            `Launch. A flat creation fee of ${CREATION_FEE.amount} ${CREATION_FEE.asset} is charged.`,
-          ]}
-        />
-      </>
-    ),
-  },
-  {
-    id: 'allocation',
-    title: 'Allocation and opening price',
+    id: 'ranges',
+    title: 'Managing ranges',
     body: (
       <>
         <P>
-          There is no team allocation and no presale. The whole supply goes into the pools by the weights you chose. Every pool opens at the same valuation, {fmtUsd(START_MCAP)}, expressed in its own asset, so the token starts with one price everywhere.
+          When the price leaves a two-sided range, what happens depends on the direction. Above the range the position has sold all its tokens. If the price holds there for {POLICY.rebalanceAfterMinutes / 60} hours, the agent re-centres on the new price so it keeps earning while the token trends up.
         </P>
-        <P>Liquidity opens one-sided: the pools hold only the token until the first buyers bring their assets in. That is why the price can never fall below where it opened.</P>
-      </>
-    ),
-  },
-  {
-    id: 'creator-buy',
-    title: 'Creator buy',
-    body: (
-      <P>
-        The creator can buy their own token inside the launch transaction, before anyone else can trade. It is optional, has no cap and no special terms: it pays the same {feePct}% fee as everyone. For each pool the creator sets a minimum number of tokens to receive; if any minimum isn’t met, the whole launch is cancelled.
-      </P>
-    ),
-  },
-  {
-    id: 'fees',
-    title: 'Fees',
-    body: (
-      <>
         <P>
-          Every buy and sell pays {feePct}%. {protocolPct}% of each fee goes to the protocol, paid in the pool’s own asset. The remaining {creatorPct}% follows the creator’s split across four destinations, which must add up to 100%:
+          Below the range the position holds only the token. Re-centring there would sell low into a falling market, and repeated re-centring in a choppy market is how LPs lose money. So the agent waits: if the price recovers, the position is back in range; if it stays below for {POLICY.belowRangeExitHours} hours, the agent exits.
         </P>
-        <List items={[<><B>Holders</B>, paid pro rata in the asset of the pool that traded.</>, <><B>Creator</B>, sent to the creator’s wallet.</>, <><B>Burn</B>, used to buy the token back and destroy it.</>, <><B>Liquidity</B>, added below the price and locked.</>]} />
-        <P>The default is 80% holders and 20% creator. Worked example for a $1,000 buy with the default split:</P>
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full min-w-[360px] text-sm">
-            <tbody className="divide-y divide-line">
-              {(
-                [
-                  ['Trading fee', '$10.00'],
-                  [`Protocol (${protocolPct}%)`, '$3.00'],
-                  [`Holders (80% of ${creatorPct}%)`, '$5.60'],
-                  [`Creator (20% of ${creatorPct}%)`, '$1.40'],
-                ] as [string, string][]
-              ).map(([k, v]) => (
-                <tr key={k}>
-                  <td className="py-2.5 text-muted">{k}</td>
-                  <td className="py-2.5 text-right font-mono num">{v}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
       </>
     ),
   },
   {
-    id: 'rewards',
-    title: 'Holder rewards',
+    id: 'exits',
+    title: 'Exits',
     body: (
       <List
         items={[
-          'Rewards are paid per pool, in that pool’s own asset: a trade through the HYPE pool pays holders in HYPE.',
-          'Your share is proportional to your balance at the moment of each trade.',
-          'There is nothing to stake. Holding is enough.',
-          'One claim collects every asset at once, and unclaimed rewards never expire.',
+          <>
+            <B>Rug signal:</B> a {POLICY.rugDropPct}% drop in one step or liquidity being pulled. Exits immediately.
+          </>,
+          <>
+            <B>Stop loss:</B> the position, plus anything already taken out of it, is worth less than {100 - POLICY.stopLossPct}% of what went in.
+          </>,
+          <>
+            <B>Score:</B> falls under {POLICY.exitScore} at the hourly rescore.
+          </>,
+          <>
+            <B>Volume:</B> 24h volume under {fmtUsd(POLICY.minVolume24h)} after the first day.
+          </>,
+          <>
+            <B>Below range:</B> {POLICY.belowRangeExitHours} hours below a two-sided range.
+          </>,
+          <>
+            <B>Yield floor:</B> after two days, a fee yield under {POLICY.minFeeAprPct}% a year at current volume. Most new tokens trade less each day; this moves the capital to pools that still trade.
+          </>,
+          <>
+            <B>Up-only:</B> all rungs filled (the good exit), or no new rung within {POLICY.upOnlyTimeoutH} hours.
+          </>,
         ]}
       />
     ),
   },
   {
     id: 'burn',
-    title: 'Burn and liquidity',
+    title: `Fees, buybacks and the burn`,
     body: (
       <>
         <P>
-          The <B>burn</B> share buys the token on every trade and destroys it, so supply only goes down. Because the pools’ assets stay while the supply shrinks, the lowest price the token can ever reach, its floor, rises with every burn. This one-way click is where {APP_NAME} gets its name.
+          Every {POLICY.collectEveryHours} hours, or as soon as {fmtUsd(POLICY.collectMinUsd)} is waiting, the agent collects the fees from all open positions, swaps them for {TOKEN} and sends it to the burn address. Each buyback is in the burn log with its transaction.
         </P>
         <P>
-          The <B>liquidity</B> share builds up and is added back to the pools below the current price, then locked permanently. It deepens the market for everyone and can never be pulled.
+          Fees never go back into the treasury and none go to the team. The principal stays in the treasury and keeps working; what it earns is spent entirely on {TOKEN}.
         </P>
       </>
     ),
   },
   {
-    id: 'owner',
-    title: 'Owner powers',
+    id: 'token',
+    title: `$${TOKEN}`,
     body: (
       <>
-        <P>The protocol owner can only change things that affect future launches:</P>
-        <List
-          items={[
-            'Pause new launches.',
-            'Add or remove assets that new indexes can pair with.',
-            `Set the protocol share for new launches, up to a hard cap of 50%.`,
-            'Set the creation fee and where protocol fees are sent.',
-            'Upgrade the launcher contract.',
-          ]}
-        />
-        <P>The owner cannot pause trading, change an existing index’s fee split, redirect anyone’s fees, touch locked liquidity or mint tokens.</P>
+        <P>
+          {TOKEN} launches on <B>{LAUNCH_VENUE}</B>. The contract address will be posted on this site and on X at launch; anything before that is not ours.
+        </P>
+        <P>
+          {TOKEN}’s supply only goes down. The buy pressure from buybacks follows the trading volume in the agent’s pools. More volume means more fees, and more fees mean more {TOKEN} burned. That is a mechanism, not a promise: volume can fall, and the price of {TOKEN} is set by the market.
+        </P>
       </>
     ),
   },
   {
-    id: 'safety',
-    title: 'Safety and guarantees',
+    id: 'architecture',
+    title: 'How the agent runs',
     body: (
-      <List
-        items={[
-          'Token contracts have no owner, no mint function and no upgrade path.',
-          'Pool liquidity is held by a locker with no withdraw function.',
-          'Fee splits are written at launch and cannot be edited.',
-          `Everything runs on ${CHAIN_NAME}, ${CHAIN_DESCRIPTION}, and can be checked on its block explorer.`,
-        ]}
-      />
+      <>
+        <P>
+          Two layers. Hard rules (the gates, caps, sizes, stop losses) are plain code that the agent cannot override, and the same code checks every transaction before it is sent. Above them, an AI model does the reading and the judgement: it writes the thesis for each position, explains each exit, and handles the cases the rules leave open.
+        </P>
+        <P>
+          The dashboard’s <Link to="/agent" className="text-ink underline underline-offset-4">Ask the agent</Link> chat uses Claude with read-only tools over the same data you see. It can explain any decision but cannot move funds. Posting decisions to X comes next.
+        </P>
+      </>
+    ),
+  },
+  {
+    id: 'borrowing',
+    title: 'Borrowing (later)',
+    body: (
+      <P>
+        A later addition, not part of the core: borrowing against {TOKEN} or against the agent’s LP positions, so the treasury can do more with the same capital. The design will be published before anything ships.
+      </P>
     ),
   },
   {
     id: 'risks',
     title: 'Risks',
     body: (
-      <>
-        <List
-          items={[
-            'Anyone can launch an index, and names and pictures are not verified. Check the contract address.',
-            'Thin pools move fast. A small trade can move the price a lot.',
-            'Each paired asset carries its own risks; if one falls, so does that part of the treasury.',
-            'Smart contracts can have bugs, even audited ones.',
-            'Failed transactions still cost gas.',
-          ]}
-        />
-        <P>Nothing on this page is financial advice.</P>
-      </>
+      <List
+        items={[
+          <>
+            <B>New tokens are volatile.</B> Positions can lose a large part of their value quickly, and some tokens are scams that pass every check.
+          </>,
+          <>
+            <B>Impermanent loss.</B> A two-sided range ends up holding more of whichever side fell. Fees offset this, not always fully.
+          </>,
+          <>
+            <B>Smart contracts.</B> Uniswap, the tokens and the treasury contracts can all have bugs.
+          </>,
+          <>
+            <B>The agent can be wrong.</B> The rules limit how much any single mistake costs; they do not prevent mistakes.
+          </>,
+          <>
+            <B>This site is a demo.</B> The agent, pools, prices and burns shown here are simulated in your browser from a fixed seed. Nothing moves real funds.
+          </>,
+        ]}
+      />
     ),
   },
 ]
@@ -271,11 +325,11 @@ export function Docs() {
   return (
     <div className="pt-4">
       <p className="text-[13px] text-muted">
-        Built on top of <span className="text-ink">{CHAIN_NAME}</span>
+        Live on <span className="text-ink">{chainNames}</span>
       </p>
       <h1 className="mt-3 text-[34px] font-semibold tracking-tight sm:text-[40px]">How {APP_NAME} works</h1>
-      <p className="mt-3 max-w-[440px] leading-relaxed text-muted">
-        {APP_NAME} lets anyone launch an index: one token traded against several assets at once, where every trade pays the people who hold it. This page explains each moving part in plain terms.
+      <p className="mt-3 max-w-[520px] leading-relaxed text-muted">
+        An AI agent provides liquidity to new tokens, and every fee it earns buys back and burns ${TOKEN}. This page explains each rule it follows, with the same numbers it runs on.
       </p>
 
       <div className="mt-12 grid gap-10 lg:grid-cols-[200px_minmax(0,1fr)]">
@@ -299,9 +353,9 @@ export function Docs() {
             </section>
           ))}
           <div className="rounded-2xl border border-line bg-card p-6 text-center">
-            <p className="text-[20px] font-semibold">Ready to build one?</p>
-            <Link to="/build" className="btn btn-primary mt-4">
-              Create your index
+            <p className="text-[20px] font-semibold">See it work</p>
+            <Link to="/agent" className="btn btn-primary mt-4">
+              Open the agent
             </Link>
           </div>
         </div>

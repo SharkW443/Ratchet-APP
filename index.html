@@ -3,14 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#141517" />
+    <meta name="theme-color" content="#161616" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-    <title>Ratchet — Index launchpad</title>
-    <meta name="claude:search" content="Ratchet is a multi-pool index token launchpad demo. Browse and search index tokens, launch your own token paired with two to five assets, trade it, claim holder rewards and see a leaderboard. Dark graphite interface with an orange accent, gear logo, live trade ticker and price charts, similar to a crypto launchpad or DEX dashboard." />
-    <meta name="description" content="Launch one token paired with up to five assets. Every trade pays holders in a basket of real assets." />
+    <title>Ratchet — Liquidity agent that burns RATCH</title>
+    <meta name="claude:search" content="Ratchet is a dashboard for an AI liquidity agent on Elysium and Robinhood Chain. The agent screens new tokens with safety gates and a score, provides Uniswap liquidity with treasury capital, creates new pairs, places up-only ranges at launch, and uses all trading fees to buy back and burn the RATCH token. Pages: live dashboard with fees and burns, pools list, pool detail with range chart, agent rulebook with decision log and an Ask the agent chat, burn page, docs. Dark graphite interface with an orange accent and serif numbers." />
+    <meta name="description" content="An AI agent provides liquidity to new tokens on Elysium and Robinhood Chain. Every trading fee buys back and burns $RATCH." />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <p style="font: 11px/1.4 ui-monospace, monospace; letter-spacing: 0.06em; text-transform: uppercase; color: #a1a1a1; background: #161616; margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center">Replaying the agent's last 21 days…</p>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

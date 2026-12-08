@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { SUPPLY, type IndexToken, type PricePoint } from '../lib/engine'
-import { fmtDateTime, fmtUsd } from '../lib/format'
+import { fmtDateTime, fmtPrice, fmtUsd } from '../lib/format'
+import type { PricePoint } from '../lib/world'
 
 interface Candle {
   t: number
@@ -47,8 +47,34 @@ function buildCandles(history: PricePoint[], interval: number, count: number, no
 
 export type ChartMode = 'candles' | 'line'
 
-/** Market-cap chart: candles (or a line) with a volume panel, crosshair and tooltip. */
-export function CandleChart({ idx, interval, now, mode }: { idx: IndexToken; interval: number; now: number; mode: ChartMode }) {
+export interface Band {
+  lo: number
+  hi: number
+  /** Extra price levels drawn inside the band, e.g. rung edges. */
+  levels?: number[]
+  label?: string
+}
+
+/** Price chart: candles (or a line) with a volume panel, crosshair, tooltip and an optional range band. */
+export function CandleChart({
+  history,
+  start,
+  interval,
+  now,
+  mode,
+  band,
+  fmt = fmtPrice,
+  label = 'Price',
+}: {
+  history: PricePoint[]
+  start: number
+  interval: number
+  now: number
+  mode: ChartMode
+  band?: Band
+  fmt?: (n: number) => string
+  label?: string
+}) {
   const box = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 0, h: 0 })
   const [hover, setHover] = useState<number | null>(null)
@@ -61,15 +87,13 @@ export function CandleChart({ idx, interval, now, mode }: { idx: IndexToken; int
     return () => chartResize.disconnect()
   }, [])
 
-  const axisW = size.w < 520 ? 52 : 64
+  const axisW = size.w < 520 ? 66 : 80
   const plotW = Math.max(0, size.w - axisW)
   const slot = 9
   const count = Math.max(12, Math.min(140, Math.floor(plotW / slot)))
-  const supply = SUPPLY - idx.burned
-  const candles = useMemo(
-    () => buildCandles(idx.history, interval, count, now, idx.createdAt).map((c) => ({ ...c, o: c.o * supply, h: c.h * supply, l: c.l * supply, c: c.c * supply })),
-    [idx.history, interval, count, now, idx.createdAt, supply],
-  )
+  // history is mutated in place by the live market, so its length is part of the key.
+  const len = history.length
+  const candles = useMemo(() => (len ? buildCandles(history, interval, count, now, start) : []), [history, len, interval, count, now, start])
 
   const top = 14
   const bottom = 26
@@ -84,6 +108,11 @@ export function CandleChart({ idx, interval, now, mode }: { idx: IndexToken; int
     min = Math.min(min, c.l)
     vmax = Math.max(vmax, c.v)
   }
+  // Keep the band in view unless it is far away from the price action.
+  if (band) {
+    if (band.hi < max * 4) max = Math.max(max, band.hi)
+    if (band.lo > min / 4) min = Math.min(min, band.lo)
+  }
   const pad = (max - min) * 0.08 || max * 0.05
   max += pad
   min = Math.max(0, min - pad)
@@ -97,7 +126,7 @@ export function CandleChart({ idx, interval, now, mode }: { idx: IndexToken; int
   const yTicks = Array.from({ length: ticks + 1 }, (_, k) => min + ((max - min) * k) / ticks)
   const xEvery = Math.max(1, Math.round(candles.length / (size.w < 520 ? 3 : 5)))
   const timeLabel = (t: number) =>
-    interval >= 86_400_000
+    interval >= 4 * 3_600_000
       ? new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
       : new Date(t).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false })
 
@@ -118,19 +147,32 @@ export function CandleChart({ idx, interval, now, mode }: { idx: IndexToken; int
             setHover(k >= 0 && k < candles.length ? k : null)
           }}
           role="img"
-          aria-label={`Market cap chart, last close ${fmtUsd(candles[candles.length - 1]?.c ?? 0)}`}
+          aria-label={`${label} chart, last close ${fmt(candles[candles.length - 1]?.c ?? 0)}`}
         >
+          {band && (
+            <g>
+              <rect x={0} width={plotW} y={Math.max(top, y(band.hi))} height={Math.max(0, Math.min(top + priceH, y(band.lo)) - Math.max(top, y(band.hi)))} fill="var(--color-accent)" opacity={0.07} />
+              {[band.lo, band.hi, ...(band.levels ?? [])].map((v, k) =>
+                y(v) >= top && y(v) <= top + priceH ? <line key={k} x1={0} x2={plotW} y1={y(v)} y2={y(v)} stroke="var(--color-accent)" strokeOpacity={k < 2 ? 0.55 : 0.25} strokeDasharray={k < 2 ? '6 4' : '2 4'} /> : null,
+              )}
+              {band.label && y(band.hi) >= top && (
+                <text x={8} y={y(band.hi) - 6} fill="var(--color-accent)" fontSize="10" fontFamily="var(--font-mono)" letterSpacing="0.06em">
+                  {band.label}
+                </text>
+              )}
+            </g>
+          )}
           {yTicks.map((v, k) => (
             <g key={k}>
               <line x1={0} x2={plotW} y1={y(v)} y2={y(v)} stroke="var(--color-line)" strokeDasharray="2 4" />
               <text x={plotW + 8} y={y(v)} dy="0.32em" fill="var(--color-dim)" fontSize="11" fontFamily="var(--font-mono)">
-                {fmtUsd(v)}
+                {fmt(v)}
               </text>
             </g>
           ))}
           {candles.map((c, k) =>
             k % xEvery === 0 ? (
-              <text key={c.t} x={x(k)} y={size.h - 8} textAnchor="middle" fill="var(--color-dim)" fontSize="11" fontFamily="var(--font-mono)">
+              <text key={c.t} x={Math.max(18, x(k))} y={size.h - 8} textAnchor="middle" fill="var(--color-dim)" fontSize="11" fontFamily="var(--font-mono)">
                 {timeLabel(c.t)}
               </text>
             ) : null,
@@ -175,7 +217,7 @@ export function CandleChart({ idx, interval, now, mode }: { idx: IndexToken; int
               <line x1={0} x2={plotW} y1={y(candles[candles.length - 1].c)} y2={y(candles[candles.length - 1].c)} stroke="var(--color-accent)" strokeDasharray="3 3" opacity={0.6} />
               <rect x={plotW + 2} y={y(candles[candles.length - 1].c) - 10} width={axisW - 4} height={20} rx={4} fill="var(--color-accent)" />
               <text x={plotW + 8} y={y(candles[candles.length - 1].c)} dy="0.32em" fill="var(--color-accent-ink)" fontSize="11" fontWeight="600" fontFamily="var(--font-mono)">
-                {fmtUsd(candles[candles.length - 1].c)}
+                {fmt(candles[candles.length - 1].c)}
               </text>
             </g>
           )}
@@ -191,10 +233,10 @@ export function CandleChart({ idx, interval, now, mode }: { idx: IndexToken; int
         <div className="pointer-events-none absolute left-2 top-2 rounded-lg border border-line-2 bg-card-2/95 px-3 py-2 font-mono text-[11px] leading-relaxed text-muted shadow-lg">
           <div className="text-ink">{fmtDateTime(h.t)}</div>
           <div>
-            O <span className="text-ink">{fmtUsd(h.o)}</span> H <span className="text-ink">{fmtUsd(h.h)}</span>
+            O <span className="text-ink">{fmt(h.o)}</span> H <span className="text-ink">{fmt(h.h)}</span>
           </div>
           <div>
-            L <span className="text-ink">{fmtUsd(h.l)}</span> C <span className={h.c >= h.o ? 'text-up' : 'text-down'}>{fmtUsd(h.c)}</span>
+            L <span className="text-ink">{fmt(h.l)}</span> C <span className={h.c >= h.o ? 'text-up' : 'text-down'}>{fmt(h.c)}</span>
           </div>
           <div>
             Vol <span className="text-ink">{fmtUsd(h.v)}</span>

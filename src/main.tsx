@@ -5,11 +5,12 @@ import './index.css'
 import { Layout } from './components/Layout'
 import { Empty } from './components/ui'
 import { startLiveMarket } from './lib/store'
-import { Build } from './pages/Build'
-import { Coin } from './pages/Coin'
+import { Agent } from './pages/Agent'
+import { Burn } from './pages/Burn'
 import { Docs } from './pages/Docs'
 import { Home } from './pages/Home'
-import { Leaderboard } from './pages/Leaderboard'
+import { Pool } from './pages/Pool'
+import { Pools } from './pages/Pools'
 
 // Hash routing keeps every page reachable from any static host without rewrites.
 const router = createHashRouter([
@@ -17,19 +18,24 @@ const router = createHashRouter([
     element: <Layout />,
     children: [
       { path: '/', element: <Home /> },
-      { path: '/build', element: <Build /> },
-      { path: '/leaderboard', element: <Leaderboard /> },
+      { path: '/pools', element: <Pools /> },
+      { path: '/pool/:id', element: <Pool /> },
+      { path: '/agent', element: <Agent /> },
+      { path: '/burn', element: <Burn /> },
       { path: '/docs', element: <Docs /> },
-      { path: '/coin/:id', element: <Coin /> },
       { path: '*', element: <div className="pt-10"><Empty title="Page not found" /></div> },
     ],
   },
 ])
 
-startLiveMarket()
-
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <RouterProvider router={router} />
-  </StrictMode>,
+// Replaying 21 days of agent history takes a moment; let the loading text paint first.
+requestAnimationFrame(() =>
+  setTimeout(() => {
+    startLiveMarket()
+    createRoot(document.getElementById('root')!).render(
+      <StrictMode>
+        <RouterProvider router={router} />
+      </StrictMode>,
+    )
+  }),
 )

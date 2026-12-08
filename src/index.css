@@ -22,10 +22,6 @@
   --color-up: #7fe08f;
   --color-down: #ff6f6f;
 
-  --color-split-holders: #e9d758;
-  --color-split-creator: #e5484d;
-  --color-split-burn: #ff7a2e;
-  --color-split-liquidity: #4cc3a0;
 }
 
 :root {
@@ -61,11 +57,6 @@ body {
 
 .num {
   font-variant-numeric: tabular-nums;
-}
-
-/* Basket segments: the asset's colour with a fine diagonal hatch. */
-.hatch {
-  background-image: repeating-linear-gradient(-45deg, rgb(255 255 255 / 0.22) 0 2px, transparent 2px 7px);
 }
 
 .btn {

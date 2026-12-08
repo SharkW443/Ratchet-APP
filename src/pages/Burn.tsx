@@ -1,0 +1,112 @@
+import { Flame } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { Card, LineChart, PageHead, Stat, copy } from '../components/kit'
+import { LAUNCH_URL, LAUNCH_VENUE, TOKEN } from '../lib/config'
+import { fmtDateTime, fmtNum, fmtPrice, fmtUsd, shortAddr, timeAgo } from '../lib/format'
+import { POLICY } from '../lib/policy'
+import { useWorld } from '../lib/store'
+import { DAY, ratchSupply } from '../lib/world'
+
+const BURN_ADDRESS = '0x000000000000000000000000000000000000dEaD'
+
+export function Burn() {
+  const { w, v } = useWorld()
+  const [shown, setShown] = useState(15)
+  const r = w.ratch
+  const supply = useMemo(() => r.history.map((h) => ({ t: h.t, v: r.supply0 - h.burned })), [r, v])
+  const price = useMemo(() => r.history.map((h) => ({ t: h.t, v: h.p })), [r, v])
+  const week = w.buybacks.filter((b) => b.t >= w.now - 7 * DAY)
+  const weekBurn = week.reduce((s, b) => s + b.ratch, 0)
+  const total = w.buybacks.reduce((s, b) => s + b.usd, 0)
+
+  return (
+    <div>
+      <PageHead eyebrow={`$${TOKEN}`} title={<>Fees in, {TOKEN} out. Burned for good.</>}>
+        Every few hours the agent collects what its pools earned, buys {TOKEN} on the open market and sends it to the burn address. There is no team allocation from fees and nothing is held back: the more volume the pools see, the faster supply shrinks.
+      </PageHead>
+
+      <div className="grid gap-3 lg:grid-cols-[1fr_1.6fr]">
+        <div className="flex flex-col justify-between rounded-2xl border border-accent/40 bg-card p-6">
+          <div>
+            <p className="label !text-accent">Token launch</p>
+            <p className="mt-3 font-serif text-[40px] leading-none">
+              ${TOKEN} launches on {LAUNCH_VENUE}
+            </p>
+            <p className="mt-3 text-[14px] leading-relaxed text-muted">
+              Fair launch on {LAUNCH_VENUE}. The contract address will be posted here and on X at launch; until then, any {TOKEN} you see elsewhere is not ours. Prices and supply on this page are from the demo simulation.
+            </p>
+          </div>
+          <div className="mt-6 flex flex-wrap items-center gap-3">
+            {LAUNCH_URL ? (
+              <a href={LAUNCH_URL} target="_blank" rel="noreferrer" className="btn btn-accent">
+                <Flame size={16} /> Open on {LAUNCH_VENUE}
+              </a>
+            ) : (
+              <span className="btn btn-ghost cursor-default">Coming soon</span>
+            )}
+            <button className="chip !min-h-[40px]" onClick={() => copy(BURN_ADDRESS, 'Burn address')}>
+              Burn address {shortAddr(BURN_ADDRESS)}
+            </button>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-3">
+          <Stat label={`${TOKEN} burned`} value={fmtNum(r.burned, 2)} sub={`${((r.burned / r.supply0) * 100).toFixed(2)}% of the starting supply`} accent />
+          <Stat label="Spent on buybacks" value={fmtUsd(total)} sub={`${w.buybacks.length} buybacks`} />
+          <Stat label="Supply now" value={fmtNum(ratchSupply(w), 2)} sub={`from ${fmtNum(r.supply0, 0)}`} />
+          <Stat label="Burned, last 7 days" value={fmtNum(weekBurn, 2)} sub={`${fmtUsd(week.reduce((s, b) => s + b.usd, 0))} of fees`} />
+        </div>
+      </div>
+
+      <div className="mt-3 grid gap-3 lg:grid-cols-2">
+        <Card title={`${TOKEN} supply`} right={<span className="label">only goes down</span>}>
+          <LineChart data={supply} fmt={(n) => fmtNum(n, 1)} label="Supply" height={240} />
+        </Card>
+        <Card title={`${TOKEN} price`} right={<span className="label">simulated · {fmtPrice(r.price)}</span>}>
+          <LineChart data={price} fmt={fmtPrice} label="Price" height={240} color="var(--color-ink)" />
+        </Card>
+      </div>
+
+      <Card className="mt-3" title="Buybacks" right={<span className="label">every {POLICY.collectEveryHours}h or at {fmtUsd(POLICY.collectMinUsd)} pending</span>} pad={false}>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[640px] text-[14px]">
+            <thead>
+              <tr className="label text-left">
+                <th className="px-5 py-2.5 font-normal">When</th>
+                <th className="px-3 py-2.5 text-right font-normal">Fees spent</th>
+                <th className="px-3 py-2.5 text-right font-normal">{TOKEN} burned</th>
+                <th className="px-3 py-2.5 text-right font-normal">Avg price</th>
+                <th className="px-3 py-2.5 text-right font-normal">From pools</th>
+                <th className="px-5 py-2.5 text-right font-normal">Tx</th>
+              </tr>
+            </thead>
+            <tbody>
+              {w.buybacks.slice(0, shown).map((b) => (
+                <tr key={b.id} className="border-t border-line">
+                  <td className="px-5 py-2.5" title={fmtDateTime(b.t)}>
+                    {timeAgo(b.t, w.now)}
+                  </td>
+                  <td className="num px-3 py-2.5 text-right">{fmtUsd(b.usd, { compact: false })}</td>
+                  <td className="num px-3 py-2.5 text-right text-accent">{fmtNum(b.ratch, 2)}</td>
+                  <td className="num px-3 py-2.5 text-right">{fmtPrice(b.price)}</td>
+                  <td className="num px-3 py-2.5 text-right">{b.positions}</td>
+                  <td className="px-5 py-2.5 text-right">
+                    <button className="font-mono text-[12px] text-muted hover:text-ink" onClick={() => copy(b.tx, 'Transaction hash')}>
+                      {shortAddr(b.tx)}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {shown < w.buybacks.length && (
+          <div className="px-5 pt-2">
+            <button className="btn btn-ghost w-full" onClick={() => setShown((s) => s + 30)}>
+              Show more
+            </button>
+          </div>
+        )}
+      </Card>
+    </div>
+  )
+}

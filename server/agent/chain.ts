@@ -115,7 +115,9 @@ export const pub = createPublicClient({ chain: chainDef, transport, batch: { mul
 
 let account: PrivateKeyAccount | undefined
 try {
-  if (CONFIG.privateKey) account = privateKeyToAccount(CONFIG.privateKey as Hex)
+  // wallets export the key with or without 0x; accept both
+  const k = CONFIG.privateKey.replace(/^0x/i, '')
+  if (k) account = privateKeyToAccount(`0x${k}` as Hex)
 } catch {
   console.error('[agent] TREASURY_PRIVATE_KEY is not a valid private key; running watch-only')
 }

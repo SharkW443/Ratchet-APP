@@ -28,8 +28,9 @@ const num = (v: unknown, name: string) => {
 }
 
 async function withAgentLock<T>(f: () => Promise<T>): Promise<T> {
-  for (let i = 0; agent.busy && i < 600; i++) await new Promise((r) => setTimeout(r, 250))
-  if (agent.busy) throw new Error('the agent is busy; try again in a minute')
+  // a tick can take minutes while the agent catches up after a restart; take the gap after it
+  for (const end = Date.now() + 240_000; agent.busy && Date.now() < end; ) await new Promise((r) => setTimeout(r, 250))
+  if (agent.busy) throw new Error('the agent has been busy for 4 minutes; nothing was sent, try again shortly')
   agent.busy = true
   try {
     return await f()
@@ -61,10 +62,14 @@ export async function run(txs: Tx[], send: boolean) {
   const plan = txs.map((t, i) => ({ step: t.label, gas: Number(sim[i].gasUsed) }))
   if (!send) return { sent: false, plan, note: 'simulated only; pass "send": true to execute' }
   return withAgentLock(async () => {
+    // the chain may have moved while we waited for the agent: check again right before sending
+    const now = await simulate(treasury!.address, txs, {}, adminPub)
+    const late = now.findIndex((c) => !c.status)
+    if (late >= 0) throw new Error(`${txs[late].label} would now revert: ${now[late].error ?? 'no reason given'}; nothing was sent`)
     const hashes: string[] = []
     for (let i = 0; i < txs.length; i++) {
       const t = txs[i]
-      const hash = await sendSigned(t, (sim[i].gasUsed * 14n) / 10n + 60_000n)
+      const hash = await sendSigned(t, (now[i].gasUsed * 14n) / 10n + 60_000n)
       const rc = await adminPub.waitForTransactionReceipt({ hash, timeout: 180_000 })
       hashes.push(hash)
       if (rc.status !== 'success') throw new Error(`${t.label} reverted on chain (${hash}); earlier steps: ${hashes.slice(0, -1).join(', ') || 'none'}`)

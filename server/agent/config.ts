@@ -28,7 +28,7 @@ export const CONFIG = {
   rpcUrl: env['RPC_URL' + suffix] || (chain === 'robinhood' ? env.RPC_URL : undefined) || '',
   /** Requests per second to the RPC. Public endpoints allow little; a paid RPC can take 25+. */
   rpcRps: num(pick('RPC_RPS'), 8),
-  /** The same key works on both chains (same address). */
+  /** TREASURY_PRIVATE_KEY_ROBINHOOD / _ELYSIUM for a wallet per chain; the bare name serves both. */
   privateKey: (pick('TREASURY_PRIVATE_KEY') || '').trim(),
   /** Expected treasury address. When set, live mode refuses to start with a key for any other wallet. */
   treasuryAddress: addr(pick('TREASURY_ADDRESS')),

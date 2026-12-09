@@ -44,10 +44,10 @@ The status bar on every page shows each chain's mode, caps and any refusal. Swit
 
 ## Deploy on Railway
 
-1. **The treasury wallet** is `0x7e5f924d3d69a02def8b2e913111b41b5dc243cd`: a new wallet used for nothing else. The same key works on both chains, at the same address. Fund it with no more than the caps:
-   - ETH on Robinhood Chain;
-   - HYPE on Elysium;
-   - plus a little of each for gas.
+1. **The treasury wallets** are new wallets used for nothing else, one per chain. Fund each with no more than its cap, plus a little for gas:
+   - Robinhood Chain: `0x7e5f924d3d69a02def8b2e913111b41b5dc243cd`, holding ETH;
+   - Elysium: `0x0736eBC48D32EECC3126B614528b1D5E59b5770a`, holding HYPE on Elysium (chain 99901, not HyperEVM).
+   Set each wallet's key with the chain suffix: `TREASURY_PRIVATE_KEY_ROBINHOOD` and `TREASURY_PRIVATE_KEY_ELYSIUM`.
 2. **Create a Railway service from this repository.** `railway.json` builds the `Dockerfile`, runs **one replica** and checks `/api/health`. One replica only: two copies with one key would race each other.
 3. **Add a volume mounted at `/data`.** Each chain keeps its books in `/data/<chain>/`.
 4. **Set the variables** below. Never commit the private key or paste it anywhere else.
@@ -60,8 +60,8 @@ A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIU
 
 | Variable | Required | Default | What it does |
 |---|---|---|---|
-| `TREASURY_PRIVATE_KEY` | live | — | Key of the treasury wallet. |
-| `TREASURY_ADDRESS` | recommended | — | `0x7e5f…43cd`. Live mode is refused if the key belongs to another address. |
+| `TREASURY_PRIVATE_KEY_ROBINHOOD` / `_ELYSIUM` | live | — | Key of each chain's treasury wallet. Without a suffix, one key serves both chains. With or without `0x`. |
+| `TREASURY_ADDRESS_ROBINHOOD` / `_ELYSIUM` | recommended | — | `0x7e5f…43cd` and `0x0736…770a`. Live mode is refused on a chain whose key belongs to another address. |
 | `AGENT_MODE` | | `paper` | `live` to sign and send transactions. |
 | `AGENT_CHAINS` | | `robinhood,elysium` | Which chains to run. |
 | `ANTHROPIC_API_KEY` | recommended | — | Turns on the entry review and the chat. |
@@ -116,7 +116,7 @@ Elysium fees are paid in HYPE and $RATCH trades on Robinhood Chain, so they cros
    curl -X POST https://YOUR-APP/api/admin -H "Authorization: Bearer $ADMIN_TOKEN" -H "content-type: application/json" -d '{"action":"feesSent","chain":"elysium","amount":1.5}'
    ```
 
-3. **Bridge that HYPE** from the treasury wallet on Elysium to ETH in the same wallet on Robinhood Chain.
+3. **Bridge that HYPE** from the Elysium treasury wallet to ETH in the Robinhood Chain treasury wallet (`0x7e5f…43cd`).
 4. **Tell the Robinhood Chain agent how much ETH arrived.** It joins the fee vault and burns with the next buyback:
 
    ```bash
@@ -189,6 +189,6 @@ npm run typecheck
 - Only hookless pools against the gas coin are traded. On Elysium, most launches (about 86% of new pools) run through a launchpad hook, and those are not traded yet. QHooks pools on Robinhood Chain are not traded either. $RATCH itself is bought in whatever pool it trades in, hooks included.
 - Moving Elysium fees to the burn is manual: you bridge them and record each step.
 - Attention on X is not measured yet; that factor's weight is spread over the others.
-- The treasury is a single hot key held by the server, shared by both chains. The caps limit what is at stake; keep the wallet funded only up to them.
+- Each chain's treasury is a hot key held by the server. The caps limit what is at stake; keep the wallet funded only up to them.
 - Launches on both chains are rugged often. The gates catch most pulls before entry, and exits react to pulls within a tick. A pull in the same block as an entry can still cost that position.
 - Nothing here is financial advice.

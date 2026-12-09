@@ -39,7 +39,7 @@ export function PoolCard({ pos, w }: { pos: Position; w: World }) {
         <div className="absolute inset-x-0 top-[16%] flex justify-center">
           <span
             className="font-slab select-none text-[clamp(40px,6vw,72px)] leading-none text-transparent opacity-80 transition-opacity group-hover:opacity-100"
-            style={{ WebkitTextStroke: '1.5px #ff6a1a', textShadow: '0 0 24px rgb(255 106 26 / 0.45)' }}
+            style={{ WebkitTextStroke: '1.5px var(--color-accent)', textShadow: '0 0 24px rgb(var(--accent-rgb) / 0.45)' }}
           >
             {tok.symbol.slice(0, 8)}
           </span>
@@ -53,7 +53,7 @@ export function PoolCard({ pos, w }: { pos: Position; w: World }) {
             className={`ml-auto flex h-6 w-6 items-center justify-center rounded-full border ${inRange ? 'border-up/70' : 'border-white/20'} bg-black/70`}
             title={active ? (inRange ? 'In range: earning fees' : 'Out of range: not earning') : 'Closed'}
           >
-            <span className={`h-2 w-2 rounded-full ${inRange ? 'bg-up shadow-[0_0_8px_#2bd46f]' : active ? 'bg-down' : 'bg-dim'}`} />
+            <span className={`h-2 w-2 rounded-full ${inRange ? 'bg-up shadow-[0_0_8px_var(--color-up)]' : active ? 'bg-down' : 'bg-dim'}`} />
           </span>
         </div>
         <div className="absolute bottom-[calc(34%+10px)] left-3 right-3 flex flex-wrap gap-1.5">

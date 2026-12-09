@@ -19,14 +19,14 @@ const NAV = [
 /** The mark: a bellows' folds pressing air into one hot point. */
 export function Mark({ className = 'h-6 w-6' }: { className?: string }) {
   return (
-    <svg viewBox="0 0 32 32" className={className} aria-hidden="true">
-      <g fill="none" stroke="#ff6a1a" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <svg viewBox="0 0 32 32" className={`text-accent ${className}`} aria-hidden="true">
+      <g fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
         <path d="M3 4 L12 16 L3 28" strokeOpacity="0.35" />
         <path d="M9 7.5 L15.8 16 L9 24.5" strokeOpacity="0.65" />
         <path d="M15 11 L19.6 16 L15 21" />
         <path d="M19.6 16 H23" />
       </g>
-      <circle cx="27" cy="16" r="2.6" fill="#ff6a1a" />
+      <circle cx="27" cy="16" r="2.6" fill="currentColor" />
     </svg>
   )
 }

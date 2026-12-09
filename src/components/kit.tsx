@@ -53,7 +53,7 @@ export function Stat({ label, value, sub, accent = false, hint }: { label: strin
   return (
     <div className="panel px-5 py-4" title={hint}>
       <p className="label">{label}</p>
-      <p className={`num mt-3 font-display text-[34px] leading-none sm:text-[40px] ${accent ? 'text-accent' : ''}`} style={accent ? { textShadow: '0 0 28px rgb(255 106 26 / 0.35)' } : undefined}>{value}</p>
+      <p className={`num mt-3 font-display text-[34px] leading-none sm:text-[40px] ${accent ? 'text-accent' : ''}`} style={accent ? { textShadow: '0 0 28px rgb(var(--accent-rgb) / 0.35)' } : undefined}>{value}</p>
       {sub && <p className="mt-2 text-[13px] text-muted">{sub}</p>}
     </div>
   )

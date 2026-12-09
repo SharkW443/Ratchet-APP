@@ -94,7 +94,7 @@ export function Pools() {
             <button key={s} className="chip" aria-pressed={status === s} onClick={() => setStatus(s)}>
               {s === 'active' ? (
                 <>
-                  <span className="h-2 w-2 rounded-full bg-up shadow-[0_0_8px_#2bd46f]" /> Active
+                  <span className="h-2 w-2 rounded-full bg-up shadow-[0_0_8px_var(--color-up)]" /> Active
                 </>
               ) : s === 'exited' ? (
                 'Closed'

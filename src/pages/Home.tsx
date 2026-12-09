@@ -35,7 +35,7 @@ function strategyMix(w: World) {
 function HorizonStat({ label, value, accent = false }: { label: string; value: string; accent?: boolean }) {
   return (
     <div className="rounded-[12px] border border-white/10 bg-black/75 px-4 py-3 backdrop-blur-sm">
-      <p className={`num font-display text-[30px] leading-none sm:text-[40px] ${accent ? 'text-accent' : ''}`} style={accent ? { textShadow: '0 0 24px rgb(255 106 26 / 0.5)' } : undefined}>
+      <p className={`num font-display text-[30px] leading-none sm:text-[40px] ${accent ? 'text-accent' : ''}`} style={accent ? { textShadow: '0 0 24px rgb(var(--accent-rgb) / 0.5)' } : undefined}>
         {value}
       </p>
       <p className="label mt-2 text-right !text-[10px]">{label}</p>
@@ -126,9 +126,9 @@ export function Home() {
           </div>
         ) : (
           <div className="relative overflow-hidden rounded-[16px] border border-white/[0.07] bg-[#050506]">
-            <Floor horizon={0.62} intensity={0.8} />
-            <div className="relative flex min-h-[300px] flex-col items-center justify-center px-6 py-14 text-center">
-              <p className="font-slab text-[40px] leading-none text-transparent sm:text-[64px]" style={{ WebkitTextStroke: '1.5px #ff6a1a', textShadow: '0 0 30px rgb(255 106 26 / 0.4)' }}>
+            <Floor horizon={0.7} intensity={0.8} />
+            <div className="relative flex min-h-[300px] flex-col items-center justify-start px-6 pb-32 pt-12 text-center">
+              <p className="font-slab text-[40px] leading-none text-transparent sm:text-[64px]" style={{ WebkitTextStroke: '1.5px var(--color-accent)', textShadow: '0 0 30px rgb(var(--accent-rgb) / 0.4)' }}>
                 Screening
               </p>
               <p className="mt-6 max-w-[560px] text-[15px] text-muted">
@@ -165,7 +165,7 @@ export function Home() {
           <BarChart data={days} label="Fees" />
         </Card>
         <Card title={`$${TOKEN} burn`} right={<Link to="/burn" className="label !text-ink underline underline-offset-4 hover:!text-accent">Burn log</Link>}>
-          <p className="num font-display text-[56px] leading-none text-accent" style={{ textShadow: '0 0 30px rgb(255 106 26 / 0.4)' }}>
+          <p className="num font-display text-[56px] leading-none text-accent" style={{ textShadow: '0 0 30px rgb(var(--accent-rgb) / 0.4)' }}>
             {fmtNum(w.bellows.burned, 2)}
           </p>
           <p className="mt-3 text-[13px] text-muted">
@@ -208,7 +208,7 @@ export function Home() {
           <ol className="grid gap-3">
             {STEPS.map((s, k) => (
               <li key={s.title} className="panel flex gap-5 p-5">
-                <span className="font-slab w-14 shrink-0 text-[40px] leading-none text-accent" style={{ textShadow: '0 0 20px rgb(255 106 26 / 0.4)' }}>
+                <span className="font-slab w-14 shrink-0 text-[40px] leading-none text-accent" style={{ textShadow: '0 0 20px rgb(var(--accent-rgb) / 0.4)' }}>
                   0{k + 1}
                 </span>
                 <div>
@@ -248,9 +248,14 @@ export function Home() {
 
       {/* ---- call to action ---- */}
       <section className="relative mt-20 overflow-hidden rounded-[20px] bg-accent px-6 py-14 text-[#0b0b0c] sm:px-14 sm:py-20">
-        <svg viewBox="0 0 400 300" className="pointer-events-none absolute -right-10 bottom-0 hidden h-full md:block" aria-hidden="true">
-          <path d="M0 290 H120 V200 H240 V110 H400" fill="none" stroke="#0b0b0c" strokeWidth="34" strokeLinejoin="round" />
-          <path d="M60 300 V250 H170 V160 H290 V70 H400" fill="none" stroke="#0b0b0c" strokeWidth="10" strokeOpacity="0.25" strokeLinejoin="round" />
+        <svg viewBox="0 0 32 32" className="pointer-events-none absolute -right-4 top-1/2 hidden h-[125%] -translate-y-1/2 lg:block" aria-hidden="true">
+          <g fill="none" stroke="#0b0b0c" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 4 L12 16 L3 28" strokeOpacity="0.16" />
+            <path d="M9 7.5 L15.8 16 L9 24.5" strokeOpacity="0.4" />
+            <path d="M15 11 L19.6 16 L15 21" />
+            <path d="M19.6 16 H23" />
+          </g>
+          <circle cx="27" cy="16" r="2.6" fill="#0b0b0c" />
         </svg>
         <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#0b0b0c]/70">${TOKEN}</p>
         <h2 className="font-display relative mt-3 max-w-[640px] text-[48px] leading-[0.95] sm:text-[72px]">Every fee burns ${TOKEN}.</h2>

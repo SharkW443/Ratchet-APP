@@ -117,6 +117,10 @@ async function limitedFetch(input: string | URL | Request, init?: RequestInit): 
 
 export const transport = http(RPC_URL, { batch: { batchSize: 10, wait: 20 }, retryCount: 4, retryDelay: 400, timeout: 30_000, fetchFn: limitedFetch })
 export const pub = createPublicClient({ chain: chainDef, transport, batch: { multicall: { batchSize: 32_768, wait: 20 } } })
+// Owner actions (server/propamm/admin.ts, server/indexes/admin.ts) are rare and must not wait
+// behind a slow tick's queue: their own unbatched client, with a longer timeout. They send signed
+// raw transactions, so a retry re-sends the same transaction and can never send a second one.
+export const adminPub = createPublicClient({ chain: chainDef, transport: http(RPC_URL, { retryCount: 3, retryDelay: 1500, timeout: 90_000 }) })
 
 let account: PrivateKeyAccount | undefined
 let problem: string | null = null

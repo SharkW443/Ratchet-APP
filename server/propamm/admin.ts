@@ -4,9 +4,9 @@
 // Sending waits for the agent to finish its tick so the two never race on the treasury's nonce.
 //
 //   POST /api/admin {"action":"propammDeploy","chain":"robinhood","args":{"send":true}}
-import { encodeFunctionData, maxUint256, parseAbi, type Address } from 'viem'
+import { encodeFunctionData, keccak256, maxUint256, parseAbi, type Address, type Hex } from 'viem'
 import { agent } from '../agent/agent.ts'
-import { ADDR, ETH, NET, chainDef, erc20Abi, permit2Abi, pub, treasury, wallet } from '../agent/chain.ts'
+import { ADDR, ETH, NET, adminPub, chainDef, erc20Abi, permit2Abi, pub, treasury } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
 import { quoteExactIn, simulate, swapTx, type PoolKey, type Tx } from '../agent/v4.ts'
 import { PROP } from './config.ts'
@@ -38,10 +38,24 @@ async function withAgentLock<T>(f: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Sign locally and send the raw transaction. Sending it twice is harmless: same nonce, same hash. */
+async function sendSigned(t: Tx, gas: bigint): Promise<Hex> {
+  const req = await adminPub.prepareTransactionRequest({ account: treasury!, chain: chainDef, to: t.to, data: t.data, value: t.value, gas })
+  const raw = await treasury!.signTransaction(req as Parameters<NonNullable<typeof treasury>['signTransaction']>[0])
+  const hash = keccak256(raw)
+  try {
+    await adminPub.request({ method: 'eth_sendRawTransaction', params: [raw] })
+  } catch (e) {
+    // a retry of a transaction the node already took ("already known", "nonce too low") is fine
+    if (!(await adminPub.getTransaction({ hash }).catch(() => null))) throw e
+  }
+  return hash
+}
+
 /** Simulate every step as the treasury; send them in order only when asked. */
 export async function run(txs: Tx[], send: boolean) {
-  if (!treasury || !wallet) throw new Error('no treasury key on this chain')
-  const sim = await simulate(treasury.address, txs)
+  if (!treasury) throw new Error('no treasury key on this chain')
+  const sim = await simulate(treasury.address, txs, {}, adminPub)
   const bad = sim.findIndex((c) => !c.status)
   if (bad >= 0) throw new Error(`${txs[bad].label} would revert: ${sim[bad].error ?? 'no reason given'}`)
   const plan = txs.map((t, i) => ({ step: t.label, gas: Number(sim[i].gasUsed) }))
@@ -50,8 +64,8 @@ export async function run(txs: Tx[], send: boolean) {
     const hashes: string[] = []
     for (let i = 0; i < txs.length; i++) {
       const t = txs[i]
-      const hash = await wallet!.sendTransaction({ account: treasury!, chain: chainDef, to: t.to, data: t.data, value: t.value, gas: (sim[i].gasUsed * 14n) / 10n + 60_000n })
-      const rc = await pub.waitForTransactionReceipt({ hash, timeout: 180_000 })
+      const hash = await sendSigned(t, (sim[i].gasUsed * 14n) / 10n + 60_000n)
+      const rc = await adminPub.waitForTransactionReceipt({ hash, timeout: 180_000 })
       hashes.push(hash)
       if (rc.status !== 'success') throw new Error(`${t.label} reverted on chain (${hash}); earlier steps: ${hashes.slice(0, -1).join(', ') || 'none'}`)
     }

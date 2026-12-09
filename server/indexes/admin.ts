@@ -12,7 +12,7 @@
 // The site finds a launcher this treasury deployed by itself (its address follows from the
 // treasury); INDEX_LAUNCHER_<CHAIN> overrides it.
 import { encodeFunctionData, isAddress, parseAbi, type Address } from 'viem'
-import { ADDR, pub, treasury } from '../agent/chain.ts'
+import { ADDR, adminPub as pub, treasury } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
 import type { Tx } from '../agent/v4.ts'
 import { run } from '../propamm/admin.ts'

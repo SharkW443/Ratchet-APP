@@ -192,10 +192,10 @@ export async function slot0(id: Hex) {
 export interface SimCall { status: boolean; returnData: Hex; logs: { address: Address; topics: Hex[]; data: Hex }[]; gasUsed: bigint; error?: string }
 
 /** Run txs in order on current state, as `from`. State carries over between calls. */
-export async function simulate(from: Address, txs: Tx[], overrides: Record<string, { balance?: bigint }> = {}): Promise<SimCall[]> {
+export async function simulate(from: Address, txs: Tx[], overrides: Record<string, { balance?: bigint }> = {}, client: { request: typeof pub.request } = pub): Promise<SimCall[]> {
   const stateOverrides: Record<string, { balance?: Hex }> = {}
   for (const [a, o] of Object.entries(overrides)) stateOverrides[a] = { balance: o.balance !== undefined ? toHex(o.balance) : undefined }
-  const res = (await pub.request({
+  const res = (await client.request({
     method: 'eth_simulateV1' as 'eth_call',
     params: [{
       blockStateCalls: [{ stateOverrides, calls: txs.map((t) => ({ from, to: t.to, data: t.data, value: toHex(t.value) })) }],

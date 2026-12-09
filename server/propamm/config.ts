@@ -49,6 +49,9 @@ export const PROP = {
   volMult: num('PROPAMM_VOL_MULT', rh ? 4 : 1),
   /** A new quote is posted once the price it would show moved this many basis points. */
   pushBps: num('PROPAMM_PUSH_BPS', 8),
+  /** Live: share of the 24-hour loss limit the quoter may spend on gas, spread evenly over the day.
+   *  A small book posts less often and lets its quote lapse in between rather than outspend its edge. */
+  gasBudgetPct: num('PROPAMM_GAS_BUDGET_PCT', 50),
   /** Seconds a posted quote stays tradable on chain (the hook's maxAge). */
   maxAgeSec: num('PROPAMM_MAX_AGE', 20),
   /** A quote is re-posted after this many seconds even when the price did not move. */

@@ -123,6 +123,10 @@ export class PropAmm {
   private activating = false
   private lastActivation = 0
   private activation = ''
+  /** Live: gas paid per sent transaction, for pacing. */
+  private gasLog: { at: number; usd: number }[] = []
+  /** Live: why the next quote waits, when gas pacing holds it back. */
+  private pacing = ''
 
   constructor() {
     this.file = join(CONFIG.dataDir, `propamm-${this.mode}.json`)
@@ -271,7 +275,9 @@ export class PropAmm {
     const askLeft = Math.max(0, Math.min(PROP.sizeUsd / ask, inv.native * 0.98))
 
     const last = this.lastPosted()
-    const moved = last ? Math.max(Math.abs(bid / last.bid - 1), Math.abs(ask / last.ask - 1)) * 1e4 : Infinity
+    // Measured on the mid: the fast-move widening comes and goes with every tick and would re-post
+    // the quote for nothing; it is applied whenever a quote does go out.
+    const moved = last ? Math.abs(mid / last.mid - 1) * 1e4 : Infinity
     const age = last ? (now - last.at) / 1000 : Infinity
     const left = this.mode === 'live' && this.onChain ? { bid: Number(this.onChain.bidLeft) / 1e18, ask: Number(this.onChain.askLeft) / 1e18 } : { bid: last?.bidLeft ?? 0, ask: last?.askLeft ?? 0 }
     const depleted = left.bid < bidLeft * 0.25 || left.ask < askLeft * 0.25
@@ -279,9 +285,13 @@ export class PropAmm {
     const heartbeat = this.mode === 'live' && this.onChain ? Math.max(PROP.heartbeatSec, this.onChain.maxAge - 10) : PROP.heartbeatSec
     if (moved >= PROP.pushBps || age >= heartbeat || (depleted && age >= 1)) {
       const p = { mid, bid, ask, bidBps, askBps, bidLeft, askLeft }
-      if (this.mode === 'live') void this.postLive({ ...p, at: now })
-      else this.postShadow({ ...p, at: now + PROP.latencyMs })
-    }
+      if (this.mode === 'live') {
+        // A live quote the price has run through is replaced at once, budget allowing.
+        const urgent = age < (this.onChain?.maxAge ?? 0) && moved >= PROP.halfSpreadBps
+        this.pacing = this.pace(age, urgent)
+        if (!this.pacing) void this.postLive({ ...p, at: now })
+      } else this.postShadow({ ...p, at: now + PROP.latencyMs })
+    } else if (this.pacing && age < (this.onChain?.maxAge ?? 0)) this.pacing = ''
     if (sec % 5 === 0 && this.series.at(-1)?.t !== sec) {
       const q = this.activeAt(now)
       this.series.push({ t: sec, fair, bid: q?.bid ?? 0, ask: q?.ask ?? 0 })
@@ -448,6 +458,20 @@ export class PropAmm {
     const fair = this.fair()
     const book = this.book.start.native * fair + this.book.start.stable
     return book > 0 ? Math.min(PROP.maxLossUsd, Math.max(1, (book * PROP.maxLossPct) / 100)) : PROP.maxLossUsd
+  }
+
+  /** Live gas pacing: '' when a quote may go out now, else why it waits. */
+  private pace(age: number, urgent: boolean) {
+    const now = Date.now()
+    while (this.gasLog.length && now - this.gasLog[0].at > 3_600_000) this.gasLog.shift()
+    if (!this.gasLog.length) return ''
+    const perDay = (this.lossLimit() * PROP.gasBudgetPct) / 100
+    const hour = this.gasLog.reduce((a, g) => a + g.usd, 0)
+    if (hour >= perDay / 24) return `gas budget for the hour spent (${usd2(hour)} of ${usd2(perDay / 24)}); quoting resumes as it frees up`
+    if (urgent) return ''
+    const recent = this.gasLog.slice(-20)
+    const gap = recent.reduce((a, g) => a + g.usd, 0) / recent.length / (perDay / 86_400)
+    return age >= gap ? '' : `posting every ${Math.round(gap)} s to keep gas under ${usd2(perDay)} a day; next in ${Math.ceil(gap - age)} s`
   }
 
   private loss24h() {
@@ -697,7 +721,9 @@ export class PropAmm {
       this.book.pushes++
       void pub.waitForTransactionReceipt({ hash, timeout: 60_000 }).then(
         (rc) => {
-          this.book.gasUsd += (Number(rc.gasUsed * rc.effectiveGasPrice) / 1e18) * this.feed.mid
+          const paid = (Number(rc.gasUsed * rc.effectiveGasPrice) / 1e18) * this.feed.mid
+          this.book.gasUsd += paid
+          this.gasLog.push({ at: Date.now(), usd: paid })
           if (rc.status === 'success') {
             this.reverts = 0
             this.ok('send')
@@ -812,6 +838,7 @@ export class PropAmm {
       native: NET.native,
       mode: this.mode,
       status: this.status,
+      pacing: this.status === 'quoting' ? this.pacing : '',
       reason: this.reason,
       error: [...this.errors.values()].join(' · ') || null,
       symbol: PROP.symbol,

@@ -30,6 +30,7 @@ interface View {
   mode: 'off' | 'shadow' | 'live'
   status: 'off' | 'starting' | 'quoting' | 'halted'
   reason: string
+  pacing?: string
   error: string | null
   symbol: string
   feed: { mid: number; source: string; ageSec: number | null; binanceSpreadBps: number }
@@ -138,6 +139,7 @@ function ChainPanel({ v, now }: { v: View; now: number }) {
           </Tag>
           <Tag tone={statusTone}>{v.status === 'halted' ? 'Stopped' : v.status}</Tag>
           {v.reason && <span className="text-[13px] text-down">{v.reason}</span>}
+          {!v.reason && v.pacing && <span className="text-[13px] text-muted">{v.pacing}</span>}
         </div>
         <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-dim">
           {v.native}/USD · running {hours < 1 ? `${Math.round(hours * 60)} min` : `${hours.toFixed(1)} h`}

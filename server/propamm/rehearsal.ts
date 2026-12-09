@@ -353,9 +353,11 @@ const [f2, f1] = amm.view().recent
 check('the sale is booked as a sale at our bid', f1.side === 'sell' && f1.price < amm.fair(), `${usd(f1.usd)} at ${usd(f1.price)}`)
 check('the purchase is booked as a purchase at our ask', f2.side === 'buy' && f2.price > amm.fair(), `${usd(f2.usd)} at ${usd(f2.price)}`)
 check('edge at fill is positive', amm.view().edgeUsd > 0, usd(amm.view().edgeUsd))
-const [n1, s1] = (await hookRead('inventory')) as [bigint, bigint]
-const v = amm.view()
-check('inventory matches the hook', Math.abs(v.inventory.native - Number(n1) / 1e18) < 1e-12 && Math.abs(v.inventory.stable - Number(s1) / 10 ** D1) < 1e-6)
+await until('inventory matches the hook (read again within a flow pass)', async () => {
+  const [n1, s1] = (await hookRead('inventory')) as [bigint, bigint]
+  const v = amm.view()
+  return Math.abs(v.inventory.native - Number(n1) / 1e18) < 1e-12 && Math.abs(v.inventory.stable - Number(s1) / 10 ** D1) < 1e-6
+}, 10_000)
 await expectThrow('a trade larger than the posted size reverts', async () => {
   const big = BigInt(Math.round((PROP.sizeUsd * 3) / amm.fair())) * 10n ** 18n
   await pub.call({ account: trader.address, to: ADDR.universalRouter, data: swapTx(KEY, true, big, 0n).data, value: big })

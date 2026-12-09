@@ -52,7 +52,7 @@ The status bar on every page shows each chain's mode, caps and any refusal. Swit
 3. **Add a volume mounted at `/data`.** Each chain keeps its books in `/data/<chain>/`.
 4. **Set the variables** below. Never commit the private key or paste it anywhere else.
 5. **Deploy in paper mode first** (the default) and watch the decision feed. Then set `AGENT_MODE=live` (or one chain at a time with `AGENT_MODE_ROBINHOOD` / `AGENT_MODE_ELYSIUM`) and redeploy.
-6. **When $RATCH is live on QHooks**, set `RATCH_ADDRESS` and redeploy.
+6. **When $RATCH is live on QHooks**, set `RATCH_ADDRESS` and redeploy. First check the buyback against its real pool with `CHAIN=robinhood npm run buyback-test -- <RATCH address>`: it finds the pool the agent will use (QHooks hook included) and simulates one buy-and-burn, spending nothing.
 
 ### Variables
 

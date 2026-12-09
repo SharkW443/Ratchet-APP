@@ -10,7 +10,8 @@
     "server": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/index.ts",
     "start": "npm run build && npm run server",
     "typecheck": "tsc -b && tsc -p server",
-    "selftest": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/selftest.ts"
+    "selftest": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/selftest.ts",
+    "buyback-test": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/buybacktest.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.18.0",

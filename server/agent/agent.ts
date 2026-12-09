@@ -1,11 +1,12 @@
 // The agent loop: read the chain, score new pools, enter, manage, collect, buy back RATCH.
 import { formatEther, parseEther, type Address } from 'viem'
 import { checkGates, POLICY, rangeHalfWidth, scoreFactors, sizePct, totalScore, upOnlyTopPct, type Gates, type Signals } from '../../src/lib/policy.ts'
-import { ADDR, DEAD, ETH, erc20Abi, poolManagerEvents, pub, treasury, NET } from './chain.ts'
+import { DEAD, ETH, erc20Abi, pub, treasury, NET } from './chain.ts'
 import { runChecks, ethBalanceCall } from './checks.ts'
 import { CONFIG } from './config.ts'
 import { activeLiquidityEth, dailyVol, ingest, isDrained, refreshEthUsd, startCursor, windowStats } from './market.ts'
 import { amountsFor, priceFromSqrt, units } from './math.ts'
+import { findRatchPool } from './ratchPool.ts'
 import { reviewEntry } from './review.ts'
 import { freshState, loadState, saveState, type AgentState, type EventRec, type PoolRec, type PosRec, archiveState } from './state.ts'
 import { actor, buyAndBurn, closeNfts, collectFees, isLive, keyOf, openRange, openUpOnly, owedFees, sellTokens, walletEth, blockLive, liveBlocked } from './trader.ts'
@@ -556,34 +557,14 @@ async function maybeCollect() {
   }
 }
 
-async function findRatchPool(ratch: Address) {
-  const latest = await pub.getBlockNumber()
-  const ev = poolManagerEvents[0]
-  const queries = [
-    { currency0: ETH, currency1: ratch }, { currency0: ADDR.weth, currency1: ratch }, { currency0: ratch, currency1: ADDR.weth },
-  ]
-  // RATCH is new: look back about 10 days first, the whole chain only if that finds nothing
-  const read = (fromBlock: bigint) => Promise.all(queries.map((args) => pub.getLogs({ address: ADDR.poolManager, event: ev, args, fromBlock, toBlock: latest }).catch(() => []))).then((x) => x.flat())
-  let logs = await read(latest > 8_000_000n ? latest - 8_000_000n : 0n)
-  if (!logs.length) logs = await read(0n)
-  let best: (typeof logs)[number] | undefined
-  let bestL = -1n
-  for (const l of logs) {
-    if (CONFIG.ratchPoolId && l.args.id !== CONFIG.ratchPoolId) continue
-    const sl = await slot0(l.args.id!).catch(() => undefined)
-    if (sl && sl.liquidity > bestL) { bestL = sl.liquidity; best = l }
-  }
-  return best
-}
-
 async function refreshRatch() {
   const st = s()
   const ratch = CONFIG.ratchAddress
   if (!ratch) return
   if (!st.ratch || st.ratch.address.toLowerCase() !== ratch.toLowerCase() || !st.ratch.poolId) {
-    const l = await findRatchPool(ratch)
+    const p = await findRatchPool(ratch)
     const decimals = await pub.readContract({ address: ratch, abi: erc20Abi, functionName: 'decimals' }).catch(() => 18)
-    st.ratch = { address: ratch, poolId: l?.args.id, c0: l?.args.currency0 ?? '', c1: l?.args.currency1 ?? '', fee: l?.args.fee ?? 0, tickSpacing: l?.args.tickSpacing ?? 0, hooks: l?.args.hooks ?? ETH, decimals, supply: 0, burned: 0, price: 0, history: st.ratch?.history ?? [] }
+    st.ratch = { address: ratch, poolId: p?.id, c0: p?.key.currency0 ?? '', c1: p?.key.currency1 ?? '', fee: p?.key.fee ?? 0, tickSpacing: p?.key.tickSpacing ?? 0, hooks: p?.key.hooks ?? ETH, decimals, supply: 0, burned: 0, price: 0, history: st.ratch?.history ?? [] }
   }
   const r = st.ratch
   const [supply, burned, burned0] = await Promise.all([

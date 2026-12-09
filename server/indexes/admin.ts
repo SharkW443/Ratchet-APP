@@ -10,6 +10,7 @@
 //   POST /api/admin {"action":"indexClaimProtocol","chain":"elysium","args":{"send":true}}
 //   POST /api/admin {"action":"indexLaunch","chain":"robinhood","args":{"name":"…","symbol":"…","about":"…",
 //        "assets":[{"asset":"native","pct":50},{"asset":"stable","pct":50}],"fdvUsd":25000,"holdersPct":100,"buyUsd":0,"send":true}}
+//     (a first buy is buyUsd split by weight, or each asset's own "buyUsd")
 //     an index launched by the treasury (its creator), priced the way the site prices one
 //
 // The site finds a launcher this treasury deployed by itself (its address follows from the
@@ -125,13 +126,18 @@ async function launchIndex(launcher: Address, a: Args, send: boolean) {
   const fdv = Number(a.fdvUsd)
   const holdersPct = a.holdersPct === undefined ? 50 : Number(a.holdersPct)
   const buyUsd = Number(a.buyUsd ?? 0)
-  const legs = Array.isArray(a.assets) ? (a.assets as { asset?: unknown; pct?: unknown }[]) : []
+  const legs = Array.isArray(a.assets) ? (a.assets as { asset?: unknown; pct?: unknown; buyUsd?: unknown }[]) : []
+  // a first buy: buyUsd split by weight, or each asset's own buyUsd
+  const perLeg = legs.some((l) => l.buyUsd !== undefined)
+  const legBuy = legs.map((l) => Number(l.buyUsd ?? 0))
+  if (perLeg && legBuy.some((x) => !(x >= 0))) throw new Error('assets[].buyUsd: 0 or more dollars')
   if (!name || name.length > 40) throw new Error('name: 1 to 40 characters')
   if (!/^[A-Z0-9]{1,12}$/.test(symbol)) throw new Error('symbol: 1 to 12 capital letters or digits')
   if (about.length > 280) throw new Error('about: up to 280 characters')
   if (!(fdv >= 1000 && fdv <= 1e12)) throw new Error('fdvUsd: the starting value of the whole supply, $1,000 to $1 trillion')
   if (!(holdersPct >= 0 && holdersPct <= 100)) throw new Error('holdersPct: 0 to 100')
-  if (!(buyUsd >= 0 && buyUsd <= fdv / 2)) throw new Error('buyUsd: 0 to half the starting value')
+  const totalBuy = perLeg ? legBuy.reduce((x, y) => x + y, 0) : buyUsd
+  if (!(totalBuy >= 0 && totalBuy <= fdv / 2)) throw new Error('first buy: 0 to half the starting value')
   if (legs.length < 2 || legs.length > MAX_ASSETS) throw new Error(`assets: 2 to ${MAX_ASSETS}`)
   const pcts = legs.map((l) => Number(l.pct))
   if (pcts.some((x) => !(x >= MIN_WEIGHT_PCT)) || Math.abs(pcts.reduce((x, y) => x + y, 0) - 100) > 1e-9) throw new Error(`weights: each at least ${MIN_WEIGHT_PCT}%, adding to 100%`)
@@ -153,10 +159,10 @@ async function launchIndex(launcher: Address, a: Args, send: boolean) {
   const bps = weightsBps(pcts)
   const plan = priced.map((p, k) => {
     const tick = startTick(fdv / INDEX_SUPPLY, p.usd, p.decimals)
-    const usd = (buyUsd * bps[k]) / 10_000
+    const usd = perLeg ? legBuy[k] : (buyUsd * bps[k]) / 10_000
     const raw = BigInt(Math.floor((usd / p.usd) * 10 ** p.decimals))
     const out = raw > 0n ? quoteTrade(launchState(tick, (INDEX_SUPPLY * bps[k]) / 10_000, p.decimals), 'buy', Number(raw), Number(feeBps)).out : 0
-    return { ...p, tick, bps: bps[k], raw, out, launchUsd: launchUsd(tick, p.usd, p.decimals) }
+    return { ...p, tick, bps: bps[k], buyUsd: usd, raw, out, launchUsd: launchUsd(tick, p.usd, p.decimals) }
   })
   const nativeBuy = plan.reduce((x, p) => (p.address === NATIVE ? x + p.raw : x), 0n)
   const txs: Tx[] = plan
@@ -183,7 +189,7 @@ async function launchIndex(launcher: Address, a: Args, send: boolean) {
   return {
     ...r,
     index: { id, name, symbol, creator: treasury!.address, holdersPct, fdvUsd: fdv, priceUsd: fdv / INDEX_SUPPLY, page: `/#/indexes/${CONFIG.chain}/${id}` },
-    pools: plan.map((p) => ({ asset: p.symbol, weightPct: p.bps / 100, startTick: p.tick, launchPriceUsd: p.launchUsd, firstBuyUsd: (buyUsd * p.bps) / 10_000, tokensOut: p.out / 1e18 })),
+    pools: plan.map((p) => ({ asset: p.symbol, weightPct: p.bps / 100, startTick: p.tick, launchPriceUsd: p.launchUsd, firstBuyUsd: p.buyUsd, tokensOut: p.out / 1e18 })),
     nativeUsd: ethUsd,
   }
 }

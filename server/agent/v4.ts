@@ -201,13 +201,14 @@ export async function simulate(from: Address, txs: Tx[], overrides: Record<strin
       blockStateCalls: [{ stateOverrides, calls: txs.map((t) => ({ from, to: t.to, data: t.data, value: toHex(t.value) })) }],
       validation: false,
     }, 'latest'] as never,
-  })) as unknown as { calls: { status: Hex; returnData: Hex; logs: SimCall['logs']; gasUsed: Hex; error?: { message: string } }[] }[]
+  })) as unknown as { calls: { status: Hex; returnData: Hex; logs: SimCall['logs']; gasUsed: Hex; error?: { message: string; data?: Hex } }[] }[]
   return res[0].calls.map((c) => ({
     status: c.status === '0x1',
     returnData: c.returnData,
     logs: c.logs ?? [],
     gasUsed: BigInt(c.gasUsed),
-    error: c.error?.message,
+    // the revert data (a custom error's selector) says more than "execution reverted"
+    error: c.error ? [c.error.message, c.error.data].filter(Boolean).join(' ') : undefined,
   }))
 }
 

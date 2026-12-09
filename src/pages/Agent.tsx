@@ -75,7 +75,7 @@ export function Agent() {
                       <ChainBadge chain={c.chain} /> <span className="text-dim">· {c.mode === 'live' ? 'live' : 'paper'}</span>
                       {c.wallet && (
                         <a className="block font-mono text-[12px] text-muted underline underline-offset-2" href={`${c.explorer}/address/${c.wallet}`} target="_blank" rel="noreferrer">
-                          treasury {c.wallet.slice(0, 6)}…{c.wallet.slice(-4)} · {c.walletEth.toFixed(3)} {c.native}
+                          treasury {c.wallet.slice(0, 6)}…{c.wallet.slice(-4)} · {fmtUsd(c.walletEth * c.ethUsd)}
                         </a>
                       )}
                     </div>

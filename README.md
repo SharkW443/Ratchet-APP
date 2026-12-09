@@ -68,7 +68,7 @@ A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIU
 | `ADMIN_TOKEN` | recommended | — | Bearer token for `/api/admin` (16 characters minimum). Without it, admin is off. |
 | `MAX_TOTAL_USD` | | `2000` per chain | Hard cap on everything deployed on a chain. |
 | `MAX_POSITION_USD` | | `250` | Hard cap per position. |
-| `MIN_POSITION_USD` | | `20` | Smaller entries are skipped. |
+| `MIN_POSITION_USD` | | `10` on Robinhood Chain, `20` on Elysium | Smaller entries are skipped. |
 | `RATCH_ADDRESS` | after launch | — | $RATCH contract on Robinhood Chain. Buybacks start once it is set. |
 | `RATCH_POOL_ID` | | auto | v4 pool id to buy $RATCH in. By default it is the deepest pool found. |
 | `RPC_URL_ROBINHOOD` / `RPC_URL_ELYSIUM` | recommended | public RPCs | Dedicated RPCs. They must support `eth_simulateV1`. |

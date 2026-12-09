@@ -38,7 +38,7 @@ export const CONFIG = {
   maxTotalUsd: num(pick('MAX_TOTAL_USD'), 2_000),
   /** Hard cap per position, at cost. */
   maxPositionUsd: num(pick('MAX_POSITION_USD'), 250),
-  minPositionUsd: num(pick('MIN_POSITION_USD'), 20),
+  minPositionUsd: num(pick('MIN_POSITION_USD'), chain === 'robinhood' ? 10 : 20),
   /** Native coin always left in the wallet for gas (ETH on Robinhood Chain, HYPE on Elysium). */
   gasReserveEth: num(pick('GAS_RESERVE'), chain === 'elysium' ? 0.05 : 0.002),
   maxSlippagePct: num(pick('MAX_SLIPPAGE_PCT'), 3),

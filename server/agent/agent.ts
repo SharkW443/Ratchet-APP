@@ -13,6 +13,8 @@ import { actor, buyAndBurn, closeNfts, collectFees, isLive, keyOf, openRange, op
 import { slot0, type PoolKey, simulate } from './v4.ts'
 
 const HOUR = 3_600_000
+/** Every amount the agent writes down is in US dollars. */
+const usd = (x: number) => `$${x.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const DAY = 86_400_000
 const REEVAL_MS = 30 * 60_000
 const CHECKS_TTL = 2 * HOUR
@@ -328,7 +330,7 @@ async function enter(p: PoolRec, strategy: 'upOnly' | 'range', sizeUsd: number, 
     base: { tokens: units(o.tokensInLp, p.decimals), eth: eth(o.ethInLp) },
     realizedEth: 0, realizedUsd: 0, collectedUsd: 0, collectedEth: 0, feeTokens: '0', spareTokens: (spare > 0n ? spare : 0n).toString(),
     pendingUsd: 0, feesUsd: 0, scoreAtEntry: score, score, thesis, lastReview: t, rebalances: 0,
-    events: [{ t, kind: 'open', text: strategy === 'upOnly' ? `Bought ${fmt(units(o.tokensBought, p.decimals))} ${p.symbol} for ${spentEth.toFixed(4)} ${NET.native} and placed ${o.nfts.length} rungs.` : `Opened a two-sided range with ${spentEth.toFixed(4)} ${NET.native}.`, tx: o.hashes[0] }],
+    events: [{ t, kind: 'open', text: strategy === 'upOnly' ? `Bought ${fmt(units(o.tokensBought, p.decimals))} ${p.symbol} for ${usd(spentEth * st.ethUsd)} and placed ${o.nfts.length} rungs.` : `Opened a two-sided range with ${usd(spentEth * st.ethUsd)}.`, tx: o.hashes[0] }],
     txs: o.hashes,
   }
   if (!isLive()) st.paperEth = (BigInt(st.paperEth) - o.ethSpent).toString()
@@ -339,7 +341,7 @@ async function enter(p: PoolRec, strategy: 'upOnly' | 'range', sizeUsd: number, 
   if (!p.verdict) p.firstVerdictAt = t
   p.verdict = 'entered'
   p.reason = thesis
-  event({ kind: strategy === 'upOnly' ? 'launch' : 'enter', title: `${strategy === 'upOnly' ? 'Launch position' : 'Entered'} ${p.symbol}`, detail: `$${Math.round(sizeUsd)} · score ${score}${pos.paper ? ' · paper' : ''}`, tokenId: p.id, positionId: id, tx: o.hashes[0] }, t)
+  event({ kind: strategy === 'upOnly' ? 'launch' : 'enter', title: `${strategy === 'upOnly' ? 'Launch position' : 'Entered'} ${p.symbol}`, detail: `${usd(sizeUsd)} · score ${score}${pos.paper ? ' · paper' : ''}`, tokenId: p.id, positionId: id, tx: o.hashes[0] }, t)
 }
 
 /** After a failed live entry, sell back whatever token the buy left in the wallet. */
@@ -464,8 +466,8 @@ async function fillRung(pos: PosRec, p: PoolRec, i: number, t: number) {
   pos.spareTokens = (BigInt(pos.spareTokens) + c.tokens).toString()
   bookFees(pos, p, c.fee0, c.fee1)
   pos.txs.push(...c.hashes)
-  pos.events.push({ t, kind: 'fill', text: `Rung ${i + 1} filled: withdrew ${n.outEth.toFixed(4)} ${NET.native} ($${n.outUsd.toFixed(2)}).`, tx: c.hashes[0] })
-  event({ kind: 'fill', title: `${p.symbol} rung ${i + 1} filled`, detail: `${n.outEth.toFixed(4)} ${NET.native} back to the treasury`, tokenId: p.id, positionId: pos.id, tx: c.hashes[0] }, t)
+  pos.events.push({ t, kind: 'fill', text: `Rung ${i + 1} filled: withdrew ${usd(n.outUsd)}.`, tx: c.hashes[0] })
+  event({ kind: 'fill', title: `${p.symbol} rung ${i + 1} filled`, detail: `${usd(n.outUsd)} back to the treasury`, tokenId: p.id, positionId: pos.id, tx: c.hashes[0] }, t)
 }
 
 async function exit(pos: PosRec, p: PoolRec, reason: string, t: number, opts: { rebalance?: boolean } = {}) {
@@ -498,7 +500,7 @@ async function exit(pos: PosRec, p: PoolRec, reason: string, t: number, opts: { 
   pos.exitValueUsd = principalEth * st.ethUsd
   pos.pendingUsd = 0
   p.status = 'dropped'
-  pos.events.push({ t, kind: 'exit', text: `${reason} Took out ${principalEth.toFixed(4)} ${NET.native}.`, tx: c.hashes[0] ?? sold.hashes[0] })
+  pos.events.push({ t, kind: 'exit', text: `${reason} Took out ${usd(principalEth * st.ethUsd)}.`, tx: c.hashes[0] ?? sold.hashes[0] })
   event({ kind: 'exit', title: `Exited ${p.symbol}`, detail: reason, tokenId: p.id, positionId: pos.id, tx: c.hashes[0] ?? sold.hashes[0] }, t)
   return principalEth
 }
@@ -552,7 +554,7 @@ async function maybeCollect() {
         pos.feeTokens = '0'
       }
     }
-    pos.events.push({ t, kind: 'collect', text: `Collected fees: ${eth(c.fee0).toFixed(5)} ${NET.native} and ${fmt(units(c.fee1, p.decimals))} ${p.symbol}.`, tx: c.hashes[0] })
+    pos.events.push({ t, kind: 'collect', text: `Collected ${usd((eth(c.fee0) + units(c.fee1, p.decimals) * p.price) * st.ethUsd)} of fees.`, tx: c.hashes[0] })
     pos.txs.push(...c.hashes)
   }
 }
@@ -604,9 +606,9 @@ async function maybeBuyback() {
   st.feeEth = '0'
   if (!isLive()) st.paperEth = (BigInt(st.paperEth) - fee).toString()
   const burned = units(res.burned, r.decimals)
-  const usd = eth(fee) * st.ethUsd
-  st.buybacks.push({ id: `b${++st.seq}`, t, eth: eth(fee), usd, ratch: burned, price: burned > 0 ? usd / burned : 0, positions: activePositions().length, tx: res.hashes[0] ?? '', paper: !isLive() })
-  event({ kind: 'buyback', title: `Bought back and burned ${fmt(burned)} RATCH`, detail: `$${usd.toFixed(2)} of fees${isLive() ? '' : ' · paper'}`, tx: res.hashes[0] }, t)
+  const spentUsd = eth(fee) * st.ethUsd
+  st.buybacks.push({ id: `b${++st.seq}`, t, eth: eth(fee), usd: spentUsd, ratch: burned, price: burned > 0 ? spentUsd / burned : 0, positions: activePositions().length, tx: res.hashes[0] ?? '', paper: !isLive() })
+  event({ kind: 'buyback', title: `Bought back and burned ${fmt(burned)} RATCH`, detail: `${usd(spentUsd)} of fees${isLive() ? '' : ' · paper'}`, tx: res.hashes[0] }, t)
   await refreshRatch()
 }
 
@@ -624,13 +626,13 @@ export async function adminAction(action: string, args: { amount?: number } = {}
       if (wei > fee) throw new Error(`only ${eth(fee)} ${NET.native} of fees are in the vault`)
       st.feeEth = (fee - wei).toString()
       if (!isLive()) st.paperEth = (BigInt(st.paperEth) - wei).toString()
-      event({ kind: 'buyback', title: `Sent ${amount} ${NET.native} of fees to the bridge`, detail: `Fees earned on ${NET.name}, on their way to ${CONFIG.ratchChain === 'robinhood' ? 'Robinhood Chain' : 'Elysium'} to buy and burn RATCH.` })
+      event({ kind: 'buyback', title: `Sent ${usd(amount * st.ethUsd)} of fees to the bridge`, detail: `Fees earned on ${NET.name}, on their way to ${CONFIG.ratchChain === 'robinhood' ? 'Robinhood Chain' : 'Elysium'} to buy and burn RATCH.` })
     } else {
       // Bridged fees arrived in this treasury: they join the vault and burn at the next buyback.
       if (isLive() && wei > agent.walletWei) throw new Error(`the wallet only holds ${eth(agent.walletWei)} ${NET.native}`)
       st.feeEth = (fee + wei).toString()
       if (!isLive()) st.paperEth = (BigInt(st.paperEth) + wei).toString()
-      event({ kind: 'buyback', title: `${amount} ${NET.native} of bridged fees arrived`, detail: 'Fees earned on the other chain; they burn with the next buyback.' })
+      event({ kind: 'buyback', title: `${usd(amount * st.ethUsd)} of bridged fees arrived`, detail: 'Fees earned on the other chain; they burn with the next buyback.' })
     }
     saveState(st)
     return { feeVault: eth(st.feeEth) }

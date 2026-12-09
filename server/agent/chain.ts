@@ -120,7 +120,16 @@ export const pub = createPublicClient({ chain: chainDef, transport, batch: { mul
 // Owner actions (server/propamm/admin.ts, server/indexes/admin.ts) are rare and must not wait
 // behind a slow tick's queue: their own unbatched client, with a longer timeout. They send signed
 // raw transactions, so a retry re-sends the same transaction and can never send a second one.
-export const adminPub = createPublicClient({ chain: chainDef, transport: http(RPC_URL, { retryCount: 3, retryDelay: 1500, timeout: 90_000 }) })
+// A rate limit is waited out for about a minute: the request was refused, so asking again is safe.
+async function adminFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  for (let wait = 1000; ; wait *= 2) {
+    const res = await fetch(input, init)
+    const limited = res.status === 429 || (res.ok && RATE_LIMITED.test(await res.clone().text()))
+    if (!limited || wait > 32_000) return res
+    await sleep(Math.min(30_000, Number(res.headers.get('retry-after')) * 1000 || wait))
+  }
+}
+export const adminPub = createPublicClient({ chain: chainDef, transport: http(RPC_URL, { retryCount: 3, retryDelay: 1500, timeout: 150_000, fetchFn: adminFetch }) })
 
 let account: PrivateKeyAccount | undefined
 let problem: string | null = null

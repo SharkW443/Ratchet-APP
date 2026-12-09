@@ -130,7 +130,7 @@ export class PropAmm {
   /** Live: why the next quote waits, when gas pacing holds it back. */
   private pacing = ''
   /** Live: this start's test trades, a side at a time. */
-  private tests: Record<'buy' | 'sell', { tries: number; result?: string; ok?: boolean }> = { buy: { tries: 0 }, sell: { tries: 0 } }
+  private tests: Record<'buy' | 'sell', { tries: number; result?: string; ok?: boolean; retryAt?: number }> = { buy: { tries: 0 }, sell: { tries: 0 } }
   private testing = false
   private testTxs = new Set<string>()
 
@@ -513,7 +513,7 @@ export class PropAmm {
     if (c.maxAge - (this.chainSec() - c.updatedAt) < 30) return // let the next quote come; it must outlive the trade
     for (const side of ['buy', 'sell'] as const) {
       const t = this.tests[side]
-      if (t.ok || t.tries >= 3) continue
+      if (t.ok || t.tries >= 3 || Date.now() < (t.retryAt ?? 0)) continue
       // The trader's buy takes the hook's ask; a sell hits its bid.
       const posted = (Number(side === 'buy' ? c.askLeft : c.bidLeft) / 1e18) * fair
       if (posted < 0.1) {
@@ -533,8 +533,16 @@ export class PropAmm {
         console.log(`[propamm] test trade: ${t.result}`)
         this.ok('test trade')
       } catch (e) {
-        t.result = `failed: ${(e as Error).message?.split('\n')[0]}`
-        this.fail('test trade', e)
+        const msg = (e as Error).message?.split('\n')[0] ?? String(e)
+        if (/cannot spare|too little/.test(msg)) {
+          // Short of coins: nothing was sent. Look again in 5 minutes; coins may have arrived.
+          t.tries--
+          t.retryAt = Date.now() + 300_000
+          t.result = `${msg}; checking again every 5 minutes`
+        } else {
+          t.result = `failed: ${msg}`
+          this.fail('test trade', e)
+        }
       } finally {
         this.testing = false
       }

@@ -30,7 +30,7 @@ The hook has had no outside fills: the routers do not find it. Meanwhile ordinar
 - **What it trades.** The wrapped-HYPE/USDC 0.05% Uniswap v3 pool, through the Universal Router.
 - **When it trades.** Fair is Binance's price times Elysium's standing basis, the 10-minute median of the pools' price over Binance's (about 20–30 bp). When a swap leaves the pool more than its fee plus `PROPAMM_TAKER_EDGE_BPS` (5) from fair, the treasury trades it back to that distance.
 - **Size and floor.** It trades at most `PROPAMM_TAKER_MAX_TRADE_USD` ($25) at a time. Each trade carries a minimum output that keeps it at or above fair after gas. If another trader closes the gap first, the swap reverts and costs only gas.
-- **Inventory.** On its first start it moves the hook's coins back to the treasury (`PROPAMM_TAKER_USE_HOOK`). It then wraps the HYPE above the gas reserve plus $2, and lets the router spend wrapped HYPE and USDC through Permit2. The prop AMM then halts with no inventory; it is not refilled.
+- **Inventory.** On its first start it moves the hook's coins back to the treasury (`PROPAMM_TAKER_USE_HOOK`). On that first start only, it wraps the HYPE above the gas reserve plus $2; HYPE sent to the treasury later is left for the LP agent. It lets the router spend wrapped HYPE and USDC through Permit2. The prop AMM then halts with no inventory; it is not refilled.
 - **Stops.** It stops `PROPAMM_TAKER_MAX_LOSS_USD` ($1.50) down against holding the starting coins, gas included. It also stops after three reverts in a row (for 5 minutes), without a fresh Binance price, and when the pool is more than 3% from Binance.
 - **Backtest.** 4-hour windows, December 2026: about $1.5–3 a day on $25, and $10–18 a day on $250. Gaps up and down were equally common.
 - **Robinhood Chain.** It is off there: bots close every gap within a second.
@@ -106,6 +106,7 @@ Stopping:
 - **Resume:** `propammUnpause`.
 - **Return to shadow:** set `PROPAMM_MODE=shadow` (or `PROPAMM_MODE_ROBINHOOD=shadow` for one chain). The server cancels the live quote as it shuts down.
 - **Withdraw:** `propammWithdraw` returns everything to the treasury (or pass `nativeUsd` / `stableUsd` for part).
+- **Unwrap:** `propammUnwrap` with `native` (an amount of wrapped HYPE) turns it back into HYPE in the treasury, for the LP agent.
 - **Limits:** `propammLimits` with `maxSizeUsd`, `bandLow`, `bandHigh`, `minSpreadBps`, `maxJumpBps` or `maxAge` changes them.
 
 ## Settings

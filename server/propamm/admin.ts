@@ -169,6 +169,17 @@ export async function propammAdmin(amm: PropAmm, action: string, a: Args) {
   const operator = operatorAccount()?.address
   if (!operator || !treasury) throw new Error('no treasury key on this chain')
 
+  if (action === 'propammUnwrap') {
+    // Wrapped native back to native coin the LP agent can use. Give the amount: the rest of the
+    // wrapped coin is the pool arbitrage's inventory.
+    const have = await pub.readContract({ address: ADDR.weth, abi: erc20Abi, functionName: 'balanceOf', args: [treasury.address] })
+    if (a.native === undefined) throw new Error(`give native: how much of the ${Number(have) / 1e18} wrapped ${NET.native} to unwrap`)
+    const wei = toWei(num(a.native, 'native'))
+    if (wei <= 0n || wei > have) throw new Error(`the treasury holds ${Number(have) / 1e18} wrapped ${NET.native}`)
+    const data = encodeFunctionData({ abi: parseAbi(['function withdraw(uint256)']), functionName: 'withdraw', args: [wei] })
+    return run([{ label: `unwrap ${Number(wei) / 1e18} ${NET.native}`, to: ADDR.weth, value: 0n, data }], send)
+  }
+
   if (action === 'propammDeploy') {
     const existing = await findHook()
     if (existing) throw new Error(`a hook is already deployed at ${existing}`)

@@ -147,8 +147,9 @@ export class Taker {
     if (this.ready) await this.readInventory()
   }
 
-  /** Once: the prop AMM hook's coins come back to the treasury, the native coin above the gas
-   *  reserve is wrapped, and the Universal Router may spend both coins through Permit2. */
+  /** Each start: the prop AMM hook's coins come back to the treasury and the Universal Router may
+   *  spend both coins through Permit2. Only the very first setup wraps the native coin above the gas
+   *  reserve: after that, native coin in the wallet is the LP agent's, sent for its positions. */
   private async setup() {
     const fair = this.feed.mid
     if (!fair || this.feed.age() > 5 || !this.pool) return
@@ -170,7 +171,7 @@ export class Taker {
     const txs: Tx[] = []
     const wei = await pub.getBalance({ address: me })
     const keep = BigInt(Math.ceil((CONFIG.gasReserveEth + 2 / fair) * 1e18)) // reserve plus $2 for gas
-    if (wei > keep && (Number(wei - keep) / 1e18) * fair >= 1) {
+    if (!this.book.start && wei > keep && (Number(wei - keep) / 1e18) * fair >= 1) {
       txs.push({ label: `wrap ${(Number(wei - keep) / 1e18).toFixed(6)} ${NET.native}`, to: ADDR.weth, value: wei - keep, data: encodeFunctionData({ abi: wethAbi, functionName: 'deposit' }) })
     }
     const now = Math.floor(Date.now() / 1000)

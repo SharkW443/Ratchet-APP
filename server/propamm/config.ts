@@ -14,12 +14,26 @@ const addr = (v: string | undefined) => (v && /^0x[0-9a-fA-F]{40}$/.test(v.trim(
 const rh = CONFIG.chain === 'robinhood'
 
 export type PropMode = 'off' | 'shadow' | 'live'
-const mode = (pick('PROPAMM_MODE') || 'shadow').toLowerCase()
+const mode = (pick('PROPAMM_MODE') || 'live').toLowerCase()
+const flag = (name: string, d: boolean) => {
+  const v = (pick(name) || '').trim().toLowerCase()
+  return v === '' ? d : ['1', 'true', 'yes', 'on'].includes(v)
+}
 
 export const PROP = {
   /** off: nothing runs. shadow: quotes are computed and fills simulated against the chain's real
-   *  swaps; nothing is sent. live: quotes are posted to the hook and fill for real. */
-  mode: (['off', 'shadow', 'live'].includes(mode) ? mode : 'shadow') as PropMode,
+   *  swaps; nothing is sent. live: quotes are posted to the hook and fill for real; until a hook
+   *  is deployed and funded the quoter runs in shadow. */
+  mode: (['off', 'shadow', 'live'].includes(mode) ? mode : 'live') as PropMode,
+  /** Live with no hook yet: deploy one and fund it, once, as soon as the treasury holds enough.
+   *  An existing hook is never funded automatically. */
+  autoDeploy: flag('PROPAMM_AUTO_DEPLOY', true),
+  /** Most dollars of each currency that automatic funding moves into the hook. On Robinhood Chain
+   *  the treasury also funds the LP agent, so the prop AMM takes little of it. */
+  autoFundUsd: num('PROPAMM_AUTO_FUND_USD', rh ? 10 : 250),
+  /** Quote lifetime written to an automatically deployed hook. Longer than the default so a small
+   *  book does not spend its edge on gas re-posting the same price. */
+  autoMaxAgeSec: num('PROPAMM_AUTO_MAX_AGE', 60),
   /** The deployed hook. Without it live mode stays in shadow. */
   hook: addr(pick('PROPAMM_HOOK')),
   /** Key that posts quotes. Holds gas only; never the inventory. Unset: one is made and kept in DATA_DIR. */
@@ -44,7 +58,9 @@ export const PROP = {
   /** At full inventory imbalance the quote leans this many basis points toward rebalancing. */
   skewBps: num('PROPAMM_SKEW_BPS', rh ? 5 : 25),
   /** Stop quoting after losing this many dollars over 24 hours (gas included). */
-  maxLossUsd: num('PROPAMM_MAX_LOSS_USD', rh ? 25 : 25),
+  maxLossUsd: num('PROPAMM_MAX_LOSS_USD', 25),
+  /** …and never more than this share of the book's starting value (a $10 book stops after $1). */
+  maxLossPct: num('PROPAMM_MAX_LOSS_PCT', 10),
   /** Stop quoting when Binance and the chain's own pools disagree by more than this. */
   maxDeviationPct: num('PROPAMM_MAX_DEVIATION_PCT', 1.5),
   /** Shadow mode: the dollars the simulated book starts with, half in each currency. */

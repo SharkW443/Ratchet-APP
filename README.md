@@ -127,7 +127,7 @@ Each step is logged in the decision feed.
 
 ## Prop AMM
 
-Beside the agent, each chain runs a market maker that quotes its own bid and ask in a Uniswap v4 pool through a hook. It runs in shadow mode by default: quotes are computed and fills simulated against real swaps, and nothing is sent. Deploying, funding and going live, the safety design, the tests and the settings are in [docs/PROPAMM.md](docs/PROPAMM.md).
+Beside the agent, each chain runs a market maker that quotes its own bid and ask in a Uniswap v4 pool through a hook. It runs live: once the treasury can pay, the server deploys and funds its hook by itself, capped at $10 a side on Robinhood Chain and $250 on Elysium, and quotes in shadow (simulated fills, nothing sent) until then. `PROPAMM_MODE=shadow` keeps it simulated. Activation, the safety design, the tests and the settings are in [docs/PROPAMM.md](docs/PROPAMM.md).
 
 ## Develop
 

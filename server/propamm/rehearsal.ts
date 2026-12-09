@@ -3,6 +3,8 @@
 //
 //   1. start a fork:  npx hardhat node --fork https://rpc.mainnet.chain.robinhood.com   (or anvil --fork-url …)
 //   2. FORK_URL=http://127.0.0.1:8545 CHAIN=robinhood npm run propamm-rehearsal
+//      add -- --auto for the automatic activation instead: an empty treasury waits, then deploys
+//      and funds the hook by itself once coins arrive, capped at PROPAMM_AUTO_FUND_USD.
 //
 // It makes a throwaway treasury and trader, gives them coins with the fork's test methods
 // (hardhat_setBalance, hardhat_setStorageAt; anvil answers to both), and walks through deploy,
@@ -19,6 +21,7 @@ import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 
 const FORK = process.env.FORK_URL || 'http://127.0.0.1:8545'
 const CHAIN = process.env.CHAIN || 'robinhood'
+const AUTO = process.argv.includes('--auto')
 const BALANCE_SLOT: Record<string, bigint> = { robinhood: 1n, elysium: 51n } // the stablecoin's balance mapping
 
 // ------------------------------------------------------------------ fork access, with eth_simulateV1
@@ -113,12 +116,14 @@ Object.assign(process.env, {
   TREASURY_PRIVATE_KEY: treasuryKey,
   DATA_DIR: dataDir,
   PROPAMM_MODE: 'live',
+  PROPAMM_AUTO_DEPLOY: AUTO ? 'true' : 'false',
   PROPAMM_HOOK: '',
   PROPAMM_OPERATOR_KEY: '',
 })
 const { ADDR, NET, chainDef, erc20Abi, permit2Abi, pub, quoterAbi, treasury } = await import('../agent/chain.ts')
 const { swapTx } = await import('../agent/v4.ts')
 const { PROP } = await import('./config.ts')
+const { CONFIG } = await import('../agent/config.ts')
 const { hookAbi, poolKey, priceX96ToUsd } = await import('./hook.ts')
 const { operatorAccount } = await import('./operator.ts')
 const { propammAdmin } = await import('./admin.ts')
@@ -174,22 +179,119 @@ async function giveStable(who: Address, usdAmount: number) {
   await fork('hardhat_setStorageAt', [ADDR.stable, slot, pad(toHex(BigInt(Math.round(usdAmount * 10 ** D1))))])
 }
 const stableOf = async (who: Address) => Number(await pub.readContract({ address: ADDR.stable, abi: erc20Abi, functionName: 'balanceOf', args: [who] })) / 10 ** D1
+type Key = ReturnType<typeof poolKey>
+const quoteOut = async (key: Key, zeroForOne: boolean, amount: bigint) => {
+  const data = encodeFunctionData({ abi: quoterAbi, functionName: 'quoteExactInputSingle', args: [{ poolKey: { ...key }, zeroForOne, exactAmount: amount, hookData: '0x' }] })
+  const r = await pub.call({ to: ADDR.v4Quoter, data })
+  return decodeFunctionResult({ abi: quoterAbi, functionName: 'quoteExactInputSingle', data: r.data! })[0] as bigint
+}
+const sendTx = async (tx: { to: Address; data: Hex; value: bigint }) => {
+  const hash = await traderWallet.sendTransaction({ to: tx.to, data: tx.data, value: tx.value })
+  return pub.waitForTransactionReceipt({ hash })
+}
+/** Lets the trader pay in stablecoin through Permit2. */
+async function approveTrader() {
+  await traderWallet.writeContract({ address: ADDR.stable, abi: erc20Abi, functionName: 'approve', args: [ADDR.permit2, 2n ** 255n] })
+  await traderWallet.writeContract({ address: ADDR.permit2, abi: permit2Abi, functionName: 'approve', args: [ADDR.stable, ADDR.universalRouter, (1n << 160n) - 1n, 2 ** 48 - 1] })
+}
+async function finish() {
+  section('Result')
+  const view = amm.view()
+  console.log(`  quotes posted ${view.pushes} · gas ${usd(view.gasUsd)} · fills ${view.fills} · P&L vs holding ${usd(view.pnlUsd)}`)
+  await amm.stop()
+  proxy.close()
+  rmSync(dataDir, { recursive: true, force: true })
+  console.log(`\n${passed} passed, ${failed} failed`)
+  process.exit(failed ? 1 : 0)
+}
 
 // ------------------------------------------------------------------ run
 
 console.log(`Rehearsal on a fork of ${NET.name} at ${FORK} (block ${BigInt(await fork('eth_blockNumber'))})`)
 console.log(`throwaway treasury ${treasury!.address}, data in ${dataDir}`)
-await fork('hardhat_setBalance', [treasury!.address, toHex(100n * 10n ** 18n)])
-await giveStable(treasury!.address, 50_000)
 const trader = privateKeyToAccount(generatePrivateKey())
 await fork('hardhat_setBalance', [trader.address, toHex(100n * 10n ** 18n)])
 await giveStable(trader.address, 50_000)
 const traderWallet = createWalletClient({ account: trader, chain: chainDef, transport: http(RPC) })
 const op = operatorAccount()!
 let hookAddr: Address = '0x0000000000000000000000000000000000000000'
+let amm: InstanceType<typeof PropAmm>
+
+if (AUTO) {
+  const cap = PROP.autoFundUsd
+  const oneSided = CHAIN === 'robinhood' // that treasury holds no stablecoin today
+  const hookItem = () => amm.view().readiness.find((r: { label: string }) => r.label === 'Hook deployed')
+  const sizes = () => hookRead('sizes') as Promise<[bigint, bigint]>
+
+  section(`A1. Start in live mode with no hook and an empty treasury (auto-funding cap ${usd(cap)} a side)`)
+  amm = new PropAmm()
+  await amm.start()
+  check('falls back to shadow', amm.mode === 'shadow')
+  check('waiting for the automatic deploy is not an error', !amm.view().error, amm.view().error ?? '')
+  await until('has a fair price', () => amm.fair() > 0)
+  await until('the checklist says it waits for funds', () => /waiting for funds/.test(hookItem()?.detail ?? ''), 40_000)
+  console.log(`       ${hookItem()?.detail}`)
+
+  section(`A2. Coins arrive: it deploys and funds the hook by itself${oneSided ? ' (coin only, like the live treasury)' : ''}`)
+  const fairA = amm.fair()
+  await fork('hardhat_setBalance', [treasury!.address, toHex(BigInt(Math.ceil((3 * cap) / fairA + 1)) * 10n ** 18n)])
+  if (!oneSided) await giveStable(treasury!.address, 3 * cap)
+  await until('deployed, funded and ready to go live', () => amm.upgrade, 120_000)
+  hookAddr = amm.hook!
+  check('the hook has code', ((await pub.getCode({ address: hookAddr })) ?? '0x').length > 2, hookAddr)
+  check('owner is the treasury', ((await hookRead('owner')) as string).toLowerCase() === treasury!.address.toLowerCase())
+  const lim = (await hookRead('limits')) as [number, number, number, bigint, bigint]
+  check(`quotes live ${PROP.autoMaxAgeSec} s on the hook`, Number(lim[0]) === PROP.autoMaxAgeSec, `${lim[0]} s`)
+  const [a0, a1] = (await hookRead('inventory')) as [bigint, bigint]
+  const heldNative = (Number(a0) / 1e18) * amm.fair()
+  check(`coin capped at ${usd(cap)}`, Math.abs(heldNative - cap) < cap * 0.01, usd(heldNative))
+  check(oneSided ? 'no stablecoin to move' : `stablecoin capped at ${usd(cap)}`, Math.abs(Number(a1) / 10 ** D1 - (oneSided ? 0 : cap)) < 0.01, usd(Number(a1) / 10 ** D1))
+  check('operator has gas', (Number(await pub.getBalance({ address: op.address })) / 1e18) * amm.fair() > PROP.operatorGasUsd * 0.9)
+  const left = Number(await pub.getBalance({ address: treasury!.address })) / 1e18
+  check('the treasury keeps its gas reserve', left >= CONFIG.gasReserveEth, `${left.toFixed(4)} ${NET.native} left`)
+
+  section('A3. The worker restarts the quoter live')
+  await amm.stop()
+  amm = new PropAmm()
+  await amm.start()
+  check('live mode', amm.mode === 'live', amm.view().error ?? '')
+  await until('quoting', () => amm.status === 'quoting', 60_000)
+  await until('a quote is on the hook', async () => (await sizes())[1] > 0n)
+  const [b0, s0] = await sizes()
+  check(oneSided ? 'ask only, with no stablecoin to buy with' : 'both sides posted', oneSided ? b0 === 0n && s0 > 0n : b0 > 0n && s0 > 0n, `${usd((Number(b0) / 1e18) * amm.fair())} / ${usd((Number(s0) / 1e18) * amm.fair())}`)
+  const book = amm.view().start.totalUsd
+  const want = Math.min(PROP.maxLossUsd, Math.max(1, (book * PROP.maxLossPct) / 100))
+  check(`24-hour loss limit is ${PROP.maxLossPct}% of the book, at most ${usd(PROP.maxLossUsd)}`, Math.abs(amm.view().config.maxLossUsd - want) < 0.01, `${usd(amm.view().config.maxLossUsd)} of ${usd(book)}`)
+
+  section('A4. A trader buys from the posted ask')
+  const KEY = poolKey(hookAddr, ADDR.stable)
+  await approveTrader()
+  const buyIn = BigInt(2 * 10 ** D1)
+  const out = await quoteOut(KEY, false, buyIn)
+  const rc = await sendTx(swapTx(KEY, false, buyIn, (out * 99n) / 100n))
+  check('trader buys with $2', rc.status === 'success', `got ${usd((Number(out) / 1e18) * amm.fair())} of the coin`)
+  await until('the fill is booked at our ask', () => amm.view().fills === 1 && amm.view().recent[0]?.side === 'buy' && amm.view().recent[0].price > amm.fair())
+
+  section('A5. Emptied by hand, it is never refilled')
+  const w = await admin(amm, 'propammWithdraw', { send: true })
+  check('withdrawn', w.sent === true, w.plan.map((p: any) => p.step).join(', '))
+  await until('the quoter halts with no inventory', () => amm.status === 'halted' && /no inventory/.test(amm.reason))
+  await amm.stop()
+  amm = new PropAmm()
+  await amm.start()
+  check('restarts live on the same hook', amm.mode === 'live' && amm.hook?.toLowerCase() === hookAddr.toLowerCase())
+  await sleep(25_000)
+  const [e0, e1] = (await hookRead('inventory')) as [bigint, bigint]
+  check('the hook stays empty', e0 === 0n && e1 === 0n)
+  check('and the quoter stays halted', amm.status === 'halted' && /no inventory/.test(amm.reason), amm.reason)
+  await finish()
+}
+
+await fork('hardhat_setBalance', [treasury!.address, toHex(100n * 10n ** 18n)])
+await giveStable(treasury!.address, 50_000)
 
 section('1. Start in live mode with no hook')
-let amm = new PropAmm()
+amm = new PropAmm()
 await amm.start()
 check('falls back to shadow', amm.mode === 'shadow')
 check('and says why', /needs a deployed hook/.test(amm.view().error ?? ''), amm.view().error ?? '')
@@ -236,24 +338,14 @@ check('sizes posted', bidLeft > 0n && askLeft > 0n, `${usd((Number(bidLeft) / 1e
 
 section('5. Trade through the Universal Router')
 const KEY = poolKey(hookAddr, ADDR.stable)
-const quoteOut = async (zeroForOne: boolean, amount: bigint) => {
-  const data = encodeFunctionData({ abi: quoterAbi, functionName: 'quoteExactInputSingle', args: [{ poolKey: { ...KEY }, zeroForOne, exactAmount: amount, hookData: '0x' }] })
-  const r = await pub.call({ to: ADDR.v4Quoter, data })
-  return decodeFunctionResult({ abi: quoterAbi, functionName: 'quoteExactInputSingle', data: r.data! })[0] as bigint
-}
-const sendTx = async (tx: { to: Address; data: Hex; value: bigint }) => {
-  const hash = await traderWallet.sendTransaction({ to: tx.to, data: tx.data, value: tx.value })
-  return pub.waitForTransactionReceipt({ hash })
-}
 const fills0 = amm.view().fills
 const sellIn = BigInt(Math.round((100 / amm.fair()) * 1e9)) * 10n ** 9n
-const sellOut = await quoteOut(true, sellIn)
+const sellOut = await quoteOut(KEY, true, sellIn)
 const rc1 = await sendTx(swapTx(KEY, true, sellIn, (sellOut * 99n) / 100n))
 check('trader sells $100 of the coin', rc1.status === 'success', `got ${usd(Number(sellOut) / 10 ** D1)} · gas ${rc1.gasUsed}`)
-await traderWallet.writeContract({ address: ADDR.stable, abi: erc20Abi, functionName: 'approve', args: [ADDR.permit2, 2n ** 255n] })
-await traderWallet.writeContract({ address: ADDR.permit2, abi: permit2Abi, functionName: 'approve', args: [ADDR.stable, ADDR.universalRouter, (1n << 160n) - 1n, 2 ** 48 - 1] })
+await approveTrader()
 const buyIn = BigInt(100 * 10 ** D1)
-const buyOut = await quoteOut(false, buyIn)
+const buyOut = await quoteOut(KEY, false, buyIn)
 const rc2 = await sendTx(swapTx(KEY, false, buyIn, (buyOut * 99n) / 100n))
 check('trader buys with $100', rc2.status === 'success', `got ${usd((Number(buyOut) / 1e18) * amm.fair())} of the coin · gas ${rc2.gasUsed}`)
 await until('the quoter books both fills from the hook events', () => amm.view().fills === fills0 + 2)
@@ -329,11 +421,4 @@ check('the hook is empty', n2 === 0n && s2 === 0n)
 check('the stablecoin came back to the treasury', (await stableOf(treasury!.address)) > before)
 await until('the quoter halts with no inventory', () => amm.status === 'halted' && /no inventory/.test(amm.reason))
 
-section('Result')
-const view = amm.view()
-console.log(`  quotes posted ${view.pushes} · gas ${usd(view.gasUsd)} · fills ${view.fills} · P&L vs holding ${usd(view.pnlUsd)}`)
-await amm.stop()
-proxy.close()
-rmSync(dataDir, { recursive: true, force: true })
-console.log(`\n${passed} passed, ${failed} failed`)
-process.exit(failed ? 1 : 0)
+await finish()

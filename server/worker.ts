@@ -7,8 +7,20 @@ import { PropAmm } from './propamm/quoter.ts'
 
 type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'shutdown' }
 
-// The prop AMM runs beside the agent: shadow by default, live once a hook is deployed and allowed.
-const amm = new PropAmm()
+let exiting = false
+
+// The prop AMM runs beside the agent: in shadow until its hook is deployed and funded, then live.
+let amm = new PropAmm()
+// A quoter that started in shadow restarts live once its hook is deployed (by hand or by itself).
+setInterval(() => {
+  if (!amm.upgrade || exiting) return
+  const old = amm
+  old.upgrade = false
+  void old.stop().then(() => {
+    amm = new PropAmm()
+    return amm.start()
+  }).catch((e: Error) => console.error('[propamm] could not restart live:', e.message))
+}, 5_000)
 setInterval(() => {
   try {
     process.send?.({ type: 'propamm', view: amm.view() })
@@ -40,7 +52,6 @@ process.on('message', (m: Msg) => {
 
 // The server is stopping or went away: stop too, so no orphan agent keeps trading. A live prop AMM
 // gets up to 3 seconds to pull its quote off the hook.
-let exiting = false
 function shutdown() {
   if (exiting) return
   exiting = true

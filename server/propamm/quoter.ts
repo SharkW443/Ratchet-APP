@@ -13,13 +13,13 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createWalletClient, decodeEventLog, http, parseAbi, type Address, type Hex, type Log } from 'viem'
 import type { PrivateKeyAccount } from 'viem/accounts'
-import { ADDR, NET, RPC_URL, chainDef, pub, treasury } from '../agent/chain.ts'
+import { ADDR, NET, RPC_URL, chainDef, erc20Abi, pub, treasury } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
 import { PROP, type PropMode } from './config.ts'
 import { FairFeed } from './feed.ts'
 import { flowPools, swapEvents, toTrade, type FlowPool, type Trade } from './flow.ts'
 import { hookAbi, priceX96ToUsd, usdToPriceX96 } from './hook.ts'
-import { topUpOperator } from './admin.ts'
+import { propammAdmin, topUpOperator } from './admin.ts'
 import { findHook, operatorAccount, operatorSource } from './operator.ts'
 
 const D0 = 18
@@ -118,6 +118,11 @@ export class PropAmm {
   /** What going live still needs, refreshed every 10 s. */
   private ready: { label: string; ok: boolean; detail: string; optional?: boolean }[] = []
   hook?: Address
+  /** Set once a hook is ready for a quoter that started in shadow: the worker restarts it live. */
+  upgrade = false
+  private activating = false
+  private lastActivation = 0
+  private activation = ''
 
   constructor() {
     this.file = join(CONFIG.dataDir, `propamm-${this.mode}.json`)
@@ -130,7 +135,8 @@ export class PropAmm {
     const why = !operatorAccount() ? 'live mode needs the treasury key on this chain' : !this.hook ? 'live mode needs a deployed hook (run propammDeploy)' : ''
     if (this.mode !== 'live' || !why) return
     this.mode = 'shadow'
-    this.errors.set('setup', `${why}; running in shadow`)
+    // Waiting for the automatic deploy is not an error; the checklist says what it waits for.
+    if (!(this.hook === undefined && operatorAccount() && PROP.autoDeploy)) this.errors.set('setup', `${why}; running in shadow`)
     this.file = join(CONFIG.dataDir, `propamm-${this.mode}.json`)
     this.book = this.load()
   }
@@ -269,7 +275,9 @@ export class PropAmm {
     const age = last ? (now - last.at) / 1000 : Infinity
     const left = this.mode === 'live' && this.onChain ? { bid: Number(this.onChain.bidLeft) / 1e18, ask: Number(this.onChain.askLeft) / 1e18 } : { bid: last?.bidLeft ?? 0, ask: last?.askLeft ?? 0 }
     const depleted = left.bid < bidLeft * 0.25 || left.ask < askLeft * 0.25
-    if (moved >= PROP.pushBps || age >= PROP.heartbeatSec || (depleted && age >= 1)) {
+    // Live, a quote is re-posted shortly before the hook would let it expire.
+    const heartbeat = this.mode === 'live' && this.onChain ? Math.max(PROP.heartbeatSec, this.onChain.maxAge - 10) : PROP.heartbeatSec
+    if (moved >= PROP.pushBps || age >= heartbeat || (depleted && age >= 1)) {
       const p = { mid, bid, ask, bidBps, askBps, bidLeft, askLeft }
       if (this.mode === 'live') void this.postLive({ ...p, at: now })
       else this.postShadow({ ...p, at: now + PROP.latencyMs })
@@ -287,7 +295,8 @@ export class PropAmm {
       return `Binance and the chain's pools disagree by ${(Math.abs(this.poolMid / fair - 1) * 100).toFixed(2)}%`
     }
     const loss = this.loss24h()
-    if (loss > PROP.maxLossUsd) return `lost ${usd2(loss)} in 24 h, over the ${usd2(PROP.maxLossUsd)} limit`
+    const limit = this.lossLimit()
+    if (loss > limit) return `lost ${usd2(loss)} in 24 h, over the ${usd2(limit)} limit`
     if (this.mode === 'live') {
       const c = this.onChain
       if (!c) return 'reading the hook'
@@ -433,6 +442,14 @@ export class PropAmm {
     return (inv.native - this.book.start.native) * fair + (inv.stable - this.book.start.stable) - this.book.gasUsd
   }
 
+  /** The 24-hour loss limit: PROPAMM_MAX_LOSS_USD, and at most PROPAMM_MAX_LOSS_PCT of the book
+   *  (but never under $1, so an emptied book reads as empty rather than as a loss). */
+  lossLimit() {
+    const fair = this.fair()
+    const book = this.book.start.native * fair + this.book.start.stable
+    return book > 0 ? Math.min(PROP.maxLossUsd, Math.max(1, (book * PROP.maxLossPct) / 100)) : PROP.maxLossUsd
+  }
+
   private loss24h() {
     const now = this.pnl()
     const hours = Object.keys(this.book.hourly).map(Number).sort((a, b) => a - b)
@@ -453,6 +470,67 @@ export class PropAmm {
     for (const k of Object.keys(this.book.hourly)) if (Number(k) < h - 48) delete this.book.hourly[k]
     if (this.mode === 'live') void this.topUp()
     await this.readiness()
+    void this.activate()
+  }
+
+  /** PROPAMM_MODE=live with no hook yet: deploy and fund one, once, when the treasury can pay. */
+  private async activate() {
+    if (this.mode !== 'shadow' || PROP.mode !== 'live' || this.upgrade || this.activating) return
+    if (Date.now() - this.lastActivation < 60_000) return
+    const op = operatorAccount()
+    const fair = this.fair()
+    if (!treasury || !op || !fair || this.feed.age() > 5) return
+    this.lastActivation = Date.now()
+    this.activating = true
+    try {
+      const existing = await findHook()
+      if (existing) {
+        // Deployed already (by hand or an earlier run): go live with whatever it holds; never refill it.
+        this.hook = existing
+        this.upgrade = true
+        return
+      }
+      if (!PROP.autoDeploy) return
+      const plan = await this.fundingPlan(fair)
+      if (typeof plan === 'string') {
+        this.activation = plan
+        return
+      }
+      this.activation = `deploying the hook, then moving ${usd2(plan.nativeUsd)} of ${NET.native} and ${usd2(plan.stableUsd)} of stablecoin into it`
+      console.log(`[propamm] ${this.activation}`)
+      const dep = (await propammAdmin(this, 'propammDeploy', { send: true, maxAge: PROP.autoMaxAgeSec })) as { hook: Address }
+      this.hook = dep.hook
+      await retry(() => propammAdmin(this, 'propammFund', { ...plan, send: true }), 'funding the hook')
+      this.activation = `deployed and funded at ${new Date().toISOString()}`
+      console.log(`[propamm] hook ${dep.hook} deployed and funded; going live`)
+      this.ok('activation')
+      this.upgrade = true
+    } catch (e) {
+      this.fail('activation', e)
+      this.activation = `could not activate: ${(e as Error).message?.split('\n')[0]}`
+    } finally {
+      this.activating = false
+    }
+  }
+
+  /** What automatic funding would move: up to PROPAMM_AUTO_FUND_USD a side, keeping the gas reserve. */
+  private async fundingPlan(fair: number): Promise<{ nativeUsd: number; stableUsd: number; gasUsd: number } | string> {
+    const [wei, raw, block] = await Promise.all([
+      pub.getBalance({ address: treasury!.address }),
+      pub.readContract({ address: ADDR.stable, abi: erc20Abi, functionName: 'balanceOf', args: [treasury!.address] }),
+      pub.getBlock(),
+    ])
+    const fee = Number(block.baseFeePerGas ?? (await pub.getGasPrice())) * 2
+    const deployGas = (3_800_000 * fee) / 1e18 // deploy, open, limits, approve, deposits, at twice the base fee
+    const spare = Number(wei) / 1e18 - CONFIG.gasReserveEth - deployGas
+    const gasUsd = PROP.operatorGasUsd
+    const floor = (x: number) => Math.floor(Math.max(0, x) * 100) / 100
+    const nativeUsd = floor(Math.min(PROP.autoFundUsd, spare * fair - gasUsd))
+    const stableUsd = floor(Math.min(PROP.autoFundUsd, Number(raw) / 10 ** D1))
+    if (nativeUsd + stableUsd < 5 || spare * fair < gasUsd) {
+      return `waiting for funds: the treasury ${treasury!.address} needs ${NET.native} for gas and at least $5 more in ${NET.native} or stablecoin beyond its ${CONFIG.gasReserveEth} ${NET.native} reserve`
+    }
+    return { nativeUsd, stableUsd, gasUsd }
   }
 
   /** Live: the treasury refills the operator's gas when it runs low, at most 4 times a day. */
@@ -500,7 +578,8 @@ export class PropAmm {
       const h = { address: this.hook, abi: hookAbi } as const
       ;[inv, paused] = await Promise.all([pub.readContract({ ...h, functionName: 'inventory' }) as Promise<[bigint, bigint]>, pub.readContract({ ...h, functionName: 'paused' }) as Promise<boolean>])
     }
-    items.push({ label: 'Hook deployed', ok: !!this.hook, detail: this.hook ?? 'run propammDeploy' })
+    const auto = PROP.mode === 'live' && PROP.autoDeploy
+    items.push({ label: 'Hook deployed', ok: !!this.hook, detail: this.hook ?? (this.activation || (auto ? 'deploys itself once the treasury can pay' : 'run propammDeploy')) })
     const held = inv && fair ? (Number(inv[0]) / 10 ** D0) * fair + Number(inv[1]) / 10 ** D1 : 0
     items.push({ label: 'Hook funded', ok: held >= 1, detail: inv ? `${usd2(held)} held` : 'run propammFund after the deploy' })
     if (this.hook) items.push({ label: 'Hook not paused', ok: !paused, detail: paused ? 'run propammUnpause' : 'trading' })
@@ -741,7 +820,7 @@ export class PropAmm {
       fair,
       poolMid: this.poolMid,
       quote: q ? { mid: q.mid, bid: q.bid, ask: q.ask, bidUsd: q.bidLeft * q.bid, askUsd: q.askLeft * q.ask, ageSec: (Date.now() - q.at) / 1000 } : null,
-      config: { halfSpreadBps: PROP.halfSpreadBps, volMult: PROP.volMult, pushBps: PROP.pushBps, sizeUsd: PROP.sizeUsd, maxAgeSec: PROP.maxAgeSec, heartbeatSec: PROP.heartbeatSec, skewBps: PROP.skewBps, maxLossUsd: PROP.maxLossUsd, latencyMs: this.mode === 'shadow' ? PROP.latencyMs : null, capitalUsd: this.mode === 'shadow' ? PROP.shadowCapitalUsd : null },
+      config: { halfSpreadBps: PROP.halfSpreadBps, volMult: PROP.volMult, pushBps: PROP.pushBps, sizeUsd: PROP.sizeUsd, maxAgeSec: PROP.maxAgeSec, heartbeatSec: PROP.heartbeatSec, skewBps: PROP.skewBps, maxLossUsd: this.lossLimit(), latencyMs: this.mode === 'shadow' ? PROP.latencyMs : null, capitalUsd: this.mode === 'shadow' ? PROP.shadowCapitalUsd : null },
       hook: this.hook ?? null,
       operator: this.operator?.address ?? operatorAccount()?.address ?? null,
       readiness: this.ready,

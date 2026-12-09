@@ -1,7 +1,9 @@
+import './lib/translateSafe'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createHashRouter, RouterProvider } from 'react-router-dom'
 import './index.css'
+import { Crash } from './components/Crash'
 import { Layout } from './components/Layout'
 import { Empty } from './components/ui'
 import { startLiveMarket } from './lib/store'
@@ -22,20 +24,27 @@ import { PropAmm } from './pages/PropAmm'
 const router = createHashRouter([
   {
     element: <Layout />,
+    errorElement: <Crash />,
     children: [
-      { path: '/', element: <Home /> },
-      { path: '/explore', element: <Explore /> },
-      { path: '/explore/:chain/:id', element: <PoolReport /> },
-      { path: '/indexes', element: <Indexes /> },
-      { path: '/indexes/new', element: <IndexBuild /> },
-      { path: '/indexes/:chain/:id', element: <IndexPage /> },
-      { path: '/pools', element: <Pools /> },
-      { path: '/pool/:id', element: <Pool /> },
-      { path: '/agent', element: <Agent /> },
-      { path: '/propamm', element: <PropAmm /> },
-      { path: '/burn', element: <Burn /> },
-      { path: '/docs', element: <Docs /> },
-      { path: '*', element: <div className="pt-10"><Empty title="Page not found" /></div> },
+      {
+        // a page that throws shows Crash inside the layout, with the header still there
+        errorElement: <Crash />,
+        children: [
+          { path: '/', element: <Home /> },
+          { path: '/explore', element: <Explore /> },
+          { path: '/explore/:chain/:id', element: <PoolReport /> },
+          { path: '/indexes', element: <Indexes /> },
+          { path: '/indexes/new', element: <IndexBuild /> },
+          { path: '/indexes/:chain/:id', element: <IndexPage /> },
+          { path: '/pools', element: <Pools /> },
+          { path: '/pool/:id', element: <Pool /> },
+          { path: '/agent', element: <Agent /> },
+          { path: '/propamm', element: <PropAmm /> },
+          { path: '/burn', element: <Burn /> },
+          { path: '/docs', element: <Docs /> },
+          { path: '*', element: <div className="pt-10"><Empty title="Page not found" /></div> },
+        ],
+      },
     ],
   },
 ])

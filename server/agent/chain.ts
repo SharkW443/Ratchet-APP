@@ -124,6 +124,11 @@ try {
   problem = 'the private key variable is not a valid private key (expected 64 hex characters)'
 }
 if (problem) console.error(`[agent] ${problem}; running without a wallet`)
+else if (account && CONFIG.treasuryAddress && account.address.toLowerCase() !== CONFIG.treasuryAddress.toLowerCase()) {
+  // paper mode keeps running, but say it now rather than only when live mode is refused
+  problem = `the private key opens ${account.address}, not TREASURY_ADDRESS ${CONFIG.treasuryAddress}`
+  console.error(`[agent] ${problem}`)
+}
 /** Why the configured key could not be used, shown on the dashboard. Never contains the key. */
 export const keyProblem = problem
 export const treasury = account

@@ -2,6 +2,7 @@
 // single view the dashboard reads. Chains: AGENT_CHAINS (default robinhood,elysium).
 import { fork, type ChildProcess } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { toFeed } from './agent/pickFeed.ts'
 
 type Obj = Record<string, any>
 export type ChainKey = 'robinhood' | 'elysium'
@@ -98,6 +99,25 @@ export function startPoolFinder() {
     poolWorkers.set(chain, w)
     spawn(w)
   }
+}
+
+/** Every few minutes each agent gets its chain's Bellows Picks, trimmed to the pools it can hold
+ *  (server/agent/pickFeed.ts). A pick list older than six hours stops new pick entries. */
+function sharePicks() {
+  for (const chain of CHAINS) {
+    const agentWorker = workers.get(chain)
+    if (!agentWorker?.proc || !poolWorkers.get(chain)?.proc) continue
+    poolsQuery(chain, 'picks')
+      .then((list) => {
+        const picks = (Array.isArray(list) ? list : []).map((x) => toFeed(x as Obj)).filter(Boolean)
+        agentWorker.proc?.send({ type: 'picks', picks })
+      })
+      .catch((e: Error) => console.error(`[${chain}] picks for the agent:`, e.message))
+  }
+}
+if (POOL_FINDER) {
+  setTimeout(sharePicks, 90_000).unref()
+  setInterval(sharePicks, 5 * 60_000).unref()
 }
 
 /** Asks one chain's pool finder (server/pools/worker.ts). */

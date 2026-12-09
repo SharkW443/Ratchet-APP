@@ -9,6 +9,7 @@ The Explore page (`/#/explore`) helps a visitor find a pool worth providing liqu
 - **Replay.** Open a pool to replay liquidity ranges over its real swaps of the last 3 or 7 days. The page says whether providing would have beaten holding the two tokens, and which range did best.
 - **Bellows Picks.** Pairs chosen by hand per chain, each shown with the pool and range the replay picked, among the pools a wallet can deposit into from the site. They refresh every two hours.
 - **Deposit and withdraw.** Use the visitor's own wallet. This works only on Uniswap v4 pools without a hook. Every transaction is simulated first.
+- **The agent provides to them.** Each agent gets its chain's picks every 5 minutes and opens a position in the ones the replay rates provide with high confidence (see the README, step 4). `npm run picks-rehearsal` runs the whole cycle on a fork: entry, a re-centre after a trader pushes the price out, and the exit when the pick turns to avoid (`--paper` for paper books).
 - **Ask the agent.** The chat can search pools (`search_pools`), run a replay (`get_pool_strategy`) and list the picks (`get_bellows_picks`).
 
 ## How it works

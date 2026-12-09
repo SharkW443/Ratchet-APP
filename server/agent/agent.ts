@@ -1,7 +1,7 @@
 // The agent loop: read the chain, score new pools, enter, manage, collect, buy back BELLOWS.
 import { formatEther, parseEther, type Address } from 'viem'
 import { checkGates, POLICY, rangeHalfWidth, scoreFactors, sizePct, totalScore, upOnlyTopPct, type Gates, type Signals } from '../../src/lib/policy.ts'
-import { DEAD, ETH, erc20Abi, pub, treasury, NET } from './chain.ts'
+import { ADDR, DEAD, ETH, erc20Abi, pub, treasury, NET } from './chain.ts'
 import { runChecks, ethBalanceCall } from './checks.ts'
 import { CONFIG } from './config.ts'
 import { activeLiquidityEth, dailyVol, ingest, isDrained, refreshEthUsd, startCursor, windowStats } from './market.ts'
@@ -10,7 +10,9 @@ import { findBellowsPool } from './bellowsPool.ts'
 import { claimIndexFees } from '../indexes/fees.ts'
 import { reviewEntry } from './review.ts'
 import { freshState, loadState, saveState, type AgentState, type EventRec, type PoolRec, type PosRec, archiveState } from './state.ts'
-import { actor, buyAndBurn, closeNfts, collectFees, isLive, keyOf, openRange, openUpOnly, owedFees, sellTokens, walletEth, blockLive, liveBlocked } from './trader.ts'
+import { actor, buyAndBurn, closeNfts, collectFees, isLive, keyOf, openBetween, openRange, openUpOnly, owedFees, pickTicks, sellTokens, walletEth, blockLive, liveBlocked, type Opened } from './trader.ts'
+import type { PickFeed } from './pickFeed.ts'
+import { PROP } from '../propamm/config.ts'
 import { slot0, type PoolKey, simulate } from './v4.ts'
 
 const HOUR = 3_600_000
@@ -50,6 +52,16 @@ function addFeeHour(t: number, usd: number) {
 
 const key = (p: PoolRec): PoolKey => keyOf(p.token, p.fee, p.tickSpacing)
 const activePositions = () => s().positionOrder.map((id) => s().positions[id]).filter((p) => p.status === 'active')
+
+/** The Bellows Picks on this chain, as the hub last sent them (server/hub.ts). */
+let picks: { at: number; list: PickFeed[] } = { at: 0, list: [] }
+export function setPicks(list: PickFeed[]) {
+  picks = { at: now(), list }
+}
+const PICKS_FRESH_MS = 6 * HOUR
+const picksFresh = () => now() - picks.at < PICKS_FRESH_MS
+/** After a failed pick entry, wait this long before trying that pool again. */
+const pickRetry = new Map<string, number>()
 
 /** ETH the agent may still put to work: wallet (or paper) balance minus fees owed to the buyback and the gas reserve. */
 function idleWei() {
@@ -125,6 +137,7 @@ async function tick() {
     }
     flagRugs()
     await managePositions()
+    if (!st.paused) await enterPicks()
     if (!st.paused) await evaluatePools()
     await maybeCollect()
     await maybeBuyback()
@@ -162,7 +175,8 @@ function initBooks() {
 function flagRugs() {
   const st = s()
   for (const p of Object.values(st.pools)) {
-    if (p.rugged) continue
+    // a pick is an established pool: its liquidity before we started watching is unknown
+    if (p.rugged || p.pick) continue
     if (isDrained(p)) {
       p.rugged = true
       if (p.creator && !st.rugList.includes(p.creator.toLowerCase())) st.rugList.push(p.creator.toLowerCase())
@@ -321,6 +335,14 @@ async function enter(p: PoolRec, strategy: 'upOnly' | 'range', sizeUsd: number, 
     if (isLive()) await sweepToken(p)
     return
   }
+  const spentEth = eth(o.ethSpent)
+  const pos = bookOpen(p, o, strategy, score, thesis, t, strategy === 'upOnly' ? `Bought ${fmt(units(o.tokensBought, p.decimals))} ${p.symbol} for ${usd(spentEth * st.ethUsd)} and placed ${o.nfts.length} rungs.` : `Opened a two-sided range with ${usd(spentEth * st.ethUsd)}.`)
+  event({ kind: strategy === 'upOnly' ? 'launch' : 'enter', title: `${strategy === 'upOnly' ? 'Launch position' : 'Entered'} ${p.symbol}`, detail: `${usd(sizeUsd)} · score ${score}${pos.paper ? ' · paper' : ''}`, tokenId: p.id, positionId: pos.id, tx: o.hashes[0] }, t)
+}
+
+/** Write down a position the trader just opened, and mark its pool entered. */
+function bookOpen(p: PoolRec, o: Opened, strategy: 'upOnly' | 'range', score: number, thesis: string, t: number, openText: string): PosRec {
+  const st = s()
   const id = `p${++st.seq}`
   const spentEth = eth(o.ethSpent)
   const spare = o.tokensBought - o.tokensInLp
@@ -331,7 +353,7 @@ async function enter(p: PoolRec, strategy: 'upOnly' | 'range', sizeUsd: number, 
     base: { tokens: units(o.tokensInLp, p.decimals), eth: eth(o.ethInLp) },
     realizedEth: 0, realizedUsd: 0, collectedUsd: 0, collectedEth: 0, feeTokens: '0', spareTokens: (spare > 0n ? spare : 0n).toString(),
     pendingUsd: 0, feesUsd: 0, scoreAtEntry: score, score, thesis, lastReview: t, rebalances: 0,
-    events: [{ t, kind: 'open', text: strategy === 'upOnly' ? `Bought ${fmt(units(o.tokensBought, p.decimals))} ${p.symbol} for ${usd(spentEth * st.ethUsd)} and placed ${o.nfts.length} rungs.` : `Opened a two-sided range with ${usd(spentEth * st.ethUsd)}.`, tx: o.hashes[0] }],
+    events: [{ t, kind: 'open', text: openText, tx: o.hashes[0] }],
     txs: o.hashes,
   }
   if (!isLive()) st.paperEth = (BigInt(st.paperEth) - o.ethSpent).toString()
@@ -342,7 +364,7 @@ async function enter(p: PoolRec, strategy: 'upOnly' | 'range', sizeUsd: number, 
   if (!p.verdict) p.firstVerdictAt = t
   p.verdict = 'entered'
   p.reason = thesis
-  event({ kind: strategy === 'upOnly' ? 'launch' : 'enter', title: `${strategy === 'upOnly' ? 'Launch position' : 'Entered'} ${p.symbol}`, detail: `${usd(sizeUsd)} · score ${score}${pos.paper ? ' · paper' : ''}`, tokenId: p.id, positionId: id, tx: o.hashes[0] }, t)
+  return pos
 }
 
 /** After a failed live entry, sell back whatever token the buy left in the wallet. */
@@ -368,6 +390,10 @@ async function managePositions() {
       p.liquidity = sl.liquidity.toString()
       p.price = priceFromSqrt(sl.sqrtP, p.decimals)
       await refreshFees(pos, p, t)
+      if (pos.pick) {
+        await reviewPick(pos, p, t)
+        continue
+      }
       if (t - pos.lastReview > REEVAL_MS) {
         pos.lastReview = t
         const sig = signalsOf(p, t)
@@ -474,7 +500,8 @@ async function fillRung(pos: PosRec, p: PoolRec, i: number, t: number) {
 async function exit(pos: PosRec, p: PoolRec, reason: string, t: number, opts: { rebalance?: boolean } = {}) {
   const st = s()
   const active = pos.nfts.filter((n) => n.filledAt === undefined)
-  const c = await closeNfts(p.id, key(p), active, BigInt(st.paperEth))
+  // nothing left in the pool (every rung filled): no burn to send, only tokens to sell
+  const c = active.length ? await closeNfts(p.id, key(p), active, BigInt(st.paperEth)) : { ok: true, error: undefined, eth: 0n, tokens: 0n, fee0: 0n, fee1: 0n, hashes: [] as string[] }
   if (!c.ok) {
     pos.events.push({ t, kind: 'exit', text: `Exit failed, will retry: ${c.error}` })
     return
@@ -531,6 +558,149 @@ async function rebalance(pos: PosRec, p: PoolRec, t: number) {
   pos.txs.push(...o.hashes)
   pos.events.push({ t, kind: 'rebalance', text: `Re-centred on ${(o.priceEth * st.ethUsd).toPrecision(4)} USD.`, tx: o.hashes[0] })
   event({ kind: 'rebalance', title: `Re-centred ${p.symbol}`, detail: 'Price ran above the range; moved it up.', tokenId: p.id, positionId: pos.id, tx: o.hashes[0] }, t)
+}
+
+// ---------------------------------------------------------------- Bellows Picks
+
+/** A pick the agent will provide to: the replay of real swaps says provide, with high confidence,
+ *  a range narrower than full that beat holding even on its bad days. The chain's stablecoin is
+ *  left out while the pool arbitrage trades it from the same wallet. */
+function pickWanted(f: PickFeed) {
+  if (f.verdict !== 'provide' || f.confidence !== 'high' || !f.spec || f.spec.width === null) return false
+  if (!((f.score ?? 0) > 0)) return false
+  if (PROP.taker && f.token.toLowerCase() === ADDR.stable.toLowerCase()) return false
+  return true
+}
+
+/** What the agent knows of the picks, for the dashboard: when they last came and which it takes. */
+export function pickStatus() {
+  return { updatedAt: picks.at, providing: picks.list.filter(pickWanted).map((f) => f.pair), seen: picks.list.map((f) => `${f.pair}: ${f.verdict} (${f.confidence})`) }
+}
+
+async function enterPicks() {
+  if (!CONFIG.picks || !picksFresh()) return
+  const t = now()
+  const held = new Set(activePositions().map((p) => p.poolId.toLowerCase()))
+  const wanted = picks.list.filter(pickWanted).sort((a, b) => (b.score ?? 0) - (a.score ?? 0))
+  for (const f of wanted) {
+    const id = f.poolId.toLowerCase()
+    if (held.has(id) || (pickRetry.get(id) ?? 0) > t) continue
+    const cap = capacity(CONFIG.maxPositionUsd)
+    if (!cap.size) return
+    await enterPick(f, cap.size, t)
+    return // one entry a tick; the next pick gets what is left
+  }
+}
+
+const failedOpen = (e: Error, onHand = 0n): Opened => ({ ok: false, error: e.message.split('\n')[0], nfts: [], ethSpent: 0n, tokensBought: onHand, tokensInLp: 0n, ethInLp: 0n, priceEth: 0, hashes: [], gasWei: 0n })
+
+async function enterPick(f: PickFeed, sizeUsd: number, t: number) {
+  const st = s()
+  const spec = f.spec!
+  const sl = await slot0(f.poolId)
+  const p: PoolRec = st.pools[f.poolId] ?? {
+    id: f.poolId, token: f.token, fee: f.fee, tickSpacing: f.tickSpacing, createdBlock: '0', createdAt: t, creator: '',
+    symbol: f.symbol, name: f.name, decimals: f.decimals, totalSupply: '0', sqrtP: '0', tick: 0, liquidity: '0', price: 0,
+    buckets: [], swaps: [], liqAdded: '0', liqRemoved: '0', removals: 0, ranges: {}, liqNet: '0', liqPeak: '0', rugged: false,
+    status: 'dropped', evaluations: 0,
+  }
+  Object.assign(p, { pick: true, rugged: false, sqrtP: sl.sqrtP.toString(), tick: sl.tick, liquidity: sl.liquidity.toString(), price: priceFromSqrt(sl.sqrtP, f.decimals) })
+  const [lo, hi] = pickTicks(sl.tick, f.tickSpacing, spec.width!)
+  const ethIn = toWei(sizeUsd / st.ethUsd)
+  const live = isLive()
+  const balance = () => pub.readContract({ address: f.token, abi: erc20Abi, functionName: 'balanceOf', args: [actor()] })
+  const before = live ? await balance() : 0n
+  const o = await openBetween(p.id, key(p), p.decimals, ethIn, 0n, lo, hi, BigInt(st.paperEth)).catch((e: Error) => failedOpen(e))
+  if (!o.ok) {
+    pickRetry.set(f.poolId.toLowerCase(), t + REEVAL_MS)
+    event({ kind: 'reject', title: `Entry into ${f.pair} (Bellows Pick) failed`, detail: `${o.error ?? 'unknown error'}. Trying again in 30 minutes.`, tokenId: p.id }, t)
+    if (live) {
+      // sell back only what this entry bought; other coins in the wallet are not the agent's
+      const after = await balance().catch(() => before)
+      if (after > before) await sellTokens(key(p), after - before, BigInt(st.paperEth)).catch(() => undefined)
+    }
+    return
+  }
+  st.pools[p.id] = p
+  const thesis = `Bellows Pick ${f.pair}: ${spec.label}. Replayed on real swaps, this range beat holding ${NET.native} and ${f.symbol} on ${f.beatHold} of ${f.days} days, a median ${(f.edgePct ?? 0).toFixed(2)}% a day.`
+  const pos = bookOpen(p, o, 'range', 0, thesis, t, `Opened ${spec.label} with ${usd(eth(o.ethSpent) * st.ethUsd)}.`)
+  pos.pick = { pair: f.pair, specId: spec.id, label: spec.label, width: spec.width!, rebalanceAfterSec: spec.rebalanceAfterSec, edgePct: f.edgePct ?? 0 }
+  event({ kind: 'enter', title: `Entered ${f.pair} (Bellows Pick)`, detail: `${usd(sizeUsd)} · ${spec.label}${pos.paper ? ' · paper' : ''}`, tokenId: p.id, positionId: pos.id, tx: o.hashes[0] }, t)
+}
+
+async function reviewPick(pos: PosRec, p: PoolRec, t: number) {
+  const st = s()
+  const plan = pos.pick!
+  const f = picksFresh() ? picks.list.find((x) => x.poolId.toLowerCase() === p.id.toLowerCase()) : undefined
+  if (f && f.verdict === 'avoid') return exit(pos, p, 'The replay of the latest swaps no longer beats holding: left the pick.', t)
+  const n = pos.nfts[0]
+  const above = p.tick < n.tickLower
+  const below = p.tick >= n.tickUpper
+  if (above || below) {
+    if (!pos.outSince || pos.outAbove !== above) { pos.outSince = t; pos.outAbove = above }
+    if (plan.rebalanceAfterSec !== null && !st.paused && t - pos.outSince >= plan.rebalanceAfterSec * 1000) return recentrePick(pos, p, t, f)
+  } else pos.outSince = undefined
+  const worth = valueUsd(pos, p) + pos.realizedUsd + pos.feesUsd
+  if (worth < pos.depositedUsd * (1 - POLICY.stopLossPct / 100)) return exit(pos, p, `Stop loss: worth $${worth.toFixed(0)} against $${pos.depositedUsd.toFixed(0)} put in.`, t)
+}
+
+/** Out of range long enough: move the range back around the price, following the latest replay.
+ *  Live, only the difference to the new mix is swapped; paper books close at pool math, sell the
+ *  tokens at a quote and open again (a little dearer than live, never cheaper). */
+async function recentrePick(pos: PosRec, p: PoolRec, t: number, f?: PickFeed) {
+  const st = s()
+  if (f && pickWanted(f) && f.spec) pos.pick = { ...pos.pick!, specId: f.spec.id, label: f.spec.label, width: f.spec.width!, rebalanceAfterSec: f.spec.rebalanceAfterSec, edgePct: f.edgePct ?? pos.pick!.edgePct }
+  const plan = pos.pick!
+  const outMin = Math.round((t - (pos.outSince ?? t)) / 60_000)
+  const sl = await slot0(p.id)
+  const [lo, hi] = pickTicks(sl.tick, p.tickSpacing, plan.width)
+  let o: Opened
+  if (isLive()) {
+    const active = pos.nfts.filter((n) => n.filledAt === undefined)
+    const c = await closeNfts(p.id, key(p), active, BigInt(st.paperEth))
+    if (!c.ok) {
+      pos.events.push({ t, kind: 'rebalance', text: `Re-centre failed, will retry: ${c.error}` })
+      return
+    }
+    bookFees(pos, p, c.fee0, c.fee1)
+    pos.txs.push(...c.hashes)
+    for (const n of active) n.filledAt = t
+    const tokensIn = c.tokens + BigInt(pos.spareTokens)
+    pos.spareTokens = tokensIn.toString()
+    o = await openBetween(p.id, key(p), p.decimals, c.eth, tokensIn, lo, hi, BigInt(st.paperEth)).catch((e: Error) => failedOpen(e, tokensIn))
+    pos.txs.push(...o.hashes)
+    if (!o.ok) {
+      // the old range is closed; what is on hand goes back to the native coin
+      pos.spareTokens = o.tokensBought.toString()
+      return exit(pos, p, `Re-centre failed (${o.error}); left the pick in ${NET.native}.`, t)
+    }
+    const left = o.tokensBought - o.tokensInLp
+    pos.spareTokens = (left > 0n ? left : 0n).toString()
+  } else {
+    const back = await exit(pos, p, 'Re-centring.', t, { rebalance: true })
+    if (back === undefined) return
+    o = await openBetween(p.id, key(p), p.decimals, toWei(back), 0n, lo, hi, BigInt(st.paperEth)).catch((e: Error) => failedOpen(e))
+    if (!o.ok) {
+      pos.status = 'exited'
+      pos.closedAt = t
+      pos.exitReason = `Re-centre failed, position closed in ${NET.native}: ${o.error}`
+      pos.exitValueEth = back
+      pos.exitValueUsd = back * st.ethUsd
+      p.status = 'dropped'
+      event({ kind: 'exit', title: `Exited ${plan.pair}`, detail: pos.exitReason, tokenId: p.id, positionId: pos.id }, t)
+      return
+    }
+    st.paperEth = (BigInt(st.paperEth) - o.ethSpent).toString()
+    const left = o.tokensBought - o.tokensInLp
+    pos.spareTokens = (BigInt(pos.spareTokens) + (left > 0n ? left : 0n)).toString()
+    pos.txs.push(...o.hashes)
+  }
+  pos.nfts = o.nfts
+  pos.base = { tokens: units(o.tokensInLp, p.decimals), eth: eth(o.ethInLp) }
+  pos.rebalances++
+  pos.outSince = undefined
+  pos.events.push({ t, kind: 'rebalance', text: `Re-centred around ${(o.priceEth * st.ethUsd).toPrecision(4)} USD (${plan.label}).`, tx: o.hashes[0] })
+  event({ kind: 'rebalance', title: `Re-centred ${plan.pair}`, detail: `The price was out of the range for ${outMin} min; moved it back around the price.`, tokenId: p.id, positionId: pos.id, tx: o.hashes[0] }, t)
 }
 
 // ---------------------------------------------------------------- fees and buyback

@@ -45,6 +45,17 @@ function triggers(pos: Position, tok: Token, now: number) {
   const stop = pos.depositedUsd * (1 - POLICY.stopLossPct / 100)
   const held = now - pos.openedAt
   const out = pos.outSince !== undefined ? now - pos.outSince : 0
+  if (pos.pick) {
+    const r = pos.pick.rebalanceAfterSec
+    const rule = r === null ? 'It is never re-centred: the replay found waiting better.' : `Re-centres after ${r < 3600 ? `${r / 60} min` : `${r / 3600} h`} out of range, in either direction.`
+    return [
+      { ok: true, label: 'The replay still beats holding', detail: `${pos.pick.label}: a median ${fmtPct(pos.pick.edgePct / 100)} a day over holding both coins, from real swaps. The pick is replayed every two hours; the agent leaves if it stops beating holding.` },
+      { ok: worth >= stop, label: `Stop loss at −${POLICY.stopLossPct}%`, detail: `Worth ${fmtUsd(worth)} against a floor of ${fmtUsd(stop)}.` },
+      pos.outSince === undefined
+        ? { ok: true, label: 'Price inside the range', detail: rule }
+        : { ok: false, label: 'Price outside the range', detail: `Out for ${Math.round(out / 60_000)} min. ${rule}` },
+    ]
+  }
   const list = [
     { ok: pos.score >= POLICY.exitScore, label: `Score stays at or above ${POLICY.exitScore}`, detail: `Now ${pos.score}/100, rescored every 30 minutes (${pos.scoreAtEntry} at entry).` },
     { ok: worth >= stop, label: `Stop loss at −${POLICY.stopLossPct}%`, detail: `Worth ${fmtUsd(worth)} against a floor of ${fmtUsd(stop)}.` },

@@ -67,6 +67,8 @@ export interface PoolRec {
   checks?: Checks
   positionId?: string
   review?: { approve: boolean; thesis: string; concerns: string; model: string; at: number }
+  /** An established pool from the Bellows Picks, not a launch: no launch gates or rug checks. */
+  pick?: boolean
 }
 
 export interface Nft {
@@ -120,11 +122,25 @@ export interface PosRec {
   outAbove?: boolean
   lastReview: number
   rebalances: number
+  /** Bellows Pick positions: the replayed range they follow (server/pools/strategy.ts). */
+  pick?: PickPlan
   exitReason?: string
   exitValueUsd?: number
   exitValueEth?: number
   events: PosEvent[]
   txs: string[]
+}
+
+export interface PickPlan {
+  pair: string
+  specId: string
+  label: string
+  /** Half width of the range as a fraction of the price. */
+  width: number
+  /** Re-centre after this long out of range; null = never. */
+  rebalanceAfterSec: number | null
+  /** The replay's median gain over holding, % a day, when chosen. */
+  edgePct: number
 }
 
 export interface BuybackRec { id: string; t: number; eth: number; usd: number; bellows: number; price: number; positions: number; tx: string; paper: boolean }

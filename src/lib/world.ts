@@ -108,6 +108,8 @@ export interface Position {
   strategy: Strategy
   /** 'join': the token's existing pool. 'create': a pair that did not exist until the agent opened it. */
   kind: 'join' | 'create'
+  /** A Bellows Pick: an established pool, in the range a replay of its real swaps chose. */
+  pick?: { pair: string; label: string; rebalanceAfterSec: number | null; edgePct: number }
   /** Asset on the other side of the pool, e.g. ETH or USDC. */
   pair: string
   poolAddress: string

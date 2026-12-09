@@ -18,6 +18,7 @@
     "propamm-rehearsal": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/propamm/rehearsal.ts",
     "index-compile": "node contracts/compile.mjs --index --test",
     "index-test": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/indexes/test.ts",
+    "picks-rehearsal": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/agent/pickRehearsal.ts",
     "pools-test": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/pools/strategytest.ts",
     "propamm-shadow": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/propamm/shadow.ts"
   },

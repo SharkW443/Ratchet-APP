@@ -58,6 +58,8 @@ export const CONFIG = {
   tickMs: num(pick('TICK_MS'), 15_000),
   /** Allow two-sided ranges (they buy the token with half the size). Up-only launch ranges are always on. */
   enableRange: pick('ENABLE_RANGE') !== 'false',
+  /** Provide liquidity to the Bellows Picks whose replay of real swaps beats holding (AGENT_PICKS=off stops new ones). */
+  picks: pick('AGENT_PICKS') !== 'off',
   startUsd: num(pick('TREASURY_START_USD'), 0),
 }
 

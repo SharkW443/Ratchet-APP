@@ -39,6 +39,7 @@ The status bar on every page shows each chain's mode, caps and any refusal. Swit
    Survivors get a 0–100 score from volume, holders, buyer flow, depth and projected fee yield.
 3. **Review.** If `ANTHROPIC_API_KEY` is set, Claude reviews each candidate before entry. It can veto; it cannot loosen a rule or move funds.
 4. **Provide.** A launch-stage token with a score of 76 or more gets an up-only range: the agent buys a little supply and places it in rungs above the price, so the pool sells it into the gas coin as the price climbs. Other tokens get a two-sided range. Positions are sized by score, under hard dollar caps per chain.
+   - **Bellows Picks.** The agent also provides to established pools from the Bellows Picks (below) when the replay of their real swaps says provide, with high confidence, in a range narrower than full that beat holding even on its bad days. It must be a Uniswap v4 pool with the gas coin on one side and no hook. The chain's stablecoin is left out while the pool arbitrage trades it from the same wallet. Today that is HYPE/KNTQ on Elysium; no Robinhood Chain pick qualifies. It opens the replay's range around the price, re-centres after the replay's time out of range (in either direction, swapping only the difference to the new mix), follows the latest replay when it re-centres, and leaves when the replay turns to avoid or the stop loss hits. Each position takes up to `MAX_POSITION_USD`. Fees join the buyback like any other position's. `AGENT_PICKS=off` stops new pick positions.
 5. **Exit.** A position is closed on any of these: the launch liquidity is pulled, the price falls 70% under entry, the stop loss, a score under 45, volume under the floor, too long below the range, a fee yield under the floor, or no fill within 48h for up-only.
 6. **Burn.** Every 4 hours each chain collects its fees and sells any fee tokens for its gas coin.
    - **Robinhood Chain:** the ETH buys $BELLOWS, which goes to `0x…dEaD` in the same transaction. Until `BELLOWS_ADDRESS` is set, fees wait in the fee vault and the first buyback spends all of it.
@@ -89,6 +90,7 @@ A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIU
 | `MAX_SLIPPAGE_PCT` | | `3` | Slippage bound on every swap. |
 | `BUYBACK_MIN_ETH` / `BUYBACK_EVERY_HOURS` | | `0.002` / `4` | Buyback threshold and cadence. |
 | `ENABLE_RANGE` | | `true` | `false` restricts the agent to up-only launch entries. |
+| `AGENT_PICKS` | | on | `off` stops new positions in the Bellows Picks; open ones are still managed. |
 | `BACKFILL_HOURS` | | `6` | How far back to read on the first start. |
 | `DATA_DIR` | | `/data` in Docker | Where the books live. |
 | `AGENT_DISABLED` | | `false` | Serve the site without running the agents. |

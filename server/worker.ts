@@ -1,13 +1,14 @@
 // One agent per chain, run as a child of the web server (server/hub.ts) with CHAIN set.
 // It sends its dashboard state after every tick and runs admin actions it is sent.
-import { adminAction, agent, startAgent } from './agent/agent.ts'
+import { adminAction, agent, setPicks, startAgent } from './agent/agent.ts'
+import type { PickFeed } from './agent/pickFeed.ts'
 import { buildWorld } from './agent/view.ts'
 import { propammAdmin } from './propamm/admin.ts'
 import { indexAdmin } from './indexes/admin.ts'
 import { PropAmm } from './propamm/quoter.ts'
 import { Taker } from './propamm/taker.ts'
 
-type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'shutdown' }
+type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'picks'; picks: PickFeed[] } | { type: 'shutdown' }
 
 let exiting = false
 
@@ -46,6 +47,7 @@ setInterval(() => {
 
 process.on('message', (m: Msg) => {
   if (m?.type === 'shutdown') return shutdown()
+  if (m?.type === 'picks') return setPicks(m.picks)
   if (m?.type !== 'admin') return
   const args = m.args ?? {}
   const run = m.action.startsWith('propamm') ? propammAdmin(amm, m.action, args) : m.action.startsWith('index') ? indexAdmin(m.action, args) : adminAction(m.action, args as { amount?: number })

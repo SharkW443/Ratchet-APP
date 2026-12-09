@@ -13,7 +13,7 @@ import { keyProblem, NET, treasury } from './chain.ts'
 import { CONFIG } from './config.ts'
 import { activeLiquidityEth } from './market.ts'
 import { priceFromTick, units } from './math.ts'
-import { agent } from './agent.ts'
+import { agent, pickStatus } from './agent.ts'
 import { actor, isLive, liveBlocked } from './trader.ts'
 import type { PoolRec, PosRec } from './state.ts'
 
@@ -52,6 +52,8 @@ export interface LiveInfo {
   liveBlocked: string | null
   cursor: string
   watching: number
+  /** Bellows Picks the agent received and the ones it provides to. */
+  picks: { updatedAt: number; providing: string[]; seen: string[] }
 }
 
 export type LiveWorld = World & { live: LiveInfo }
@@ -100,6 +102,7 @@ function positionOf(pos: PosRec, p: PoolRec, E: number, mine: number): Position 
     events: pos.events.map((e) => ({ t: e.t, kind: e.kind, text: e.text, tx: e.tx })),
     swaps: p.swaps.slice(-30).reverse().map((x) => ({ id: x.id, t: x.t, side: x.side, usd: x.eth * E, tokens: x.tokens, trader: x.trader })),
     paper: pos.paper, txs: pos.txs,
+    pick: pos.pick ? { pair: pos.pick.pair, label: pos.pick.label, rebalanceAfterSec: pos.pick.rebalanceAfterSec, edgePct: pos.pick.edgePct } : undefined,
   }
 }
 
@@ -170,6 +173,7 @@ export function buildWorld(): LiveWorld {
       liveBlocked: liveBlocked() ?? keyProblem,
       cursor: st.cursor,
       watching: Object.values(st.pools).filter((p) => p.status === 'watch' && !p.verdict).length,
+      picks: pickStatus(),
     },
   }
 }

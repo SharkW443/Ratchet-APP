@@ -86,7 +86,9 @@ export const chainDef = defineChain({
   contracts: { multicall3: { address: '0xcA11bde05977b3631167028862bE2a173976CA11' } },
 })
 
-export const ADDR = NET.addr
+/** Contract addresses in lower case: logs and receipts come back lower-cased, and several checks
+ *  compare against them (a checksummed address never matched on Elysium). */
+export const ADDR = Object.fromEntries(Object.entries(NET.addr).map(([k, v]) => [k, v.toLowerCase()])) as typeof NET.addr
 
 export const ETH: Address = '0x0000000000000000000000000000000000000000'
 export const DEAD: Address = '0x000000000000000000000000000000000000dEaD'

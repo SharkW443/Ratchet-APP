@@ -98,6 +98,7 @@ export function Tag({ children, tone = 'plain', title }: { children: ReactNode; 
 }
 
 export function KindTag({ pos }: { pos: Position }) {
+  if (pos.pick) return <Tag tone="accent" title="An established pool from the Bellows Picks, in the range a replay of its real swaps chose">Bellows Pick</Tag>
   if (pos.strategy === 'upOnly') return <Tag tone="accent" title="Bought at launch and placed single-sided above the price">Up-only</Tag>
   if (pos.kind === 'create') return <Tag tone="accent" title="The agent created this pair; it did not exist before">New pair</Tag>
   return <Tag title="Liquidity added to the token's existing pool">Joined</Tag>

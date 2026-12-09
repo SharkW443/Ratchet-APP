@@ -14,7 +14,7 @@ export interface Loaded extends Series {
   loadedAt: number
 }
 
-const MAX_SWAPS = 3_000_000
+const MAX_SWAPS = 2_000_000
 const clock = new BlockClock()
 
 export class Histories {

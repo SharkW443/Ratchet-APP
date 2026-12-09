@@ -37,6 +37,7 @@ The server:
 - **Hook discovery.** The hook is found again at its deterministic address after a restart.
 - **Jump guard.** On a price jump past the limit, the quote is cancelled and the server waits out the old one before posting the new price.
 - **Halts.** Quoting stops on a 24-hour loss limit (`PROPAMM_MAX_LOSS_USD`, and at most `PROPAMM_MAX_LOSS_PCT` of the book: $1 for a $10 book), when Binance and the chain's pools disagree by more than 1.5%, without a Binance price for 5 s, when the hook is paused, and when the price leaves the hook's band.
+- **Gas pacing.** Live, posting gas is held to `PROPAMM_GAS_BUDGET_PCT` (50%) of the daily loss limit, spread evenly. A small book posts less often and lets its quote lapse in between: a $10 book posts about every 6 minutes on Robinhood Chain. A live quote the price has run through by the half spread is replaced at once while the hour's budget lasts. Re-posting is triggered by the mid moving `PROPAMM_PUSH_BPS`, not by the fast-move widening.
 - **Revert breaker.** Three quotes reverting on chain in a row pause posting for a minute.
 - **Gas top-up.** The treasury refills the operator's gas when it runs low, at most 4 times a day.
 - **Clean shutdown.** On shutdown (a redeploy sends SIGTERM) the live quote is cancelled first.
@@ -104,7 +105,8 @@ Stopping:
 | `PROPAMM_OPERATOR_KEY` | derived from the treasury key | A separate operator key, if you prefer one (then run `propammSetOperator`). |
 | `PROPAMM_HALF_SPREAD_BPS` | 10 Robinhood · 40 Elysium | Distance from fair to the bid and to the ask. |
 | `PROPAMM_VOL_MULT` | 4 Robinhood · 1 Elysium | The side a fast move runs toward widens by this many times the last 3 s move. |
-| `PROPAMM_PUSH_BPS` | 8 | Re-post when the quote would move this much. |
+| `PROPAMM_PUSH_BPS` | 8 | Re-post when the mid moves this much. |
+| `PROPAMM_GAS_BUDGET_PCT` | 50 | Live: share of the daily loss limit the quoter may spend on gas, spread evenly over the day. |
 | `PROPAMM_HEARTBEAT` | 14 | Re-post after this many seconds regardless (live: or 10 s before the hook's quote lifetime ends, whichever is later). |
 | `PROPAMM_MAX_AGE` | 20 | Seconds a quote stays tradable, written to the hook by a manual deploy. |
 | `PROPAMM_SIZE_USD` | 2000 | Most dollars a side per quote. |

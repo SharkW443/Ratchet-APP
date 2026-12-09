@@ -13,12 +13,17 @@ export interface Chain {
   pairWith: string[]
   /** Block explorer base URL, for transaction links. */
   explorer?: string
+  /** EVM chain id, and the public RPC a wallet is given when it adds the network. */
+  chainId: number
+  rpc: string
+  /** Name of the gas coin, for wallets adding the network. */
+  nativeName: string
 }
 
 // Chains the agent runs on. Each runs its own agent process; $BELLOWS trades on Robinhood Chain.
 export const CHAINS: Chain[] = [
-  { id: 'robinhood', name: 'Robinhood Chain', color: '#d7f36b', ink: '#3a4a00', dex: 'Uniswap v4', quote: 'ETH', pairWith: [], explorer: 'https://robinhoodchain.blockscout.com' },
-  { id: 'elysium', name: 'Elysium', color: '#8ee6b0', ink: '#0b5130', dex: 'Uniswap v4', quote: 'HYPE', pairWith: [], explorer: 'https://elyscan.live' },
+  { id: 'robinhood', name: 'Robinhood Chain', color: '#d7f36b', ink: '#3a4a00', dex: 'Uniswap v4', quote: 'ETH', pairWith: [], explorer: 'https://robinhoodchain.blockscout.com', chainId: 4663, rpc: 'https://rpc.mainnet.chain.robinhood.com', nativeName: 'Ether' },
+  { id: 'elysium', name: 'Elysium', color: '#8ee6b0', ink: '#0b5130', dex: 'Uniswap v4', quote: 'HYPE', pairWith: [], explorer: 'https://elyscan.live', chainId: 99901, rpc: 'https://rpc.elysium.kinetiq.xyz', nativeName: 'HYPE' },
 ]
 const LATER: Chain[] = []
 

@@ -1,5 +1,6 @@
 import { ChevronDown, Check, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { create } from 'zustand'
 
 // ---- Modal -----------------------------------------------------------------
@@ -14,7 +15,8 @@ export function Modal({ open, onClose, title, children, width = 480 }: { open: b
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
   if (!open) return null
-  return (
+  // Rendered on <body>: a parent with a backdrop filter (the sticky header) would trap a fixed overlay.
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-3 backdrop-blur-sm sm:items-center" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div ref={ref} role="dialog" aria-modal="true" aria-label={title} className="max-h-[88vh] w-full overflow-y-auto rounded-2xl border border-line-2 bg-card p-5 shadow-2xl" style={{ maxWidth: width }}>
         <div className="mb-4 flex items-center justify-between gap-4">
@@ -25,7 +27,8 @@ export function Modal({ open, onClose, title, children, width = 480 }: { open: b
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 

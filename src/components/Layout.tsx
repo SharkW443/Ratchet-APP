@@ -7,6 +7,7 @@ import { fmtUsd } from '../lib/format'
 import type { LiveInfo } from '../lib/world'
 import { useFeedStatus, useWorld } from '../lib/store'
 import { TokenArt } from './TokenArt'
+import { WalletButton } from './WalletButton'
 import { Toaster } from './ui'
 
 const NAV = [
@@ -78,7 +79,7 @@ function SearchBox() {
     nav(`/pools${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''}`)
   }
   return (
-    <form onSubmit={submit} className="relative hidden max-w-[560px] flex-1 lg:block" role="search">
+    <form onSubmit={submit} className="relative hidden max-w-[560px] flex-1 xl:block" role="search">
       <label className="sr-only" htmlFor="site-search">
         Search pools
       </label>
@@ -103,7 +104,7 @@ function ModeBadge() {
   const off = status === 'offline'
   const text = off ? 'Offline' : !chains.length ? 'Connecting' : live ? 'Live' : 'Paper'
   return (
-    <Link to="/agent" className="hidden h-[38px] items-center gap-2 rounded-[10px] border border-white/10 bg-white/[0.04] px-3 font-mono text-[11.5px] uppercase tracking-[0.12em] text-ink sm:inline-flex" title="Agent status">
+    <Link to="/agent" className="hidden h-[38px] items-center gap-2 rounded-[10px] border border-white/10 bg-white/[0.04] px-3 font-mono text-[11.5px] uppercase tracking-[0.12em] text-ink lg:inline-flex" title="Agent status">
       <span className="relative flex h-2 w-2">
         {!off && <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${live ? 'bg-up' : 'bg-accent'}`} />}
         <span className={`relative inline-flex h-2 w-2 rounded-full ${off ? 'bg-down' : live ? 'bg-up' : 'bg-accent'}`} />
@@ -135,7 +136,10 @@ export function Layout() {
             <SearchBox />
             <div className="flex shrink-0 items-center gap-2">
               <ModeBadge />
-              <BuyButton />
+              <WalletButton />
+              <div className="hidden lg:block">
+                <BuyButton />
+              </div>
             </div>
           </div>
         </div>

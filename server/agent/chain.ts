@@ -114,13 +114,18 @@ export const transport = http(RPC_URL, { batch: { batchSize: 10, wait: 20 }, ret
 export const pub = createPublicClient({ chain: chainDef, transport, batch: { multicall: { batchSize: 32_768, wait: 20 } } })
 
 let account: PrivateKeyAccount | undefined
+let problem: string | null = null
 try {
   // wallets export the key with or without 0x; accept both
   const k = CONFIG.privateKey.replace(/^0x/i, '')
-  if (k) account = privateKeyToAccount(`0x${k}` as Hex)
+  if (/^[0-9a-fA-F]{40}$/.test(k)) problem = 'the private key variable holds a wallet address (40 hex characters), not its private key (64)'
+  else if (k) account = privateKeyToAccount(`0x${k}` as Hex)
 } catch {
-  console.error('[agent] TREASURY_PRIVATE_KEY is not a valid private key; running watch-only')
+  problem = 'the private key variable is not a valid private key (expected 64 hex characters)'
 }
+if (problem) console.error(`[agent] ${problem}; running without a wallet`)
+/** Why the configured key could not be used, shown on the dashboard. Never contains the key. */
+export const keyProblem = problem
 export const treasury = account
 export const wallet = account ? createWalletClient({ chain: chainDef, transport, account }) : undefined
 

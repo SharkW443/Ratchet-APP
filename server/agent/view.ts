@@ -9,7 +9,7 @@ type AgentEvent = Obj
 type Buyback = Obj
 type World = Obj
 import { POLICY, type Gates, type Signals } from '../../src/lib/policy.ts'
-import { NET, treasury } from './chain.ts'
+import { keyProblem, NET, treasury } from './chain.ts'
 import { CONFIG } from './config.ts'
 import { activeLiquidityEth } from './market.ts'
 import { priceFromTick, units } from './math.ts'
@@ -167,7 +167,7 @@ export function buildWorld(): LiveWorld {
       lastTickAt: agent.lastTickAt,
       lastTickMs: agent.lastTickMs,
       lastError: st.lastError ?? null,
-      liveBlocked: liveBlocked(),
+      liveBlocked: liveBlocked() ?? keyProblem,
       cursor: st.cursor,
       watching: Object.values(st.pools).filter((p) => p.status === 'watch' && !p.verdict).length,
     },

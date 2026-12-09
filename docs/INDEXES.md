@@ -15,7 +15,7 @@ The Indexes page (`/#/indexes`) lets anyone launch an **index token** from their
 
 The server finds each launcher by itself: its address follows from the treasury address, so no variable has to be set.
 
-**First index:** Bellows Core (`$BCORE`, index #0 on Robinhood Chain, token [`0x281f925bea42e81f9acb35209403af678e4d0559`](https://robinhoodchain.blockscout.com/address/0x281f925bea42e81f9acb35209403af678e4d0559)), launched by the treasury with `indexLaunch`: 50% ETH, 50% USDG, a $25,000 starting value, 70% of every fee to holders (creator share 0), and a $1 first buy in the ETH pool ([launch](https://robinhoodchain.blockscout.com/tx/0xcd71a324d6c18bc05e1799c919e67c4e6fb93aca2877d27ebf2d7b576b16299d)).
+**First indexes:** Bellows Core (`$BCORE`, index #0 on Robinhood Chain, token [`0x281f925bea42e81f9acb35209403af678e4d0559`](https://robinhoodchain.blockscout.com/address/0x281f925bea42e81f9acb35209403af678e4d0559)), launched by the treasury with `indexLaunch`: 50% ETH, 50% USDG, a $25,000 starting value, 70% of every fee to holders (creator share 0), and a $1 first buy in the ETH pool ([launch](https://robinhoodchain.blockscout.com/tx/0xcd71a324d6c18bc05e1799c919e67c4e6fb93aca2877d27ebf2d7b576b16299d)). Its sibling on Elysium (`$BCORE`, index #0, token [`0x278af8b67642f97012e41fe0bfe2e1fb0910df18`](https://elyscan.live/address/0x278af8b67642f97012e41fe0bfe2e1fb0910df18)) has the same terms with HYPE and USDC, and a $1 first buy split $0.50 per pool ([launch](https://elyscan.live/tx/0xe8f8dec7382636196cefb1c9261b7456566eb4941c81b599b8fda6cca1480bf5)).
 
 ## How an index works
 

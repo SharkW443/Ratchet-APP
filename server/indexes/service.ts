@@ -16,6 +16,12 @@ import { readDeployed } from './deployed.ts'
 import { indexPoolKey, launcherAbi, plannedLauncher } from './launcher.ts'
 
 const DEAD = '0x000000000000000000000000000000000000dead'
+// The launchers deployed from the treasuries (docs/INDEXES.md), so a restart without the data
+// folder does not search the chain for their deploy block.
+const KNOWN_DEPLOYS: Record<string, bigint> = {
+  '0x200d4df847203762e390d55078adae4a5c8c6acc': 134079251n, // Robinhood Chain
+  '0xdff1392ec5ea2fe39bd6cbaed7ed1934647e6acc': 21031886n, // Elysium
+}
 const ZERO = NATIVE
 const HOUR = 3600
 const KEEP_HOURS = 24 * 7
@@ -136,6 +142,7 @@ export class IndexService {
     if (/^\d+$/.test(set)) return BigInt(set)
     const d = readDeployed()
     if (d && d.launcher.toLowerCase() === this.launcher && /^\d+$/.test(d.block)) return BigInt(d.block)
+    if (this.launcher && KNOWN_DEPLOYS[this.launcher]) return KNOWN_DEPLOYS[this.launcher]
     const head = await pub.getBlockNumber()
     try {
       let lo = 0n

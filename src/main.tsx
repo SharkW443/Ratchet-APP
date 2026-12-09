@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { createHashRouter, RouterProvider } from 'react-router-dom'
 import './index.css'
 import { Crash } from './components/Crash'
+import { OpeningGate } from './components/Countdown'
 import { Layout } from './components/Layout'
 import { Empty } from './components/ui'
 import { startLiveMarket } from './lib/store'
@@ -57,7 +58,9 @@ requestAnimationFrame(() =>
     if (import.meta.env.PROD && 'serviceWorker' in navigator) void navigator.serviceWorker.register('./sw.js').catch(() => undefined)
     createRoot(document.getElementById('root')!).render(
       <StrictMode>
-        <RouterProvider router={router} />
+        <OpeningGate>
+          <RouterProvider router={router} />
+        </OpeningGate>
       </StrictMode>,
     )
   }),

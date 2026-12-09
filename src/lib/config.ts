@@ -7,3 +7,5 @@ export const LAUNCH_URL = ''
 export const X_URL = 'https://x.com/'
 /** Endpoint of the server that relays agent chat to the Claude API (see server/). */
 export const AGENT_API = "./api/agent"
+/** When the app opens to the public; until then every page shows the countdown. VITE_OPENS_AT overrides it at build. */
+export const OPENS_AT = Date.parse(import.meta.env.VITE_OPENS_AT || '2026-12-10T01:20:00Z')

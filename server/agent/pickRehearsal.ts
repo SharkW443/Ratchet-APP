@@ -2,7 +2,10 @@
 // production site lists, follows the price out of its range and re-centres, then leaves when the
 // pick turns to avoid. Nothing here touches mainnet.
 //   1. start a fork:  npx hardhat node --fork https://rpc.elysium.kinetiq.xyz --port 8546
-//   2. FORK_URL=http://127.0.0.1:8546 CHAIN=elysium npm run picks-rehearsal [-- --paper]
+//   2. FORK_URL=http://127.0.0.1:8546 CHAIN=elysium npm run picks-rehearsal [-- --paper] [--flaky]
+// --flaky makes the node drop answers the way a busy public node does: some transactions are taken
+// but the reply is lost, some are refused untaken, some receipt polls fail. The checks must still pass
+// with no transaction sent twice.
 // The pick list comes from SITE_URL (default: the production site); its re-centre wait is cut to
 // a few seconds so the rehearsal does not take 15 minutes. eth_simulateV1, which dev nodes lack,
 // is served by a small proxy (snapshot, run, revert).
@@ -18,6 +21,7 @@ const FORK = process.env.FORK_URL || 'http://127.0.0.1:8545'
 const CHAIN = process.env.CHAIN || 'elysium'
 const SITE = process.env.SITE_URL || 'https://ratchet-app-production-6caa80d9.up.railway.app'
 const PAPER = process.argv.includes('--paper')
+const FLAKY = process.argv.includes('--flaky')
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 // ------------------------------------------------------------------ fork access, with eth_simulateV1
@@ -78,9 +82,17 @@ async function handle(req: { id: unknown; method: string; params?: unknown[] }) 
     }
   }
   await lock
+  const lost = { jsonrpc: '2.0', id: req.id, error: { code: -32099, message: 'upstream request failed' } }
+  if (FLAKY && req.method === 'eth_sendRawTransaction') {
+    const n = ++faults.sends
+    if (n % 3 === 1) { faults.refused++; return lost } // refused, never taken
+    if (n % 3 === 2) { await fetch(FORK, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req) }); faults.lostReply++; return lost } // taken, reply lost
+  }
+  if (FLAKY && req.method === 'eth_getTransactionReceipt' && ++faults.polls % 3 === 0) { faults.badPolls++; return lost }
   const r = await fetch(FORK, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req) })
   return r.json()
 }
+const faults = { sends: 0, refused: 0, lostReply: 0, polls: 0, badPolls: 0 }
 const proxy = createServer((req, res) => {
   let body = ''
   req.on('data', (d) => (body += d))
@@ -179,7 +191,7 @@ const hypeAfterEntry = await bal(treasury.address)
 // 2. push the price out of the range with a large trade, then wait for the re-centre
 const trader = privateKeyToAccount(generatePrivateKey())
 await fork('hardhat_setBalance', [trader.address, toHex(20_000n * 10n ** 18n)])
-const tw = createWalletClient({ account: trader, chain: chainDef, transport: http(RPC) })
+const tw = createWalletClient({ account: trader, chain: chainDef, transport: http(FORK) }) // straight to the fork: only the agent meets the flaky node
 const key = { currency0: '0x0000000000000000000000000000000000000000' as Address, currency1: pick.token, fee: pick.fee, tickSpacing: pick.tickSpacing, hooks: '0x0000000000000000000000000000000000000000' as Address }
 let pushed = 0
 for (let amt = 200n; amt <= 6400n; amt *= 2n) {
@@ -225,6 +237,7 @@ if (!PAPER) {
 console.log(`events: ${agent.s.events.map((e) => e.title).join(' | ')}`)
 
 const failed = checks.filter((c) => !c.ok)
+if (FLAKY) console.log(`node faults injected: ${faults.refused} sends refused, ${faults.lostReply} sends taken with the reply lost, ${faults.badPolls} receipt polls failed`)
 console.log(`\n${checks.length - failed.length} of ${checks.length} checks passed`)
 proxy.close()
 process.exit(failed.length ? 1 : 0)

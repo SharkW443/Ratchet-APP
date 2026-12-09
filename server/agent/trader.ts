@@ -3,7 +3,7 @@
 // Paper mode (AGENT_MODE != live): entries are fully simulated from the treasury address
 // with its balance replaced by the paper balance, then booked at the simulated amounts;
 // later actions (fills, collects, exits) are booked from exact pool math and live quotes.
-import { decodeEventLog, toHex, type Address, type Hex } from 'viem'
+import { BaseError, decodeEventLog, keccak256, toHex, WaitForTransactionReceiptTimeoutError, type Address, type Hex } from 'viem'
 import { ADDR, chainDef, DEAD, ETH, erc20Abi, positionManagerAbi, pub, stateViewAbi, treasury, wallet } from './chain.ts'
 import { ethBalanceCall } from './checks.ts'
 import { CONFIG } from './config.ts'
@@ -52,15 +52,79 @@ export class Exec {
     let gasWei = 0n
     for (let i = 0; i < txs.length; i++) {
       const t = txs[i]
-      const hash = await wallet!.sendTransaction({ account: treasury!, chain: chainDef, to: t.to, data: t.data, value: t.value, gas: (own[i].gasUsed * 14n) / 10n + 60_000n })
+      const hash = await sendOne(t, (own[i].gasUsed * 14n) / 10n + 60_000n)
       hashes.push(hash)
-      const rc = await pub.waitForTransactionReceipt({ hash, timeout: 180_000 })
+      const rc = await receiptOf(hash)
       gasWei += rc.gasUsed * rc.effectiveGasPrice
       calls.push({ status: rc.status === 'success', returnData: '0x', logs: rc.logs.map((l) => ({ address: l.address, topics: l.topics as Hex[], data: l.data })), gasUsed: rc.gasUsed })
       if (rc.status !== 'success') return { ok: false, error: `${t.label} reverted on chain (${hash})`, calls, reads: [], hashes, gasWei }
     }
     const r = reads.length ? await simulate(this.from, reads) : []
     return { ok: true, calls, reads: r, hashes, gasWei }
+  }
+}
+
+/** An error in one line: viem's short message and, for a refusal by the node, the node's own words. */
+export function errText(e: unknown): string {
+  if (e instanceof BaseError) {
+    const head = e.shortMessage.split('\n')[0].replace(/\.+$/, '')
+    const why = String(e.details ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
+    return why && !head.includes(why) ? `${head} (${why})` : head
+  }
+  return String((e as Error)?.message ?? e).split('\n')[0].replace(/\.+$/, '')
+}
+
+/** A dropped or refused request worth asking again: not a revert, nor a lack of funds or gas price. */
+export const transientError = (e: unknown) => !/revert|insufficient funds|exceeds the balance|underpriced|intrinsic gas|fee cap|lower than the block base fee/i.test(errText(e))
+
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+async function retried<T>(f: () => Promise<T>, tries = 4): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await f()
+    } catch (e) {
+      if (i + 1 >= tries || !transientError(e)) throw e
+      await pause(1500 * (i + 1))
+    }
+  }
+}
+
+/** Sign once, then broadcast, asking again when the node drops the request. The nonce is fixed when
+ *  the transaction is signed, so a second try can only land this same transaction, never another. */
+async function sendOne(t: Tx, gas: bigint): Promise<Hex> {
+  for (let fresh = 0; ; fresh++) {
+    const req = await retried(() => wallet!.prepareTransactionRequest({ account: treasury!, chain: chainDef, to: t.to, data: t.data, value: t.value, gas }))
+    const raw = await wallet!.signTransaction(req)
+    const hash = keccak256(raw)
+    for (let i = 0; ; i++) {
+      try {
+        await wallet!.sendRawTransaction({ serializedTransaction: raw })
+        return hash
+      } catch (e) {
+        const why = errText(e)
+        if (/already known|already imported/i.test(why)) return hash
+        if (/nonce too low|lower than the current nonce/i.test(why)) {
+          if (i > 0) return hash // an earlier try of this transaction got in; its receipt settles it
+          if (fresh < 2) break // the node gave a stale nonce: sign again with a fresh one
+        }
+        if (i >= 3 || !transientError(e)) throw e
+        await pause(1500 * (i + 1))
+      }
+    }
+  }
+}
+
+/** Wait for a receipt for up to 3 minutes; a failed poll is asked again, not taken as an answer. */
+async function receiptOf(hash: Hex) {
+  const end = Date.now() + 180_000
+  for (;;) {
+    try {
+      return await pub.waitForTransactionReceipt({ hash, timeout: Math.max(5_000, end - Date.now()) })
+    } catch (e) {
+      if (e instanceof WaitForTransactionReceiptTimeoutError || Date.now() > end) throw e
+      await pause(2_000)
+    }
   }
 }
 
@@ -103,7 +167,7 @@ function mintedIds(calls: SimCall[], to: Address) {
   return ids
 }
 
-export interface Opened { ok: boolean; error?: string; nfts: Nft[]; ethSpent: bigint; tokensBought: bigint; tokensInLp: bigint; ethInLp: bigint; priceEth: number; hashes: string[]; gasWei: bigint }
+export interface Opened { ok: boolean; error?: string; transient?: boolean; nfts: Nft[]; ethSpent: bigint; tokensBought: bigint; tokensInLp: bigint; ethInLp: bigint; priceEth: number; hashes: string[]; gasWei: bigint }
 
 /** Buy with ETH, capping the buy so it moves the price at most `maxImpactPct`. */
 async function sizedBuy(key: PoolKey, ethIn: bigint, maxImpactPct: number) {

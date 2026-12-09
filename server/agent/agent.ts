@@ -10,7 +10,7 @@ import { findBellowsPool } from './bellowsPool.ts'
 import { claimIndexFees } from '../indexes/fees.ts'
 import { reviewEntry } from './review.ts'
 import { freshState, loadState, saveState, type AgentState, type EventRec, type PoolRec, type PosRec, archiveState } from './state.ts'
-import { actor, buyAndBurn, closeNfts, collectFees, isLive, keyOf, openBetween, openRange, openUpOnly, owedFees, pickTicks, sellTokens, walletEth, blockLive, liveBlocked, type Opened } from './trader.ts'
+import { actor, buyAndBurn, closeNfts, collectFees, errText, isLive, keyOf, openBetween, openRange, openUpOnly, owedFees, pickTicks, sellTokens, transientError, walletEth, blockLive, liveBlocked, type Opened } from './trader.ts'
 import type { PickFeed } from './pickFeed.ts'
 import { PROP } from '../propamm/config.ts'
 import { slot0, type PoolKey, simulate } from './v4.ts'
@@ -592,7 +592,7 @@ async function enterPicks() {
   }
 }
 
-const failedOpen = (e: Error, onHand = 0n): Opened => ({ ok: false, error: e.message.split('\n')[0], nfts: [], ethSpent: 0n, tokensBought: onHand, tokensInLp: 0n, ethInLp: 0n, priceEth: 0, hashes: [], gasWei: 0n })
+const failedOpen = (e: Error, onHand = 0n): Opened => ({ ok: false, error: errText(e), transient: transientError(e), nfts: [], ethSpent: 0n, tokensBought: onHand, tokensInLp: 0n, ethInLp: 0n, priceEth: 0, hashes: [], gasWei: 0n })
 
 async function enterPick(f: PickFeed, sizeUsd: number, t: number) {
   const st = s()
@@ -612,8 +612,10 @@ async function enterPick(f: PickFeed, sizeUsd: number, t: number) {
   const before = live ? await balance() : 0n
   const o = await openBetween(p.id, key(p), p.decimals, ethIn, 0n, lo, hi, BigInt(st.paperEth)).catch((e: Error) => failedOpen(e))
   if (!o.ok) {
-    pickRetry.set(f.poolId.toLowerCase(), t + REEVAL_MS)
-    event({ kind: 'reject', title: `Entry into ${f.pair} (Bellows Pick) failed`, detail: `${o.error ?? 'unknown error'}. Trying again in 30 minutes.`, tokenId: p.id }, t)
+    // a node that dropped a request is asked again soon; a refusal on the merits waits longer
+    const wait = o.transient ? 5 : 30
+    pickRetry.set(f.poolId.toLowerCase(), t + wait * 60_000)
+    event({ kind: 'reject', title: `Entry into ${f.pair} (Bellows Pick) failed`, detail: `${o.error ?? 'unknown error'}. Trying again in ${wait} minutes.`, tokenId: p.id }, t)
     if (live) {
       // sell back only what this entry bought; other coins in the wallet are not the agent's
       const after = await balance().catch(() => before)

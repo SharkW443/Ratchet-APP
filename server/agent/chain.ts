@@ -98,6 +98,7 @@ let nextSlot = 0
 let backoffUntil = 0
 const gap = 1000 / Math.max(1, CONFIG.rpcRps)
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+const RATE_LIMITED = /rate limit|too many requests/i
 async function limitedFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
     const now = Date.now()
@@ -105,7 +106,11 @@ async function limitedFetch(input: string | URL | Request, init?: RequestInit): 
     nextSlot = at + gap
     if (at > now) await sleep(at - now)
     const res = await fetch(input, init)
-    if (res.status !== 429 || attempt >= 6) return res
+    if (attempt >= 6) return res
+    // Some providers (Conduit) answer a rate limit with HTTP 200 and a JSON-RPC error. Reads are
+    // retried after the backoff; a batch carrying a transaction is not, so nothing is sent twice.
+    const limited = res.status === 429 || (res.ok && !String(init?.body ?? '').includes('eth_sendRawTransaction') && RATE_LIMITED.test(await res.clone().text()))
+    if (!limited) return res
     backoffUntil = Date.now() + Math.min(20_000, 500 * 2 ** attempt)
   }
 }

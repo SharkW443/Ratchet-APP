@@ -90,6 +90,7 @@ export class Taker {
   private inv = { native: 0n, stable: 0n }
   private ready = false
   private ticking = false
+  private ticks = 0
   private trading = false
   private pauseUntil = 0
   private revertsInRow = 0
@@ -121,7 +122,8 @@ export class Taker {
     // The busiest v4 pool joins the basis, so one pool's own drift does not become "fair".
     this.v4Id = keccak256(encodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'uint24' }, { type: 'int24' }, { type: 'address' }], [ETH, ADDR.stable, 3000, 60, ZERO]))
     console.log(`[taker] ${NET.name}: v3 ${PROP.takerPoolFee / 1e4}% pool ${address}, edge ${PROP.takerEdgeBps} bp, at most ${usd(PROP.takerMaxTradeUsd)} a trade`)
-    this.timers.push(setInterval(() => void this.tick(), 500))
+    // Once a second: the public RPC counts every call, and gaps in this pool last seconds.
+    this.timers.push(setInterval(() => void this.tick(), 1_000))
     this.timers.push(setInterval(() => void this.slow().then(() => this.errors.delete('slow'), (e) => this.errors.set('slow', msg(e))), 15_000))
     this.timers.push(setInterval(() => this.save(), 30_000))
     void this.slow().catch((e) => this.errors.set('slow', msg(e)))
@@ -206,7 +208,8 @@ export class Taker {
   }
 
   private held() {
-    return { native: Number(this.inv.native) / 1e18, stable: Number(this.inv.stable) / 10 ** SD }
+    const dust = (x: number) => (x < 1e-9 ? 0 : x) // a sale of the whole balance can leave a few wei
+    return { native: dust(Number(this.inv.native) / 1e18), stable: dust(Number(this.inv.stable) / 10 ** SD) }
   }
 
   // ------------------------------------------------------------------ the loop
@@ -221,7 +224,7 @@ export class Taker {
   private basis() {
     const cut = Date.now() - 600_000
     while (this.ratios.length && this.ratios[0].t < cut) this.ratios.shift()
-    if (this.ratios.length < 60) return 0
+    if (this.ratios.length < 30) return 0
     const xs = this.ratios.map((x) => x.r).sort((a, b) => a - b)
     return xs[Math.floor(xs.length / 2)]
   }
@@ -233,10 +236,11 @@ export class Taker {
       const fair0 = this.feed.mid
       if (!fair0 || this.feed.age() > 2) return this.halt('no fresh Binance price')
       const p = this.pool
+      const withV4 = this.v4Id && this.ticks++ % 5 === 0 // the basis is a 10-minute median; a sample every 5 s is plenty
       const [s0, L, v4] = await Promise.all([
         pub.readContract({ address: p.address, abi: poolAbi, functionName: 'slot0' }),
         pub.readContract({ address: p.address, abi: poolAbi, functionName: 'liquidity' }),
-        this.v4Id ? slot0(this.v4Id).catch(() => undefined) : Promise.resolve(undefined),
+        withV4 ? slot0(this.v4Id!).catch(() => undefined) : Promise.resolve(undefined),
       ])
       const now = Date.now()
       const { mid, s } = this.priceOf(s0[0], p.nativeIs0)
@@ -245,7 +249,7 @@ export class Taker {
       const basis = this.basis()
       if (!basis) {
         this.status = 'starting'
-        this.reason = 'measuring the chain\'s basis to Binance (30 s)'
+        this.reason = 'measuring the chain\'s basis to Binance (25 s)'
         return
       }
       const fair = fair0 * basis

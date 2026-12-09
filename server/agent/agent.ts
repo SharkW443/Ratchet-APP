@@ -7,6 +7,7 @@ import { CONFIG } from './config.ts'
 import { activeLiquidityEth, dailyVol, ingest, isDrained, refreshEthUsd, startCursor, windowStats } from './market.ts'
 import { amountsFor, priceFromSqrt, units } from './math.ts'
 import { findBellowsPool } from './bellowsPool.ts'
+import { claimIndexFees } from '../indexes/fees.ts'
 import { reviewEntry } from './review.ts'
 import { freshState, loadState, saveState, type AgentState, type EventRec, type PoolRec, type PosRec, archiveState } from './state.ts'
 import { actor, buyAndBurn, closeNfts, collectFees, isLive, keyOf, openRange, openUpOnly, owedFees, sellTokens, walletEth, blockLive, liveBlocked } from './trader.ts'
@@ -556,6 +557,14 @@ async function maybeCollect() {
     }
     pos.events.push({ t, kind: 'collect', text: `Collected ${usd((eth(c.fee0) + units(c.fee1, p.decimals) * p.price) * st.ethUsd)} of fees.`, tx: c.hashes[0] })
     pos.txs.push(...c.hashes)
+  }
+  // the index launchpad's protocol share burns with these fees
+  const ix = await claimIndexFees(st.ethUsd, BigInt(st.paperEth)).catch((e: Error) => ({ wei: 0n, hashes: [] as string[], error: e.message.split('\n')[0] }))
+  if (ix?.wei) {
+    st.feeEth = (BigInt(st.feeEth) + ix.wei).toString()
+    event({ kind: 'buyback', title: `Collected ${usd(eth(ix.wei) * st.ethUsd)} of index fees`, detail: "The treasury's share of index trading fees; it burns with the next buyback.", tx: ix.hashes[0] }, t)
+  } else if (ix?.error) {
+    event({ kind: 'buyback', title: 'Collecting index fees failed', detail: ix.error }, t)
   }
 }
 

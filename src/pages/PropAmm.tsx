@@ -1,5 +1,6 @@
 import { Check, Minus, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { useLocation } from 'react-router-dom'
 import { Card, ChainBadge, PageHead, Signed, Tag, useSize } from '../components/kit'
 import { Empty } from '../components/ui'
 import type { ChainId } from '../lib/chains'
@@ -153,6 +154,8 @@ const price = (p: number) => (p >= 100 ? fmtPrice(p) : `$${p.toFixed(3)}`)
 export function PropAmm() {
   const { data, failed } = usePropAmm()
   const chains = data?.chains ?? []
+  // The operator's view (live checks, loss limits, errors) opens with ?ops: #/propamm?ops
+  const ops = new URLSearchParams(useLocation().search).has('ops')
   return (
     <div>
       <PageHead eyebrow="Prop AMM" title={<>Our own quotes, on chain.</>}>
@@ -168,7 +171,7 @@ export function PropAmm() {
       {data && !chains.length && <Empty title="Starting">The agent server is starting the market maker.</Empty>}
       <div className="grid gap-4">
         {chains.map((v) => (
-          <ChainPanel key={v.chain} v={v} now={data!.now} />
+          <ChainPanel key={v.chain} v={v} now={data!.now} ops={ops} />
         ))}
       </div>
       <Card title="How it works" className="mt-4">
@@ -188,10 +191,22 @@ export function PropAmm() {
   )
 }
 
-function ChainPanel({ v, now }: { v: View; now: number }) {
+function ChainPanel({ v, now, ops }: { v: View; now: number; ops: boolean }) {
   const statusTone = v.status === 'quoting' ? 'up' : v.status === 'halted' ? 'down' : 'plain'
   const q = v.quote
   const hours = Math.max(1 / 60, (now - v.startedAt) / 3_600_000)
+  // Its coins went to the pool arbitrage: visitors see what runs, not an empty quote board.
+  if (!ops && v.taker && v.status === 'halted' && v.inventory.totalUsd < 1) {
+    return (
+      <section className="panel">
+        <header className="flex flex-wrap items-center gap-3 px-5 pb-4 pt-5">
+          <ChainBadge chain={v.chain} />
+          <Tag tone={v.mode === 'live' ? 'accent' : 'plain'}>{v.mode}</Tag>
+        </header>
+        <TakerPanel t={v.taker} chain={v.chain} native={v.native} now={now} ops={ops} />
+      </section>
+    )
+  }
   return (
     <section className="panel">
       <header className="flex flex-wrap items-center justify-between gap-3 px-5 pb-2 pt-5">
@@ -201,8 +216,8 @@ function ChainPanel({ v, now }: { v: View; now: number }) {
             {v.mode}
           </Tag>
           <Tag tone={statusTone}>{v.status === 'halted' ? 'Stopped' : v.status}</Tag>
-          {v.reason && <span className="text-[13px] text-down">{v.reason}</span>}
-          {!v.reason && v.pacing && <span className="text-[13px] text-muted">{v.pacing}</span>}
+          {ops && v.reason && <span className="text-[13px] text-down">{v.reason}</span>}
+          {(!ops || !v.reason) && v.pacing && <span className="text-[13px] text-muted">{v.pacing}</span>}
         </div>
         <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-dim">
           {v.native}/USD · running {hours < 1 ? `${Math.round(hours * 60)} min` : `${hours.toFixed(1)} h`}
@@ -247,15 +262,15 @@ function ChainPanel({ v, now }: { v: View; now: number }) {
           <Row k="Spread" v={`±${v.config.halfSpreadBps} bp, re-quoted at ${v.config.pushBps} bp or every ${v.config.heartbeatSec}s`} />
           <Row k="Quote size" v={`${fmtUsd(v.config.sizeUsd)} a side, live ${v.config.maxAgeSec}s`} />
           {v.config.latencyMs != null && <Row k="Posting delay assumed" v={`${(v.config.latencyMs / 1000).toFixed(1)} s`} />}
-          <Row k="Loss limit" v={`${fmtUsd(v.config.maxLossUsd)} in 24 h`} />
+          {ops && <Row k="Loss limit" v={`${fmtUsd(v.config.maxLossUsd)} in 24 h`} />}
           {v.hook && <Row k="Hook" v={<a className="underline underline-offset-2" href={`${explorer(v.chain)}/address/${v.hook}`} target="_blank" rel="noreferrer">{shortAddr(v.hook)}</a>} />}
-          {v.error && <p className="text-[12px] text-dim">Last error: {v.error}</p>}
+          {ops && v.error && <p className="text-[12px] text-dim">Last error: {v.error}</p>}
         </div>
       </div>
 
-      <Readiness items={v.readiness} live={v.mode === 'live'} />
+      {ops && <Readiness items={v.readiness} live={v.mode === 'live'} />}
       <FillsTable v={v} now={now} />
-      {v.taker && <TakerPanel t={v.taker} chain={v.chain} native={v.native} now={now} />}
+      {v.taker && <TakerPanel t={v.taker} chain={v.chain} native={v.native} now={now} ops={ops} />}
     </section>
   )
 }
@@ -289,7 +304,7 @@ function Readiness({ items, live }: { items?: View['readiness']; live: boolean }
 }
 
 /** Pool arbitrage: the treasury trades the chain's v3 pool back toward fair when a swap leaves it too far. */
-function TakerPanel({ t, chain, native, now }: { t: TakerView; chain: ChainId; native: string; now: number }) {
+function TakerPanel({ t, chain, native, now, ops }: { t: TakerView; chain: ChainId; native: string; now: number; ops: boolean }) {
   const tone = t.status === 'watching' ? 'up' : t.status === 'halted' ? 'down' : 'plain'
   const band = (t.pool?.feeBps ?? 0) + t.edgeBps
   return (
@@ -314,7 +329,7 @@ function TakerPanel({ t, chain, native, now }: { t: TakerView; chain: ChainId; n
         {t.start && <Row k="At the start" v={`${fmtAmount(t.start.native, `W${native}`)} + ${fmtUsd(t.start.stable, { compact: false })}`} />}
         <Row k="Gas" v={fine(t.gasUsd)} />
         {t.pool && <Row k="Pool" v={<a className="underline underline-offset-2" href={`${explorer(chain)}/address/${t.pool.address}`} target="_blank" rel="noreferrer">{shortAddr(t.pool.address)}</a>} />}
-        {t.error && <p className="text-[12px] text-dim md:col-span-2">Last error: {t.error}</p>}
+        {ops && t.error && <p className="text-[12px] text-dim md:col-span-2">Last error: {t.error}</p>}
       </div>
       {t.recent.length > 0 && (
         <div className="overflow-x-auto px-5 pb-5">

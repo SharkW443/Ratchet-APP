@@ -268,6 +268,20 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     ),
   },
   {
+    id: 'propamm',
+    title: 'Prop AMM and pool arbitrage',
+    body: (
+      <>
+        <P>
+          Bellows also trades each chain’s native coin against its dollar stablecoin, on small capital while it proves itself. On Robinhood Chain a Uniswap v4 pool fills swaps through a hook instead of a curve: the agent posts a bid and an ask from Binance’s live price plus a spread, and every swap fills at that quote. On Elysium the treasury trades the public wrapped-HYPE/USDC pool back toward the fair price whenever a swap pushes it away, only when the trade beats the fair price after gas.
+        </P>
+        <P>
+          Every fill and trade is scored against simply holding the coins. The live figures are on the <Link to="/propamm" className="text-ink underline underline-offset-4">Prop AMM page</Link>.
+        </P>
+      </>
+    ),
+  },
+  {
     id: 'architecture',
     title: 'How the agent runs',
     body: (

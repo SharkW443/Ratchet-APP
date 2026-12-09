@@ -1,4 +1,4 @@
-import { Activity, BookOpen, Bot, Compass, Flame, Layers, LayoutGrid, Search } from 'lucide-react'
+import { BookOpen, Bot, Compass, Flame, Layers, LayoutGrid, Search } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { APP_NAME, LAUNCH_URL, LAUNCH_VENUE, TOKEN, X_URL } from '../lib/config'
@@ -15,7 +15,6 @@ const NAV = [
   { to: '/indexes', label: 'Indexes', icon: Layers },
   { to: '/pools', label: 'Pools', icon: LayoutGrid },
   { to: '/agent', label: 'Agent', icon: Bot },
-  { to: '/propamm', label: 'Prop AMM', icon: Activity },
   { to: '/burn', label: `$${TOKEN}`, icon: Flame },
   { to: '/docs', label: 'Docs', icon: BookOpen },
 ]

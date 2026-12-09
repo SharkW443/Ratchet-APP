@@ -6,7 +6,7 @@
 // Runs on Node 22.18+ with type stripping, no build step.
 
 import { createReadStream, existsSync, statSync } from 'node:fs'
-import { timingSafeEqual } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { extname, join, normalize } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -21,6 +21,8 @@ const ADMIN_TOKEN = process.env.ADMIN_TOKEN || ''
 const PORT = Number(process.env.PORT ?? 8787)
 const DIST = fileURLToPath(new URL('../dist/', import.meta.url))
 const MAX_BODY = 400_000
+const MAX_CHAT_BODY = 150_000 // about 35k tokens of conversation and tool results
+const CHAT_PER_HOUR = 150 // every visitor together: a ceiling on the Anthropic bill
 const MAX_MESSAGES = 80
 
 const client = new Anthropic()
@@ -41,41 +43,66 @@ function send(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body))
 }
 
-async function readJson(req: IncomingMessage) {
+async function readJson(req: IncomingMessage, max = MAX_BODY) {
   let size = 0
   const chunks: Buffer[] = []
   for await (const chunk of req) {
     size += chunk.length
-    if (size > MAX_BODY) throw new Error('Conversation too long')
+    if (size > max) throw new Error('Conversation too long')
     chunks.push(chunk as Buffer)
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-/** Only plain conversation turns get through: no system messages, no extra parameters. */
+/** Blocks that cost far more than text: never accepted from the browser, at any depth. */
+const HEAVY = new Set(['image', 'document', 'search_result', 'container_upload'])
+const heavy = (x: unknown): boolean => Array.isArray(x) ? x.some(heavy) : Boolean(x && typeof x === 'object' && (HEAVY.has(String((x as { type?: unknown }).type)) || heavy((x as { content?: unknown }).content)))
+
+/** Only plain conversation turns get through: no system messages, no extra parameters, no files. */
 function validMessages(x: unknown): x is BetaMessageParam[] {
-  return Array.isArray(x) && x.length > 0 && x.length <= MAX_MESSAGES && x.every((m) => m && (m.role === 'user' || m.role === 'assistant') && (typeof m.content === 'string' || Array.isArray(m.content)))
+  return Array.isArray(x) && x.length > 0 && x.length <= MAX_MESSAGES && x.every((m) => m && (m.role === 'user' || m.role === 'assistant') && (typeof m.content === 'string' || (Array.isArray(m.content) && !heavy(m.content))))
+}
+
+/** One line, no URLs: errors shown to visitors must not carry node addresses or keys inside them. */
+export const publicError = (e: unknown) => String((e as Error)?.message ?? e).split('\n')[0].replace(/\b(?:https?|wss?):\/\/\S+/gi, '[node]').slice(0, 300)
+
+/** The visitor's address. Railway's edge sets X-Real-IP itself; X-Forwarded-For can carry a caller's own value first. */
+function clientIp(req: IncomingMessage) {
+  const real = String(req.headers['x-real-ip'] ?? '').trim()
+  if (real) return real
+  const xff = String(req.headers['x-forwarded-for'] ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+  return xff[xff.length - 1] ?? req.socket.remoteAddress ?? '?'
 }
 
 // Per-IP limits on the public chat so nobody can run up the Anthropic bill, and on the pool finder
 // so nobody can tie up the RPC. Each kind of request counts on its own.
 const hits = new Map<string, number[]>()
 function limited(req: IncomingMessage, max: number, windowMs: number, kind = 'chat') {
-  const ip = String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? '?').split(',')[0].trim()
-  const key = `${kind}:${ip}`
+  const key = `${kind}:${clientIp(req)}`
   const t = Date.now()
-  const xs = (hits.get(key) ?? []).filter((x) => t - x < windowMs)
+  const xs = (hits.get(key) ?? []).filter((x) => t - x < windowMs).slice(-max)
   xs.push(t)
   hits.set(key, xs)
-  if (hits.size > 5000) hits.clear()
+  // forget callers that went quiet; never wipe the counters of active ones
+  if (hits.size > 5000) for (const [k, v] of hits) if (t - v[v.length - 1] > 15 * 60_000) hits.delete(k)
   return xs.length > max
 }
 
+let chatHour: number[] = []
+function chatBudgetSpent() {
+  const t = Date.now()
+  chatHour = chatHour.filter((x) => t - x < 3_600_000)
+  if (chatHour.length >= CHAT_PER_HOUR) return true
+  chatHour.push(t)
+  return false
+}
+
 async function chat(req: IncomingMessage, res: ServerResponse) {
-  if (limited(req, 40, 10 * 60_000)) return send(res, 429, { error: 'rate_limited', detail: 'Too many questions; try again in a few minutes.' })
+  if (limited(req, 20, 10 * 60_000)) return send(res, 429, { error: 'rate_limited', detail: 'Too many questions; try again in a few minutes.' })
+  if (chatBudgetSpent()) return send(res, 429, { error: 'rate_limited', detail: 'The agent is answering a lot of people right now; try again in a few minutes.' })
   let body: { messages?: unknown }
   try {
-    body = await readJson(req)
+    body = await readJson(req, MAX_CHAT_BODY)
   } catch (e) {
     return send(res, 400, { error: (e as Error).message })
   }
@@ -83,7 +110,7 @@ async function chat(req: IncomingMessage, res: ServerResponse) {
   try {
     const message = await client.beta.messages.create({
       model: AGENT_MODEL,
-      max_tokens: 16000,
+      max_tokens: 8000,
       output_config: { effort: 'medium' },
       // If a request is declined, the API re-runs it on Anthropic's recommended
       // fallback model inside the same call instead of returning a refusal.
@@ -98,7 +125,7 @@ async function chat(req: IncomingMessage, res: ServerResponse) {
     send(res, 200, { content: message.content, stop_reason: message.stop_reason, model: message.model })
   } catch (e) {
     if (e instanceof Anthropic.CredentialsError || e instanceof Anthropic.AuthenticationError) return send(res, 503, { error: 'no_key', detail: 'The server has no valid Anthropic credentials.' })
-    if (e instanceof Anthropic.APIError) return send(res, e.status ?? 502, { error: 'api_error', detail: e.message })
+    if (e instanceof Anthropic.APIError) return send(res, e.status === 429 ? 429 : 502, { error: 'api_error', detail: 'The agent could not answer right now; try again in a minute.' })
     console.error(e)
     send(res, 500, { error: 'server_error' })
   }
@@ -128,11 +155,13 @@ function state(req: IncomingMessage, res: ServerResponse) {
   res.end(cached.gz)
 }
 
+/** Compares digests, which always have the same length, so no header can make the comparison throw. */
 function authorized(req: IncomingMessage) {
   const token = ADMIN_TOKEN
+  if (!token || token.length < 16) return false
   const got = String(req.headers.authorization ?? '').replace(/^Bearer\s+/i, '')
-  if (!token || token.length < 16 || got.length !== token.length) return false
-  return timingSafeEqual(Buffer.from(got), Buffer.from(token))
+  const digest = (s: string) => createHash('sha256').update(s).digest()
+  return timingSafeEqual(digest(got), digest(token))
 }
 
 async function admin(req: IncomingMessage, res: ServerResponse) {
@@ -154,7 +183,7 @@ async function indexes(req: IncomingMessage, res: ServerResponse, url: URL) {
   try {
     if (op === '') {
       const chains = poolChains()
-      const out = await Promise.all(chains.map((c) => poolsQuery(c, 'indexes').catch((e: Error) => ({ chain: c, deployed: false, error: e.message, indexes: [] }))))
+      const out = await Promise.all(chains.map((c) => poolsQuery(c, 'indexes').catch((e: Error) => ({ chain: c, deployed: false, error: publicError(e), indexes: [] }))))
       return send(res, chains.length ? 200 : 503, { chains: out })
     }
     if (op !== 'index' && op !== 'account') return send(res, 404, { error: 'unknown index request' })
@@ -163,7 +192,7 @@ async function indexes(req: IncomingMessage, res: ServerResponse, url: URL) {
     const args = { id: (url.searchParams.get('id') ?? '').slice(0, 12), account: (url.searchParams.get('account') ?? '').slice(0, 42) }
     send(res, 200, await poolsQuery(chain, op === 'index' ? 'index' : 'index-account', args))
   } catch (e) {
-    send(res, 404, { error: (e as Error).message })
+    send(res, 404, { error: publicError(e) })
   }
 }
 
@@ -179,7 +208,7 @@ async function pools(req: IncomingMessage, res: ServerResponse, url: URL) {
       if (!poolChains().includes(body.chain as never)) return send(res, 400, { error: `chain must be one of: ${poolChains().join(', ')}` })
       return send(res, 200, await poolsQuery(String(body.chain), 'simulate', { from: body.from, txs: body.txs }))
     } catch (e) {
-      return send(res, 400, { error: (e as Error).message })
+      return send(res, 400, { error: publicError(e) })
     }
   }
   if (req.method !== 'GET') return send(res, 405, { error: 'GET only' })
@@ -192,7 +221,7 @@ async function pools(req: IncomingMessage, res: ServerResponse, url: URL) {
   try {
     if (op === 'status' || op === 'picks') {
       const chains = poolChains()
-      const out = await Promise.all(chains.map((c) => poolsQuery(c, op).catch((e: Error) => (op === 'picks' ? [{ chain: c, status: 'error', error: e.message }] : { chain: c, error: e.message }))))
+      const out = await Promise.all(chains.map((c) => poolsQuery(c, op).catch((e: Error) => (op === 'picks' ? [{ chain: c, status: 'error', error: publicError(e) }] : { chain: c, error: publicError(e) }))))
       return send(res, chains.length ? 200 : 503, op === 'picks' ? { picks: out.flat() } : { chains: out })
     }
     if (!['tokens', 'search', 'pool', 'strategy'].includes(op)) return send(res, 404, { error: 'unknown pool finder request' })
@@ -200,19 +229,53 @@ async function pools(req: IncomingMessage, res: ServerResponse, url: URL) {
     if (!poolChains().includes(chain as never)) return send(res, 400, { error: `chain must be one of: ${poolChains().join(', ')}` })
     send(res, 200, await poolsQuery(chain, op, args))
   } catch (e) {
-    send(res, 503, { error: (e as Error).message })
+    send(res, 503, { error: publicError(e) })
   }
 }
 
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Content-Security-Policy': "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+  'Strict-Transport-Security': 'max-age=31536000',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+}
+
+/** A request that throws, now or later, gets an error answer; the server and its agents keep running. */
+function failed(res: ServerResponse, e: unknown) {
+  console.error('[http]', publicError(e))
+  if (res.headersSent) return void res.destroy()
+  send(res, 400, { error: 'bad request' })
+}
+const guard = (res: ServerResponse, p: Promise<unknown>) => void p.catch((e) => failed(res, e))
+
 createServer((req, res) => {
+  try {
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v)
+    route(req, res)
+  } catch (e) {
+    failed(res, e)
+  }
+}).listen(PORT, () => {
+  console.log(`Bellows server on http://localhost:${PORT}`)
+  if (process.env.AGENT_DISABLED !== 'true') startAgents()
+  startPoolFinder()
+})
+
+// Last line of defence: log and keep serving. The agents run in their own processes, and a dead
+// server would take their stop losses down with it.
+process.on('unhandledRejection', (e) => console.error('[unhandled rejection]', publicError(e)))
+process.on('uncaughtException', (e) => console.error('[uncaught exception]', publicError(e)))
+
+function route(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? '/', 'http://x')
   if (url.pathname === '/api/agent') {
     if (req.method !== 'POST') return send(res, 405, { error: 'POST only' })
-    return void chat(req, res)
+    return guard(res, chat(req, res))
   }
   if (url.pathname === '/api/state') return state(req, res)
-  if (url.pathname.startsWith('/api/pools/')) return void pools(req, res, url)
-  if (url.pathname === '/api/indexes' || url.pathname.startsWith('/api/indexes/')) return void indexes(req, res, url)
+  if (url.pathname.startsWith('/api/pools/')) return guard(res, pools(req, res, url))
+  if (url.pathname === '/api/indexes' || url.pathname.startsWith('/api/indexes/')) return guard(res, indexes(req, res, url))
   if (url.pathname === '/api/health') return send(res, ready() ? 200 : 503, { ready: ready(), ...health() })
   if (url.pathname === '/api/propamm') {
     const chains = propammViews()
@@ -220,15 +283,11 @@ createServer((req, res) => {
   }
   if (url.pathname === '/api/admin') {
     if (req.method !== 'POST') return send(res, 405, { error: 'POST only' })
-    return void admin(req, res)
+    return guard(res, admin(req, res))
   }
   if (req.method === 'GET') return serveStatic(req, res)
   send(res, 405, { error: 'Method not allowed' })
-}).listen(PORT, () => {
-  console.log(`Bellows server on http://localhost:${PORT}`)
-  if (process.env.AGENT_DISABLED !== 'true') startAgents()
-  startPoolFinder()
-})
+}
 
 // A redeploy sends SIGTERM. As PID 1 in the container, node ignores it unless handled; handle it
 // so each agent gets a moment to stop cleanly (a live prop AMM cancels its quote on the hook).

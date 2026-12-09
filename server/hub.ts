@@ -37,7 +37,7 @@ const bootAt = Date.now()
 /** The pool finder reads public chain data only: it gets no keys at all. */
 function poolsEnv(chain: ChainKey) {
   const env: NodeJS.ProcessEnv = {}
-  for (const [k, v] of Object.entries(process.env)) if (!/PRIVATE_KEY|ANTHROPIC|ADMIN_TOKEN|SECRET|PASSWORD/i.test(k)) env[k] = v
+  for (const [k, v] of Object.entries(process.env)) if (!/KEY|TOKEN|SECRET|PASSWORD|MNEMONIC|ANTHROPIC/i.test(k)) env[k] = v
   return { ...env, CHAIN: chain, [`RPC_RPS_${chain.toUpperCase()}`]: POOLS_RPC_RPS }
 }
 

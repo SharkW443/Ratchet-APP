@@ -85,6 +85,18 @@ function Markdown({ text }: { text: string }) {
   return <div className="space-y-2.5">{blocks}</div>
 }
 
+/** The server takes at most about 150 KB of conversation: drop the oldest questions, with their
+ *  answers and tool results, until it fits. Returns where the current question now starts. */
+function trimHistory(h: BetaMessageParam[], start: number) {
+  while (JSON.stringify(h).length > 120_000) {
+    const next = h.findIndex((m, i) => i > 0 && m.role === 'user' && typeof m.content === 'string')
+    if (next <= 0 || next > start) break
+    h.splice(0, next)
+    start -= next
+  }
+  return start
+}
+
 async function callAgent(messages: BetaMessageParam[]) {
   let res: Response
   try {
@@ -117,12 +129,13 @@ export function AgentChat() {
     if (!q || busy) return
     setInput('')
     setTurns((t) => [...t, { role: 'user', text: q }])
-    const start = history.current.length
+    let start = history.current.length
     history.current.push({ role: 'user', content: q })
     const tools: string[] = []
     setBusy('Thinking')
     try {
       for (let step = 0; step < MAX_STEPS; step++) {
+        start = trimHistory(history.current, start)
         const res = await callAgent(history.current)
         history.current.push({ role: 'assistant', content: res.content as unknown as BetaContentBlockParam[] })
         if (res.stop_reason === 'refusal') {

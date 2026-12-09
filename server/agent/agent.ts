@@ -539,7 +539,7 @@ async function rebalance(pos: PosRec, p: PoolRec, t: number) {
   const back = await exit(pos, p, 'Re-centring above the range.', t, { rebalance: true })
   if (back === undefined) return
   const vol = p.signals?.vol ?? 0.8
-  const o = await openRange(p.id, key(p), p.decimals, toWei(back), rangeHalfWidth(vol), BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: e.message, hashes: [] as string[] }))
+  const o = await openRange(p.id, key(p), p.decimals, toWei(back), rangeHalfWidth(vol), BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: errText(e), hashes: [] as string[] }))
   if (!o.ok || !('nfts' in o)) {
     pos.status = 'exited'
     pos.closedAt = t

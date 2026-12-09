@@ -43,7 +43,7 @@ process.on('message', (m: Msg) => {
   if (m?.type !== 'query') return
   answer(m.op, m.args ?? {}).then(
     (value) => process.send?.({ type: 'result', id: m.id, ok: true, value }),
-    (e: Error) => process.send?.({ type: 'result', id: m.id, ok: false, error: e.message }),
+    (e: Error) => process.send?.({ type: 'result', id: m.id, ok: false, error: String(e?.message ?? e).split('\n')[0].replace(/\b(?:https?|wss?):\/\/\S+/gi, '[node]').slice(0, 300) }),
   )
 })
 

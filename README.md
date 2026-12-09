@@ -1,6 +1,8 @@
 # Bellows
 
-An AI agent that provides liquidity to new tokens on **Robinhood Chain** and **Elysium** with treasury capital. Every trading fee its positions earn buys back **$BELLOWS** and sends it to the burn address. Revenue comes from trading volume. The agent does not launch tokens; the index launchpad (below) lets visitors launch index tokens.
+**Agentic Market-Making at its finest.** Bellows is an agentic market-making solution that simultaneously manages multiple LP positions across EVM chains and Solana. Generated fees are used to buy back and burn **$BELLOWS** while rewarding holders.
+
+Today: an AI agent that provides liquidity to new tokens on **Robinhood Chain** and **Elysium** with treasury capital. Every trading fee its positions earn buys back **$BELLOWS** and sends it to the burn address. Revenue comes from trading volume. The agent does not launch tokens; the index launchpad (below) lets visitors launch index tokens.
 
 - **The agent** (`server/agent/`) runs one process per chain (`server/worker.ts`).
   - It reads that chain's Uniswap v4 PoolManager block by block and screens every new pool.

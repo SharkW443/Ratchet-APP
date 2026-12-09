@@ -4,7 +4,7 @@ import { Floor } from '../components/Floor'
 import { BarChart, Card, FeedItem, Signed, Stat, aprText } from '../components/kit'
 import { BuyButton } from '../components/Layout'
 import { PoolCard } from '../components/PoolCard'
-import { LAUNCH_VENUE, TOKEN } from '../lib/config'
+import { APP_NAME, LAUNCH_VENUE, TOKEN } from '../lib/config'
 import { fmtNum, fmtPct, fmtUsd, timeAgo } from '../lib/format'
 import { POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
@@ -90,8 +90,11 @@ export function Home() {
             Supply out.
           </h1>
           <Link to="/docs" className="mt-7 inline-block font-mono text-[12.5px] uppercase tracking-[0.14em] text-ink hover:text-accent">
-            An AI agent that LPs new tokens and burns ${TOKEN} with every fee →
+            Agentic Market-Making at its finest →
           </Link>
+          <p className="mt-4 max-w-[620px] text-[16px] leading-relaxed text-muted">
+            {APP_NAME} is an agentic market-making solution that simultaneously manages multiple LP positions across EVM chains and Solana. Generated fees are used to buy back and burn ${TOKEN} while rewarding holders.
+          </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <BuyButton big />
             <Link to="/pools" className="btn btn-ghost">

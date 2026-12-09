@@ -84,6 +84,9 @@ function edges(p: IndexPoolState): { far: number; launch: number } {
 }
 
 /** What the pool holds now: index tokens still for sale and the asset paid in (raw units). */
+/** Less than one raw unit is floating-point noise around the launch price, not an amount. */
+const dust = (x: number) => (x >= 1 ? x : 0)
+
 export function poolHoldings(p: IndexPoolState): { tokensLeft: number; assetIn: number; launchTokenInAsset: number } {
   const s = sOf(p)
   const L = lOf(p)
@@ -92,10 +95,10 @@ export function poolHoldings(p: IndexPoolState): { tokensLeft: number; assetIn: 
   const scale = 10 ** (18 - p.assetDecimals)
   if (p.tokenIs0) {
     const c = Math.max(s, launch)
-    return { tokensLeft: L * (1 / c - 1 / far), assetIn: Math.max(0, L * (c - launch)), launchTokenInAsset: launch * launch * scale }
+    return { tokensLeft: L * (1 / c - 1 / far), assetIn: dust(L * (c - launch)), launchTokenInAsset: launch * launch * scale }
   }
   const c = Math.min(s, launch)
-  return { tokensLeft: L * (c - far), assetIn: Math.max(0, L * (1 / c - 1 / launch)), launchTokenInAsset: (1 / (launch * launch)) * scale }
+  return { tokensLeft: L * (c - far), assetIn: dust(L * (1 / c - 1 / launch)), launchTokenInAsset: (1 / (launch * launch)) * scale }
 }
 
 export interface Quote {

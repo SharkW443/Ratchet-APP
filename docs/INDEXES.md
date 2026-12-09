@@ -15,6 +15,8 @@ The Indexes page (`/#/indexes`) lets anyone launch an **index token** from their
 
 The server finds each launcher by itself: its address follows from the treasury address, so no variable has to be set.
 
+**First index:** Bellows Core (`$BCORE`, index #0 on Robinhood Chain, token [`0x281f925bea42e81f9acb35209403af678e4d0559`](https://robinhoodchain.blockscout.com/address/0x281f925bea42e81f9acb35209403af678e4d0559)), launched by the treasury with `indexLaunch`: 50% ETH, 50% USDG, a $25,000 starting value, 70% of every fee to holders (creator share 0), and a $1 first buy in the ETH pool ([launch](https://robinhoodchain.blockscout.com/tx/0xcd71a324d6c18bc05e1799c919e67c4e6fb93aca2877d27ebf2d7b576b16299d)).
+
 ## How an index works
 
 - **Assets and weights.** 2 to 5 assets that the launchpad's owner reviewed (`setAsset`). Each one is at least 5% of the index, and the weights add up to 100%.
@@ -133,4 +135,4 @@ The deploy runs from the treasury wallet, inside the chain's agent process. Noth
 1. `POST /api/admin {"action":"indexDeploy","chain":"elysium"}` returns the simulated plan: the factory (if missing), the launcher, and the gas coin and the stablecoin allowed as assets.
 2. With `"args":{"send":true}` it deploys. The answer gives the launcher address and its block, and the server records them.
 3. Within a minute the pool finder sees the launcher's code at the planned address and the Indexes page goes live on that chain. Nothing to set on Railway.
-4. More assets: `indexAsset` (`asset`, `allowed`). Terms: `indexTerms` (`feeBps`, `protocolBps`, `creationFeeWei`). `indexPause`. `indexClaimProtocol` pays the protocol share to the treasury.
+4. More assets: `indexAsset` (`asset`, `allowed`). An index from the treasury: `indexLaunch` (`name`, `symbol`, `about`, `assets` of `native`/`stable` with `pct` and an optional `buyUsd`, `fdvUsd`, `holdersPct`). Terms: `indexTerms` (`feeBps`, `protocolBps`, `creationFeeWei`). `indexPause`. `indexClaimProtocol` pays the protocol share to the treasury.

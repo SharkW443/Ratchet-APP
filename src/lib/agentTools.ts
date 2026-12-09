@@ -1,6 +1,7 @@
 // Runs the chat agent's tools in the browser against the state the agent server publishes.
 // Every tool is read-only.
 
+import type { Pick, PoolRow, StrategyAnswer } from './pools'
 import type { AgentToolName } from './agentSpec'
 import { CHAINS, getChain } from './chains'
 import { FACTORS, GATES, POLICY } from './policy'
@@ -248,6 +249,113 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
       return JSON.stringify({
         buybacks: w.buybacks.slice(0, clampLimit(input.limit, 30)).map((b) => ({ at: iso(b.t), usd: r2(b.usd), bellows_burned: Math.round(b.bellows), avg_price_usd: b.price, pools: b.positions, tx: b.tx })),
       })
+    default:
+      return JSON.stringify({ error: `Unknown tool ${name}` })
+  }
+}
+
+// ---- pool finder tools (async: they ask the server's pool finder) ----
+
+const POOL_TOOLS = new Set(['search_pools', 'get_pool_strategy', 'get_bellows_picks'])
+const r4 = (x: number | null | undefined) => (x === null || x === undefined || !Number.isFinite(x) ? null : Math.round(x * 10_000) / 10_000)
+
+async function getJson(url: string) {
+  const res = await fetch(url, { cache: 'no-store' })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(body?.detail ?? body?.error ?? `server answered ${res.status}`)
+  return body
+}
+
+function poolBrief(p: PoolRow) {
+  return {
+    pool_id: p.id,
+    chain: p.chain,
+    pair: `${p.token0.symbol}/${p.token1.symbol}`,
+    token0: { symbol: p.token0.symbol, address: p.token0.address, verified: p.verified0 ?? null },
+    token1: { symbol: p.token1.symbol, address: p.token1.address, verified: p.verified1 ?? null },
+    type: `Uniswap ${p.kind}`,
+    fee: p.dynamic ? 'dynamic' : `${p.fee / 1e4}%`,
+    hook: p.hooks,
+    price_token1_per_token0: r4(p.price),
+    volume_24h_usd: r4(p.volume24hUsd),
+    fees_24h_usd: r4(p.fees24hUsd),
+    depth_2pct_usd: r4(p.depth2pctUsd),
+    fee_apr_if_in_range_5pct: r4(p.feeApr5),
+    price_range_24h_pct: r4(p.range24hPct),
+    deposit_from_site: p.depositable ?? false,
+    warnings: p.flags?.length ? p.flags : undefined,
+    page: `#/explore/${p.chain}/${p.id}`,
+  }
+}
+
+function reportBrief(a: StrategyAnswer) {
+  const r = a.report
+  if (!r) return null
+  const b = r.best
+  return {
+    verdict: r.verdict,
+    confidence: r.confidence,
+    days_replayed: r4(r.days),
+    swaps_replayed: r.swaps,
+    daily_price_move_pct: r4(r.dailyVolPct),
+    counted_in: a.quote?.symbol,
+    position_usd: a.depositUsd,
+    best: b ? {
+      range: b.spec.label,
+      days_ahead_of_holding: `${b.windows.beatHold}/${b.windows.n}`,
+      median_day_vs_holding_pct: r4(b.windows.medianVsHoldPct),
+      worst_day_vs_holding_pct: r4(b.windows.worstVsHoldPct),
+      median_fee_apr_pct: r4(b.windows.medianFeeAprPct),
+      median_time_in_range_pct: r4(b.windows.medianInRangePct),
+      whole_period_vs_holding_pct: r4(b.whole.vsHoldPct),
+      rebalances_whole_period: b.whole.rebalances,
+    } : null,
+    out_of_sample: r.outOfSample ? { chosen_on_earlier_days: r.outOfSample.spec.label, later_days: r.outOfSample.n, later_days_ahead: r.outOfSample.beatHold, later_median_day_pct: r4(r.outOfSample.medianVsHoldPct) } : null,
+    range_now: r.suggestion ? { price_lower: r4(r.suggestion.priceLower), price_upper: r4(r.suggestion.priceUpper) } : null,
+    reasons: r.reasons,
+    other_ranges: r.ranked.slice(1, 5).map((x) => ({ range: x.spec.label, days_ahead: `${x.windows.beatHold}/${x.windows.n}`, median_day_pct: r4(x.windows.medianVsHoldPct), worst_day_pct: r4(x.windows.worstVsHoldPct) })),
+  }
+}
+
+export function isAsyncTool(name: string) {
+  return POOL_TOOLS.has(name)
+}
+
+export async function runAsyncTool(name: string, input: Record<string, unknown>): Promise<string> {
+  const str = (v: unknown) => (typeof v === 'string' ? v.trim().slice(0, 80) : '')
+  const chain = str(input.chain)
+  switch (name) {
+    case 'search_pools': {
+      const n = Math.min(20, Math.max(1, Number(input.limit) || 10))
+      const body = await getJson(`./api/pools/search?chain=${encodeURIComponent(chain)}&a=${encodeURIComponent(str(input.token))}&b=${encodeURIComponent(str(input.paired_with))}&limit=${n}`)
+      return JSON.stringify({
+        chain,
+        hours_covered: r4(body.coveredHours),
+        pools_found: body.total,
+        pools_hidden_for_warning_signs: body.hidden ?? 0,
+        note: 'Symbols match verified tokens first; look-alike tokens and pools with absurd fees, wild prices or no depth are left out.',
+        pools: (body.rows as PoolRow[]).map(poolBrief),
+      })
+    }
+    case 'get_pool_strategy': {
+      const days = Number(input.days) === 3 ? 3 : 7
+      const url = `./api/pools/strategy?chain=${encodeURIComponent(chain)}&id=${encodeURIComponent(str(input.pool_id))}&days=${days}`
+      let a: StrategyAnswer = await getJson(url)
+      for (let i = 0; i < 30 && a.status === 'loading'; i++) {
+        await new Promise((r) => setTimeout(r, 3000))
+        a = await getJson(url)
+      }
+      if (a.status === 'loading') return JSON.stringify({ status: 'still loading', progress_pct: Math.round((a.progress ?? 0) * 100), note: 'The pool finder is still reading this pool\'s swaps. Ask again in a minute.' })
+      if (a.status === 'error') return JSON.stringify({ status: 'error', error: a.error })
+      return JSON.stringify({ pool: a.pool ? poolBrief(a.pool) : null, replay: reportBrief(a) })
+    }
+    case 'get_bellows_picks': {
+      const body = await getJson('./api/pools/picks')
+      return JSON.stringify({
+        note: 'Pools and ranges chosen by replaying the last 7 days of swaps; past results, not a promise.',
+        picks: (body.picks as Pick[]).map((p) => ({ chain: p.chain, pair: p.pair, group: p.group, status: p.status, why_this_pair: p.note, pool: p.pool ? poolBrief(p.pool) : null, replay: p.answer ? reportBrief(p.answer) : null })),
+      })
+    }
     default:
       return JSON.stringify({ error: `Unknown tool ${name}` })
   }

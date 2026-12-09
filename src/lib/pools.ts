@@ -1,0 +1,171 @@
+// The pool finder's data, from the server's /api/pools/* (server/pools/). Shapes mirror
+// server/pools/directory.ts, strategy.ts and service.ts.
+import { useEffect, useRef, useState } from 'react'
+import type { ChainId } from './chains'
+
+export interface PoolToken {
+  address: string
+  symbol: string
+  name: string
+  decimals: number
+  usd: number | null
+}
+
+export interface PoolRow {
+  chain: ChainId
+  id: string
+  kind: 'v3' | 'v4'
+  token0: PoolToken
+  token1: PoolToken
+  fee: number
+  dynamic: boolean
+  tickSpacing: number
+  hooks: string | null
+  price: number
+  tick: number
+  liquidity: number
+  swaps24h: number
+  volume24hUsd: number | null
+  fees24hUsd: number | null
+  depth2pctUsd: number | null
+  feeApr5: number | null
+  feeApr20: number | null
+  change24hPct: number | null
+  range24hPct: number | null
+  lastSwapAt: number
+  verified0?: boolean
+  verified1?: boolean
+  depositable?: boolean
+  /** positions in it can be closed from the site (deposits may still be off) */
+  withdrawable?: boolean
+  /** warning signs: absurd fee, wild price, no depth, unverified tokens */
+  flags?: string[]
+}
+
+export interface SearchAnswer {
+  rows: PoolRow[]
+  total: number
+  /** pools left out for warning signs */
+  hidden: number
+  coveredHours: number
+}
+
+export interface TokenHit extends PoolToken {
+  volume24hUsd: number
+  pools: number
+  verified: boolean
+}
+
+export interface Spec {
+  id: string
+  label: string
+  width: number | null
+  rebalanceAfterSec: number | null
+}
+
+export interface Summary {
+  spec: Spec
+  whole: { feeAprPct: number; netAprPct: number; vsHoldPct: number; inRangePct: number; rebalances: number; days: number }
+  windows: { n: number; beatHold: number; medianVsHoldPct: number; p25VsHoldPct: number; worstVsHoldPct: number; medianFeeAprPct: number; medianInRangePct: number }
+  score: number
+}
+
+export interface Report {
+  swaps: number
+  from: number
+  to: number
+  days: number
+  dailyVolPct: number
+  best: Summary | null
+  ranked: Summary[]
+  outOfSample: { spec: Spec; n: number; beatHold: number; medianVsHoldPct: number; same: boolean } | null
+  verdict: 'provide' | 'avoid' | 'thin'
+  confidence: 'high' | 'medium' | 'low'
+  reasons: string[]
+  suggestion: { tickLower: number; tickUpper: number; priceLower: number; priceUpper: number } | null
+}
+
+export interface StrategyAnswer {
+  status: 'ready' | 'loading' | 'error'
+  progress?: number
+  error?: string
+  pool?: PoolRow
+  report?: Report
+  quote?: { symbol: string; usd: number | null; isToken1: boolean }
+  depositUsd?: number
+  rebalanceGasUsd?: number
+  days?: number
+  computedAt?: number
+}
+
+export interface Pick {
+  chain: ChainId
+  group: 'main' | 'bellows'
+  pair: string
+  note: string
+  status: 'ready' | 'loading' | 'none' | 'soon' | 'error'
+  error?: string
+  pool?: PoolRow
+  answer?: StrategyAnswer
+  alternatives?: { pool: PoolRow; verdict: Report['verdict']; score: number | null; label: string | null }[]
+}
+
+export interface FinderStatus {
+  chain: ChainId
+  ready: boolean
+  coveredHours: number
+  pools: number
+  lastError: string | null
+  error?: string
+}
+
+export const feeLabel = (p: Pick['pool'] | PoolRow) => (p ? (p.dynamic ? 'Dynamic fee' : `${+(p.fee / 1e4).toFixed(4)}%`) : '')
+export const poolName = (p: PoolRow) => `${p.token0.symbol}/${p.token1.symbol}`
+
+/** GET a pool finder URL; refetches when `url` changes and, if `everyMs` is set, on that interval.
+ *  `keepPolling(data)` returning false stops the interval (a report that finished loading). */
+export function usePoolsApi<T>(url: string | null, everyMs = 0, keepPolling?: (d: T) => boolean) {
+  const [data, setData] = useState<T | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const keep = useRef(keepPolling)
+  keep.current = keepPolling
+  useEffect(() => {
+    if (!url) {
+      setData(null)
+      return
+    }
+    let stop = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    setLoading(true)
+    setError(null)
+    const run = async () => {
+      try {
+        const res = await fetch(url, { cache: 'no-store' })
+        const body = await res.json().catch(() => ({}))
+        if (stop) return
+        if (!res.ok) {
+          setError(body?.detail ?? body?.error ?? `The server answered ${res.status}`)
+        } else {
+          setData(body as T)
+          setError(null)
+          if (everyMs && keep.current && !keep.current(body as T)) return
+        }
+      } catch {
+        if (!stop) setError('Could not reach the Bellows server.')
+      } finally {
+        if (!stop) setLoading(false)
+      }
+      if (everyMs && !stop) timer = setTimeout(run, everyMs)
+    }
+    void run()
+    return () => {
+      stop = true
+      clearTimeout(timer)
+    }
+  }, [url, everyMs])
+  return { data, error, loading }
+}
+
+export const pct = (x: number | null | undefined, digits = 1) => (x === null || x === undefined || !Number.isFinite(x) ? '–' : `${Math.abs(x) >= 1000 ? Math.round(x).toLocaleString('en-US') : x.toFixed(digits)}%`)
+export const signedPct = (x: number | null | undefined, digits = 2) => (x === null || x === undefined || !Number.isFinite(x) ? '–' : `${x > 0 ? '+' : x < 0 ? '−' : ''}${Math.abs(x).toFixed(digits)}%`)

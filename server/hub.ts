@@ -12,9 +12,14 @@ export const CHAINS: ChainKey[] = (process.env.AGENT_CHAINS || 'robinhood,elysiu
   .filter((x): x is ChainKey => (KNOWN as string[]).includes(x))
 const BELLOWS_CHAIN: ChainKey = process.env.BELLOWS_CHAIN === 'elysium' ? 'elysium' : 'robinhood'
 const WORKER = fileURLToPath(new URL('./worker.ts', import.meta.url))
+const POOLS_WORKER = fileURLToPath(new URL('./pools/worker.ts', import.meta.url))
+/** The pool finder runs unless POOL_FINDER=off. It gets its own, smaller share of the RPC. */
+const POOL_FINDER = process.env.POOL_FINDER !== 'off'
+const POOLS_RPC_RPS = process.env.POOLS_RPC_RPS || '2'
 
 interface Worker {
   chain: ChainKey
+  role: 'agent' | 'pools'
   proc?: ChildProcess
   world?: Obj
   propamm?: Obj
@@ -23,14 +28,23 @@ interface Worker {
 }
 
 const workers = new Map<ChainKey, Worker>()
+const poolWorkers = new Map<ChainKey, Worker>()
 let seq = 0
 let stopping = false
 const bootAt = Date.now()
 
+/** The pool finder reads public chain data only: it gets no keys at all. */
+function poolsEnv(chain: ChainKey) {
+  const env: NodeJS.ProcessEnv = {}
+  for (const [k, v] of Object.entries(process.env)) if (!/PRIVATE_KEY|ANTHROPIC|ADMIN_TOKEN|SECRET|PASSWORD/i.test(k)) env[k] = v
+  return { ...env, CHAIN: chain, [`RPC_RPS_${chain.toUpperCase()}`]: POOLS_RPC_RPS }
+}
+
 function spawn(w: Worker) {
-  const proc = fork(WORKER, [], { env: { ...process.env, CHAIN: w.chain }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
+  const pools = w.role === 'pools'
+  const proc = fork(pools ? POOLS_WORKER : WORKER, [], { env: pools ? poolsEnv(w.chain) : { ...process.env, CHAIN: w.chain }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
   w.proc = proc
-  const tag = `[${w.chain}] `
+  const tag = pools ? `[${w.chain} pools] ` : `[${w.chain}] `
   const pipe = (from: NodeJS.ReadableStream | null, to: NodeJS.WriteStream) => {
     let buf = ''
     from?.on('data', (d: Buffer) => {
@@ -57,29 +71,57 @@ function spawn(w: Worker) {
   proc.on('exit', (code) => {
     for (const p of w.pending.values()) {
       clearTimeout(p.timer)
-      p.reject(new Error(`the ${w.chain} agent restarted`))
+      p.reject(new Error(pools ? `the ${w.chain} pool finder restarted` : `the ${w.chain} agent restarted`))
     }
     w.pending.clear()
     w.proc = undefined
     if (stopping) return
     const wait = Math.min(60_000, 2_000 * 2 ** Math.min(5, w.restarts++))
-    console.error(`${tag}agent exited (${code}); restarting in ${wait / 1000}s`)
+    console.error(`${tag}${pools ? 'pool finder' : 'agent'} exited (${code}); restarting in ${wait / 1000}s`)
     setTimeout(() => spawn(w), wait)
   })
 }
 
 export function startAgents() {
   for (const chain of CHAINS) {
-    const w: Worker = { chain, restarts: 0, pending: new Map() }
+    const w: Worker = { chain, role: 'agent', restarts: 0, pending: new Map() }
     workers.set(chain, w)
     spawn(w)
   }
 }
 
+/** One pool finder per chain (server/pools/worker.ts), unless POOL_FINDER=off. */
+export function startPoolFinder() {
+  if (!POOL_FINDER) return
+  for (const chain of CHAINS) {
+    const w: Worker = { chain, role: 'pools', restarts: 0, pending: new Map() }
+    poolWorkers.set(chain, w)
+    spawn(w)
+  }
+}
+
+/** Asks one chain's pool finder (server/pools/worker.ts). */
+export function poolsQuery(chain: string, op: string, args: Record<string, unknown> = {}, ms = 30_000): Promise<unknown> {
+  const w = poolWorkers.get(chain as ChainKey)
+  if (!w) return Promise.reject(new Error(POOL_FINDER ? `unknown chain ${chain}; running: ${CHAINS.join(', ')}` : 'the pool finder is off'))
+  if (!w.proc) return Promise.reject(new Error('the pool finder is restarting'))
+  const id = ++seq
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      w.pending.delete(id)
+      reject(new Error(`the ${chain} pool finder did not answer`))
+    }, ms)
+    w.pending.set(id, { resolve, reject, timer })
+    w.proc!.send({ type: 'query', id, op, args })
+  })
+}
+
+export const poolChains = () => (POOL_FINDER ? CHAINS : [])
+
 /** Asks every agent to stop (a live prop AMM pulls its quote first) and waits for them, briefly. */
 export function stopAgents(ms = 5_000): Promise<void> {
   stopping = true
-  const running = [...workers.values()].filter((w) => w.proc)
+  const running = [...workers.values(), ...poolWorkers.values()].filter((w) => w.proc)
   if (!running.length) return Promise.resolve()
   return new Promise((resolve) => {
     let left = running.length

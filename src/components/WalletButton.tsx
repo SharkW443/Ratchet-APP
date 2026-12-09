@@ -187,12 +187,25 @@ function Connected() {
   )
 }
 
-/** Header button: connect a wallet, or show the connected one and its network. */
-export function WalletButton() {
+/** Header button: connect a wallet, or show the connected one and its network. With `cta`, a
+ *  larger button with that text while no wallet is connected (used inside pages). */
+export function WalletButton({ cta }: { cta?: string } = {}) {
   const s = useWallet()
   const [open, setOpen] = useState(false)
   const chain = walletChain(s)
   const wrong = Boolean(s.address) && !chain
+  if (cta && !s.address) {
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)} className="btn btn-primary min-h-[44px] px-5 text-[13px]">
+          <Wallet size={15} /> {cta}
+        </button>
+        <Modal open={open} onClose={() => setOpen(false)} title="Connect a wallet" width={460}>
+          <Picker />
+        </Modal>
+      </>
+    )
+  }
   return (
     <>
       <button

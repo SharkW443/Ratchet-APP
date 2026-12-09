@@ -14,7 +14,7 @@ import { gzipSync } from 'node:zlib'
 import Anthropic from '@anthropic-ai/sdk'
 import type { BetaMessageParam, BetaToolUnion } from '@anthropic-ai/sdk/resources/beta/messages/messages'
 import { AGENT_MODEL, AGENT_TOOLS, SYSTEM_PROMPT } from '../src/lib/agentSpec.ts'
-import { adminAction, health, mergedWorld, propammViews, ready, startAgents, stopAgents } from './hub.ts'
+import { adminAction, health, mergedWorld, poolChains, poolsQuery, propammViews, ready, startAgents, startPoolFinder, stopAgents } from './hub.ts'
 
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || ''
 
@@ -57,14 +57,16 @@ function validMessages(x: unknown): x is BetaMessageParam[] {
   return Array.isArray(x) && x.length > 0 && x.length <= MAX_MESSAGES && x.every((m) => m && (m.role === 'user' || m.role === 'assistant') && (typeof m.content === 'string' || Array.isArray(m.content)))
 }
 
-// Per-IP limits on the public chat so nobody can run up the Anthropic bill.
+// Per-IP limits on the public chat so nobody can run up the Anthropic bill, and on the pool finder
+// so nobody can tie up the RPC. Each kind of request counts on its own.
 const hits = new Map<string, number[]>()
-function limited(req: IncomingMessage, max: number, windowMs: number) {
+function limited(req: IncomingMessage, max: number, windowMs: number, kind = 'chat') {
   const ip = String(req.headers['x-forwarded-for'] ?? req.socket.remoteAddress ?? '?').split(',')[0].trim()
+  const key = `${kind}:${ip}`
   const t = Date.now()
-  const xs = (hits.get(ip) ?? []).filter((x) => t - x < windowMs)
+  const xs = (hits.get(key) ?? []).filter((x) => t - x < windowMs)
   xs.push(t)
-  hits.set(ip, xs)
+  hits.set(key, xs)
   if (hits.size > 5000) hits.clear()
   return xs.length > max
 }
@@ -134,13 +136,50 @@ function authorized(req: IncomingMessage) {
 }
 
 async function admin(req: IncomingMessage, res: ServerResponse) {
-  if (limited(req, 20, 10 * 60_000) || !authorized(req)) return send(res, 401, { error: 'unauthorized' })
+  if (limited(req, 20, 10 * 60_000, 'admin') || !authorized(req)) return send(res, 401, { error: 'unauthorized' })
   try {
     const body = (await readJson(req)) as { action?: string; chain?: string; amount?: number; args?: Record<string, unknown> }
     const args = body.args && typeof body.args === 'object' ? body.args : {}
     send(res, 200, await adminAction(String(body.action), body.chain, { amount: body.amount, ...args }))
   } catch (e) {
     send(res, 400, { error: (e as Error).message })
+  }
+}
+
+/** The pool finder: /api/pools/{status,picks} for every chain, {tokens,search,pool,strategy}?chain=… for one. */
+async function pools(req: IncomingMessage, res: ServerResponse, url: URL) {
+  const op = url.pathname.slice('/api/pools/'.length)
+  if (op === 'simulate') {
+    // a visitor's deposit or withdrawal, run on current chain state before their wallet signs it
+    if (req.method !== 'POST') return send(res, 405, { error: 'POST only' })
+    if (limited(req, 30, 60_000, 'simulate')) return send(res, 429, { error: 'rate_limited', detail: 'Too many simulations; wait a minute.' })
+    try {
+      const body = (await readJson(req)) as { chain?: string; from?: unknown; txs?: unknown }
+      if (!poolChains().includes(body.chain as never)) return send(res, 400, { error: `chain must be one of: ${poolChains().join(', ')}` })
+      return send(res, 200, await poolsQuery(String(body.chain), 'simulate', { from: body.from, txs: body.txs }))
+    } catch (e) {
+      return send(res, 400, { error: (e as Error).message })
+    }
+  }
+  if (req.method !== 'GET') return send(res, 405, { error: 'GET only' })
+  if (limited(req, 300, 60_000, 'pools')) return send(res, 429, { error: 'rate_limited', detail: 'Too many requests; wait a minute.' })
+  const args: Record<string, string> = {}
+  for (const k of ['q', 'a', 'b', 'id', 'days', 'usd', 'limit', 'all', 'risky']) {
+    const v = url.searchParams.get(k)
+    if (v !== null) args[k] = v.slice(0, 80)
+  }
+  try {
+    if (op === 'status' || op === 'picks') {
+      const chains = poolChains()
+      const out = await Promise.all(chains.map((c) => poolsQuery(c, op).catch((e: Error) => (op === 'picks' ? [{ chain: c, status: 'error', error: e.message }] : { chain: c, error: e.message }))))
+      return send(res, chains.length ? 200 : 503, op === 'picks' ? { picks: out.flat() } : { chains: out })
+    }
+    if (!['tokens', 'search', 'pool', 'strategy'].includes(op)) return send(res, 404, { error: 'unknown pool finder request' })
+    const chain = url.searchParams.get('chain') ?? ''
+    if (!poolChains().includes(chain as never)) return send(res, 400, { error: `chain must be one of: ${poolChains().join(', ')}` })
+    send(res, 200, await poolsQuery(chain, op, args))
+  } catch (e) {
+    send(res, 503, { error: (e as Error).message })
   }
 }
 
@@ -151,6 +190,7 @@ createServer((req, res) => {
     return void chat(req, res)
   }
   if (url.pathname === '/api/state') return state(req, res)
+  if (url.pathname.startsWith('/api/pools/')) return void pools(req, res, url)
   if (url.pathname === '/api/health') return send(res, ready() ? 200 : 503, { ready: ready(), ...health() })
   if (url.pathname === '/api/propamm') {
     const chains = propammViews()
@@ -165,6 +205,7 @@ createServer((req, res) => {
 }).listen(PORT, () => {
   console.log(`Bellows server on http://localhost:${PORT}`)
   if (process.env.AGENT_DISABLED !== 'true') startAgents()
+  startPoolFinder()
 })
 
 // A redeploy sends SIGTERM. As PID 1 in the container, node ignores it unless handled; handle it

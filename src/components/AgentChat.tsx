@@ -2,7 +2,7 @@ import type { BetaContentBlock, BetaContentBlockParam, BetaMessageParam, BetaToo
 import { ArrowUp, Bot, LoaderCircle, RotateCcw, Wrench } from 'lucide-react'
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { SUGGESTED_QUESTIONS } from '../lib/agentSpec'
-import { runTool } from '../lib/agentTools'
+import { isAsyncTool, runAsyncTool, runTool } from '../lib/agentTools'
 import { AGENT_API } from '../lib/config'
 
 const TOOL_LABEL: Record<string, string> = {
@@ -13,6 +13,9 @@ const TOOL_LABEL: Record<string, string> = {
   get_token_screening: 'Checked a token’s screening',
   get_policy: 'Read the rulebook',
   list_buybacks: 'Read the buybacks',
+  search_pools: 'Searched the pools',
+  get_pool_strategy: 'Replayed a pool',
+  get_bellows_picks: 'Read Bellows Picks',
 }
 
 const MAX_STEPS = 8
@@ -130,17 +133,18 @@ export function AgentChat() {
         }
         const calls = res.content.filter((b) => b.type === 'tool_use')
         if (res.stop_reason === 'tool_use' && calls.length) {
-          const results: BetaToolResultBlockParam[] = calls.map((b) => {
+          setBusy(TOOL_LABEL[calls[calls.length - 1].name] ?? 'Reading the dashboard')
+          const results: BetaToolResultBlockParam[] = await Promise.all(calls.map(async (b): Promise<BetaToolResultBlockParam> => {
             tools.push(b.name)
             let content: string
             try {
-              content = runTool(b.name, (b.input ?? {}) as Record<string, unknown>)
+              const input = (b.input ?? {}) as Record<string, unknown>
+              content = isAsyncTool(b.name) ? await runAsyncTool(b.name, input) : runTool(b.name, input)
             } catch (e) {
               return { type: 'tool_result', tool_use_id: b.id, content: `Tool failed: ${(e as Error).message}`, is_error: true }
             }
             return { type: 'tool_result', tool_use_id: b.id, content }
-          })
-          setBusy(TOOL_LABEL[calls[calls.length - 1].name] ?? 'Reading the dashboard')
+          }))
           history.current.push({ role: 'user', content: results })
           continue
         }

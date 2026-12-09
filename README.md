@@ -8,6 +8,7 @@ An AI agent that provides liquidity to new tokens on **Robinhood Chain** and **E
   - On the $BELLOWS chain (Robinhood Chain), it also runs the buyback.
 - **The server** (`server/index.ts`, `server/hub.ts`) starts the chain processes and merges their state into `/api/state`. It also serves the dashboard and relays the chat.
 - **The dashboard** (`src/`) shows that state. It has an "Ask the agent" chat that answers from it with read-only tools.
+- **Explore** (`server/pools/`, `/#/explore`) is a pool finder for both chains. It lists every pool that traded in the last 24 hours, replays liquidity ranges over each pool's real swaps, and shows the Bellows Picks. Visitors can deposit and withdraw from their own wallet. See [docs/POOLS.md](docs/POOLS.md).
 
 ## Modes
 
@@ -90,6 +91,8 @@ A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIU
 | `BACKFILL_HOURS` | | `6` | How far back to read on the first start. |
 | `DATA_DIR` | | `/data` in Docker | Where the books live. |
 | `AGENT_DISABLED` | | `false` | Serve the site without running the agents. |
+| `POOL_FINDER` | | on | `off` stops the Explore pool finder processes. They hold no keys. |
+| `POOLS_RPC_RPS` | | `2` | Requests per second each pool finder makes to its chain's RPC, on top of the agent's. |
 
 ### Admin
 
@@ -137,6 +140,19 @@ Each step is logged in the decision feed.
 
 Beside the agent, each chain runs a market maker that quotes its own bid and ask in a Uniswap v4 pool through a hook. It runs live: once the treasury can pay, the server deploys and funds its hook by itself, capped at $10 a side on Robinhood Chain and $20 on Elysium while it is being tested, and quotes in shadow (simulated fills, nothing sent) until then. After each start it makes a $1 test buy and sell with its own hook. `PROPAMM_MODE=shadow` keeps it simulated. On Elysium the hook gets no outside fills, so its coins move to a pool arbitrage instead. The treasury trades the 0.05% v3 pool back toward Binance's price whenever a swap leaves it further than the fee plus 5 bp, never below fair after gas. Activation, the safety design, the tests and the settings are in [docs/PROPAMM.md](docs/PROPAMM.md).
 
+## Explore
+
+The Explore page finds pools worth providing liquidity to on Robinhood Chain and Elysium.
+
+- **The index.** One process per chain, separate from the agent and without keys, reads every Uniswap v3 and v4 swap of the last 24 hours.
+- **Search.** Look up pools by token, with 24-hour volume, fees, depth and fee APR. Look-alike tokens and pools with warning signs are hidden by default.
+- **Replay.** Opening a pool replays ranges of several widths over the last 3 or 7 days of its swaps. Fees, re-centring costs and gas are counted. The page says whether providing would have beaten holding, and with which range.
+- **Bellows Picks.** Pairs we chose: ETH/USDG and SPY/USDG on Robinhood Chain; HYPE/USDC, kHYPE/HYPE, HYPE/KNTQ and HYPE/UBTC on Elysium; and BELLOWS/ETH once $BELLOWS is live. Each is shown with the best pool and range from the replay.
+- **Deposit and withdraw** with the visitor's own wallet, on Uniswap v4 pools without a hook. Every transaction is simulated on current state first.
+- **The chat** can search pools, run a replay and list the picks.
+
+The details are in [docs/POOLS.md](docs/POOLS.md).
+
 ## Develop
 
 Node 22.18 or newer.
@@ -161,8 +177,13 @@ CHAIN=elysium npm run selftest
 npm run typecheck
 ```
 
+```bash
+npm run pools-test
+```
+
 - `npm run server` starts both chain agents and the API on port 8787, in paper mode unless `AGENT_MODE=live`. It serves `dist/` after `npm run build`.
 - `npm run dev` runs the dashboard with Vite and proxies `/api` to the server.
+- `npm run pools-test` checks the range replay against made-up swaps with known answers.
 - `npm run selftest` finds an active pool on mainnet and simulates the full cycle on current state, without signing anything: buy, approvals, rungs and a range, collect, close and sell. Use `CHAIN=robinhood` or `CHAIN=elysium` to pick the chain. Both passed on mainnet state before this release.
 
 | File | Role |
@@ -180,6 +201,14 @@ npm run typecheck
 | `server/agent/trader.ts` | Opening, closing, collecting, selling, buy-and-burn |
 | `server/agent/agent.ts` | The loop and every decision |
 | `server/agent/view.ts` | One chain's state for the dashboard |
+| `server/pools/worker.ts` | One chain's pool finder process (no keys) |
+| `server/pools/directory.ts` | Every pool that traded in the last 24 hours, with hourly stats |
+| `server/pools/strategy.ts` | The range replay: fees, re-centring, verdict |
+| `server/pools/history.ts` | A pool's swaps over the last days, for the replay |
+| `server/pools/service.ts` | Search, warning signs, replays and picks |
+| `server/pools/picks.ts` | The Bellows Picks pairs |
+| `src/pages/Explore.tsx`, `src/pages/PoolReport.tsx` | The Explore pages |
+| `src/lib/lp.ts`, `src/components/AddLiquidity.tsx` | Deposits and withdrawals with the visitor's wallet |
 | `src/lib/policy.ts` | The rulebook, shared by the agent and the dashboard |
 | `src/lib/agentSpec.ts` | The chat agent's prompt and read-only tools |
 

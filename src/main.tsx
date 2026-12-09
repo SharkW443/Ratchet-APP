@@ -8,8 +8,10 @@ import { startLiveMarket } from './lib/store'
 import { Agent } from './pages/Agent'
 import { Burn } from './pages/Burn'
 import { Docs } from './pages/Docs'
+import { Explore } from './pages/Explore'
 import { Home } from './pages/Home'
 import { Pool } from './pages/Pool'
+import { PoolReport } from './pages/PoolReport'
 import { Pools } from './pages/Pools'
 import { PropAmm } from './pages/PropAmm'
 
@@ -19,6 +21,8 @@ const router = createHashRouter([
     element: <Layout />,
     children: [
       { path: '/', element: <Home /> },
+      { path: '/explore', element: <Explore /> },
+      { path: '/explore/:chain/:id', element: <PoolReport /> },
       { path: '/pools', element: <Pools /> },
       { path: '/pool/:id', element: <Pool /> },
       { path: '/agent', element: <Agent /> },

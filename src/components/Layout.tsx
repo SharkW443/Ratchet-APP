@@ -1,4 +1,4 @@
-import { Activity, BookOpen, Bot, Flame, LayoutGrid, Search } from 'lucide-react'
+import { Activity, BookOpen, Bot, Compass, Flame, LayoutGrid, Search } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { APP_NAME, LAUNCH_URL, LAUNCH_VENUE, TOKEN, X_URL } from '../lib/config'
@@ -11,6 +11,7 @@ import { WalletButton } from './WalletButton'
 import { Toaster } from './ui'
 
 const NAV = [
+  { to: '/explore', label: 'Explore', icon: Compass },
   { to: '/pools', label: 'Pools', icon: LayoutGrid },
   { to: '/agent', label: 'Agent', icon: Bot },
   { to: '/propamm', label: 'Prop AMM', icon: Activity },
@@ -231,7 +232,7 @@ function Ticker() {
 
 function Footer() {
   const cols: { title: string; links: { label: string; to?: string; href?: string }[] }[] = [
-    { title: 'Bellows', links: [{ label: 'Home', to: '/' }, { label: 'Pools', to: '/pools' }, { label: 'Agent', to: '/agent' }, { label: 'Decision log', to: '/agent#log' }] },
+    { title: 'Bellows', links: [{ label: 'Home', to: '/' }, { label: 'Explore pools', to: '/explore' }, { label: 'Bellows Picks', to: '/explore' }, { label: 'Agent positions', to: '/pools' }, { label: 'Agent', to: '/agent' }, { label: 'Decision log', to: '/agent#log' }] },
     { title: `$${TOKEN}`, links: [{ label: `Launch on ${LAUNCH_VENUE}`, ...(LAUNCH_URL ? { href: LAUNCH_URL } : { to: '/burn' }) }, { label: 'Burn log', to: '/burn' }] },
     { title: 'Learn', links: [{ label: 'How it works', to: '/docs' }, { label: 'Ask the agent', to: '/agent' }] },
     { title: 'Networks', links: CHAINS.map((c) => ({ label: c.name, href: c.explorer })) },

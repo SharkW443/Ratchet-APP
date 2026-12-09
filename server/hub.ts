@@ -113,12 +113,17 @@ export function mergedWorld(): Obj {
   if (!ws.length) return { starting: true }
   if (ws.length === 1) return { ...ws[0], live: { ...ws[0].live, chains: [ws[0].live] } }
   const ratchW = ws.find((w) => w.live?.chain === RATCH_CHAIN) ?? ws[0]
-  const tokens = Object.assign({}, ...ws.map((w) => w.tokens))
-  const positions = Object.assign({}, ...ws.map((w) => w.positions))
-  const feeHours: Record<string, number> = {}
-  for (const w of ws) for (const [h, v] of Object.entries(w.feeHours ?? {})) feeHours[h] = (feeHours[h] ?? 0) + Number(v)
   const lives = ws.map((w) => w.live)
-  const allLive = lives.every((l) => l.mode === 'live')
+  const anyLive = lives.some((l) => l.mode === 'live')
+  // Once any chain trades real funds, the money figures (treasury, positions, fees, vault,
+  // buybacks) come from the live chains only: simulated dollars never mix with real ones.
+  // The decision feed and the funnel still cover every chain.
+  const money = anyLive ? ws.filter((w) => w.live.mode === 'live') : ws
+  const moneyLives = money.map((w) => w.live)
+  const tokens = Object.assign({}, ...ws.map((w) => w.tokens))
+  const positions = Object.assign({}, ...money.map((w) => w.positions))
+  const feeHours: Record<string, number> = {}
+  for (const w of money) for (const [h, v] of Object.entries(w.feeHours ?? {})) feeHours[h] = (feeHours[h] ?? 0) + Number(v)
   return {
     now: Date.now(),
     startedAt: Math.min(...ws.map((w) => w.startedAt)),
@@ -126,9 +131,9 @@ export function mergedWorld(): Obj {
     tokenOrder: Object.values(tokens as Record<string, Obj>).sort((a, b) => a.discoveredAt - b.discoveredAt).map((t) => t.id),
     positions,
     positionOrder: Object.values(positions as Record<string, Obj>).sort((a, b) => a.openedAt - b.openedAt).map((p) => p.id),
-    buybacks: ws.flatMap((w) => w.buybacks).sort((a, b) => b.t - a.t),
+    buybacks: money.flatMap((w) => w.buybacks).sort((a, b) => b.t - a.t),
     events: ws.flatMap((w) => w.events).sort((a, b) => b.t - a.t).slice(0, 900),
-    treasury: { startUsd: sum(ws.map((w) => w.treasury.startUsd || 0)), idleUsd: sum(ws.map((w) => w.treasury.idleUsd || 0)) },
+    treasury: { startUsd: sum(money.map((w) => w.treasury.startUsd || 0)), idleUsd: sum(money.map((w) => w.treasury.idleUsd || 0)) },
     ratch: ratchW.ratch,
     feeHours,
     scanned: sum(ws.map((w) => w.scanned)),
@@ -143,10 +148,10 @@ export function mergedWorld(): Obj {
     seq: 0,
     live: {
       ...ratchW.live,
-      mode: allLive ? 'live' : 'paper',
+      mode: anyLive ? 'live' : 'paper',
       paused: lives.every((l) => l.paused),
-      feeVaultUsd: sum(lives.map((l) => l.feeVaultUsd)),
-      caps: { totalUsd: sum(lives.map((l) => l.caps.totalUsd)), positionUsd: Math.max(...lives.map((l) => l.caps.positionUsd)) },
+      feeVaultUsd: sum(moneyLives.map((l) => l.feeVaultUsd)),
+      caps: { totalUsd: sum(moneyLives.map((l) => l.caps.totalUsd)), positionUsd: Math.max(...moneyLives.map((l) => l.caps.positionUsd)) },
       review: lives.some((l) => l.review),
       lastTickAt: Math.min(...lives.map((l) => l.lastTickAt)),
       lastError: lives.map((l) => l.lastError && `${l.chainName}: ${l.lastError}`).filter(Boolean).join(' · ') || null,

@@ -38,7 +38,11 @@ export function Burn() {
               {(w.live?.chains?.length ?? 0) > 1 && (
                 <span className="mt-2 block">
                   Waiting now:{' '}
-                  {w.live!.chains!.map((c) => `${c.chainName} ${fmtUsd(c.feeVaultUsd)}${c.ratchChain ? '' : ' (for the bridge)'}`).join(' · ')}
+                  {w.live!.chains!
+                    // paper vaults hold simulated fees: list them only while no chain is live
+                    .filter((c, _, all) => c.mode === 'live' || !all.some((x) => x.mode === 'live'))
+                    .map((c) => `${c.chainName} ${fmtUsd(c.feeVaultUsd)}${c.ratchChain ? '' : ' (for the bridge)'}`)
+                    .join(' · ')}
                 </span>
               )}
             </p>

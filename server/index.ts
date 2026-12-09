@@ -14,7 +14,7 @@ import { gzipSync } from 'node:zlib'
 import Anthropic from '@anthropic-ai/sdk'
 import type { BetaMessageParam, BetaToolUnion } from '@anthropic-ai/sdk/resources/beta/messages/messages'
 import { AGENT_MODEL, AGENT_TOOLS, SYSTEM_PROMPT } from '../src/lib/agentSpec.ts'
-import { adminAction, health, mergedWorld, propammViews, startAgents } from './hub.ts'
+import { adminAction, health, mergedWorld, propammViews, startAgents, stopAgents } from './hub.ts'
 
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || ''
 
@@ -158,3 +158,12 @@ createServer((req, res) => {
   console.log(`Bellows server on http://localhost:${PORT}`)
   if (process.env.AGENT_DISABLED !== 'true') startAgents()
 })
+
+// A redeploy sends SIGTERM. As PID 1 in the container, node ignores it unless handled; handle it
+// so each agent gets a moment to stop cleanly (a live prop AMM cancels its quote on the hook).
+for (const sig of ['SIGTERM', 'SIGINT'] as const) {
+  process.once(sig, () => {
+    console.log(`${sig}: stopping agents`)
+    void stopAgents().finally(() => process.exit(0))
+  })
+}

@@ -1,0 +1,102 @@
+# Prop AMM runbook
+
+Bellows quotes its own bid and ask in a Uniswap v4 pool. A hook (`contracts/BellowsPropAMM.sol`) fills every swap in that pool at the posted price instead of a curve; the agent server re-posts the price from Binance's live feed. The dashboard is at `/#/propamm`.
+
+## Modes
+
+| `PROPAMM_MODE` | What happens |
+|---|---|
+| `shadow` (default) | Nothing is sent. Every real swap in the chain's native/stablecoin pools is checked against the quote we would have had on chain, one posting delay late; when our price beats the trader's, the fill is booked against a simulated book. |
+| `live` | Quotes are posted to the deployed hook; fills come from the hook's events. Without a deployed hook or a treasury key the server stays in shadow and says why on the dashboard. |
+| `off` | The prop AMM does not run. |
+
+Every variable also takes a chain suffix that wins over the bare name: `PROPAMM_MODE_ROBINHOOD`, `PROPAMM_MODE_ELYSIUM`.
+
+## Safety
+
+The contract:
+
+- **Quotes expire.** A quote is only tradable for `maxAge` seconds (20 by default). If the server stops, nothing stale stays on chain.
+- **Sizes are capped.** Each quote carries a size per side, capped by the owner's limits. It also respects a price band, a minimum spread and a maximum jump from the last live quote.
+- **Only the treasury can withdraw.** The inventory sits in the hook, and only the owner (the treasury) can take it out. The operator key can post, cancel and pause, nothing else. Only the owner can unpause.
+- **No outside liquidity.** Nobody else can add liquidity; the pool can only be opened by the owner.
+
+The server:
+
+- **Operator key.** The key that posts quotes is derived from the treasury key, so it survives a redeploy with no storage. It holds only gas.
+- **Hook discovery.** The hook is found again at its deterministic address after a restart.
+- **Jump guard.** On a price jump past the limit, the quote is cancelled and the server waits out the old one before posting the new price.
+- **Halts.** Quoting stops on a 24-hour loss limit, when Binance and the chain's pools disagree by more than 1.5%, without a Binance price for 5 s, when the hook is paused, and when the price leaves the hook's band.
+- **Revert breaker.** Three quotes reverting on chain in a row pause posting for a minute.
+- **Gas top-up.** The treasury refills the operator's gas when it runs low, at most 4 times a day.
+- **Clean shutdown.** On shutdown (a redeploy sends SIGTERM) the live quote is cancelled first.
+- **Simulated first.** Every owner action is simulated on current chain state first and only sent with `"send": true`.
+
+## Tests
+
+| Command | What it checks |
+|---|---|
+| `CHAIN=robinhood npm run propamm-hooktest` | The contract on a simulated copy of the chain (`eth_simulateV1`): deployment, access control, fills in all four directions, quote age, pause and cancel, withdrawals, Uniswap's V4Quoter and Universal Router. 132 checks on each chain. |
+| `FORK_URL=http://127.0.0.1:8545 CHAIN=robinhood npm run propamm-rehearsal` | The whole live cycle on a local fork with the real admin actions and quoter. It covers deploy, fund, quoting, router trades booked as fills, the price-jump wait, pause, a restart with no stored files, gas top-up, the revert breaker, withdrawal and shutdown. 44 checks on each chain. Start the fork first, for example `npx hardhat node --fork https://rpc.mainnet.chain.robinhood.com` (any fork that answers `hardhat_setBalance` and `hardhat_setStorageAt`). |
+| `CHAIN=robinhood npm run propamm-test -- 4` | Backtest: replays the last 4 hours of real swaps against simulated quotes. It sweeps the spread, the volatility widening and the re-quote threshold, and reports net dollars a day after hedging and gas. `PROPAMM_CACHE=file` reuses the loaded data. |
+| `CHAIN=robinhood npm run propamm-shadow` | Shadow mode on its own, printing a status line every 10 s. |
+
+## What the data says (4-hour windows, December 2026)
+
+**Robinhood Chain (ETH)**
+
+- **Volume:** about $26M a day, almost all in the 0.01% v3 pool.
+- **Who trades:** about 90% of the dollars come from contracts that call the pools directly (arbitrage bots). The official Universal Router carries about 4%.
+- **Best backtest:** a 10 bp quote, widened 4x on fast moves and re-quoted at 8 bp. That made roughly +$80 a day at 30 s and +$150 at 2 min, after about $29 a day of gas.
+- **Small edge:** the result is thin and noisy. A tighter quote loses money to faster traders.
+
+**Elysium (HYPE)**
+
+- **Volume:** about $550k a day, mostly in the 0.3% v4 pool.
+- **Who trades:** about 60% of it arrives through the official Universal Router, from about 160 distinct wallets per hour.
+- **Best backtest:** a 40 bp quote made about $440 a day, 50 bp about $480. Fills stop around 80 bp.
+
+**What the backtests assume.** They assume every swap our price beats would have come to our pool. That holds only if the routers and interfaces that build the swaps find the pool, and that has not been verified.
+
+## Going live (owner steps)
+
+All admin calls go to `POST /api/admin` with `Authorization: Bearer $ADMIN_TOKEN`. Each one simulates first and returns the plan. Add `"send": true` to execute it.
+
+```bash
+curl -s -X POST "$URL/api/admin" -H "Authorization: Bearer $ADMIN_TOKEN" -H 'content-type: application/json' \
+  -d '{"action":"propammStatus","chain":"elysium"}'
+```
+
+1. **Prerequisites.** A treasury key for the chain (`TREASURY_PRIVATE_KEY_<CHAIN>`) and a fresh `ADMIN_TOKEN`. A volume at `/data` is optional for the prop AMM but keeps the dashboard history across deploys.
+2. **Deploy.** `{"action":"propammDeploy","chain":"elysium","args":{"send":true}}` deploys the hook, opens the pool at the fair price and sets the limits. Sizes are 1.5x `PROPAMM_SIZE_USD` and the price band is half to double the price. Gas is about 3.5M.
+3. **Fund.** `{"action":"propammFund","chain":"elysium","args":{"nativeUsd":50,"stableUsd":50,"gasUsd":1,"send":true}}` keeps the treasury's gas reserve. Quotes never offer more than the hook holds.
+4. **Go live.** Set `PROPAMM_MODE_ELYSIUM=live` in Railway. On restart the dashboard shows "live", and the "Going live" list shows what is still missing.
+5. **Watch it.** Check fills, markouts and profit against holding on `/#/propamm`.
+
+Stopping:
+
+- **Pause:** `propammPause` stops all swaps at once, and the server stops quoting.
+- **Resume:** `propammUnpause`.
+- **Return to shadow:** set `PROPAMM_MODE=shadow`. The quote expires within 20 s.
+- **Withdraw:** `propammWithdraw` returns everything to the treasury (or pass `nativeUsd` / `stableUsd` for part).
+- **Limits:** `propammLimits` with `maxSizeUsd`, `bandLow`, `bandHigh`, `minSpreadBps`, `maxJumpBps` or `maxAge` changes them.
+
+## Settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PROPAMM_MODE` | `shadow` | `off`, `shadow` or `live`. |
+| `PROPAMM_HOOK` | found automatically | The hook address, if you want to pin it. |
+| `PROPAMM_OPERATOR_KEY` | derived from the treasury key | A separate operator key, if you prefer one (then run `propammSetOperator`). |
+| `PROPAMM_HALF_SPREAD_BPS` | 10 Robinhood · 40 Elysium | Distance from fair to the bid and to the ask. |
+| `PROPAMM_VOL_MULT` | 4 Robinhood · 1 Elysium | The side a fast move runs toward widens by this many times the last 3 s move. |
+| `PROPAMM_PUSH_BPS` | 8 | Re-post when the quote would move this much. |
+| `PROPAMM_HEARTBEAT` | 14 | Re-post after this many seconds regardless. |
+| `PROPAMM_MAX_AGE` | 20 | Seconds a quote stays tradable (written to the hook at deploy). |
+| `PROPAMM_SIZE_USD` | 2000 | Most dollars a side per quote. |
+| `PROPAMM_SKEW_BPS` | 5 · 25 | Lean against inventory at full imbalance. |
+| `PROPAMM_MAX_LOSS_USD` | 25 | Stop after losing this much in 24 h, gas included. |
+| `PROPAMM_MAX_DEVIATION_PCT` | 1.5 | Stop when Binance and the chain's pools disagree by more. |
+| `PROPAMM_OPERATOR_GAS_USD` | 1 | Gas the treasury sends the operator when it runs low. |
+| `PROPAMM_SHADOW_CAPITAL_USD` | 20000 | Shadow mode's simulated book. |
+| `PROPAMM_LATENCY_MS` | 1000 | Shadow mode's assumed posting delay. |

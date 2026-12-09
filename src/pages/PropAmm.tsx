@@ -1,3 +1,4 @@
+import { Check, Minus, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Card, ChainBadge, PageHead, Signed, Tag, useSize } from '../components/kit'
 import { Empty } from '../components/ui'
@@ -39,6 +40,7 @@ interface View {
   config: { halfSpreadBps: number; pushBps: number; sizeUsd: number; maxAgeSec: number; heartbeatSec: number; skewBps: number; maxLossUsd: number; latencyMs: number | null; capitalUsd: number | null }
   hook: string | null
   operator: string | null
+  readiness?: { label: string; ok: boolean; detail: string; optional?: boolean }[]
   inventory: { native: number; stable: number; nativeUsd: number; totalUsd: number }
   start: { native: number; stable: number; totalUsd: number }
   pnlUsd: number
@@ -186,8 +188,37 @@ function ChainPanel({ v, now }: { v: View; now: number }) {
         </div>
       </div>
 
+      <Readiness items={v.readiness} live={v.mode === 'live'} />
       <FillsTable v={v} now={now} />
     </section>
+  )
+}
+
+/** What going live on this chain still needs, as the agent server sees it. */
+function Readiness({ items, live }: { items?: View['readiness']; live: boolean }) {
+  if (!items?.length) return null
+  const required = items.filter((i) => !i.optional)
+  const done = required.filter((i) => i.ok).length
+  return (
+    <div className="border-t border-line px-5 py-4">
+      <p className="label mb-3">
+        {live ? 'Live checks' : 'Going live'} · {done} of {required.length} done
+      </p>
+      <ul className="grid gap-x-6 gap-y-2 text-[13px] md:grid-cols-2">
+        {items.map((i) => (
+          <li key={i.label} className="flex min-w-0 items-start gap-2">
+            <span className={`mt-[3px] shrink-0 ${i.ok ? 'text-up' : i.optional ? 'text-dim' : 'text-down'}`} aria-label={i.ok ? 'done' : i.optional ? 'optional' : 'to do'}>
+              {i.ok ? <Check size={14} /> : i.optional ? <Minus size={14} /> : <X size={14} />}
+            </span>
+            <span className="min-w-0">
+              <span className="text-ink">{i.label}</span>
+              {i.optional && !i.ok && <span className="text-dim"> (optional)</span>}
+              <span className="block break-words text-dim">{i.detail}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
   )
 }
 

@@ -11,7 +11,7 @@ import { CONFIG } from '../agent/config.ts'
 import { simulate, type Tx } from '../agent/v4.ts'
 import { PROP } from './config.ts'
 import { CREATE2_DEPLOYER, NATIVE, deployCalldata, hookAbi, hookInitcode, mineSalt, poolIdOf, poolKey, sqrtPriceX96Of, usdToPriceX96 } from './hook.ts'
-import { hookAddress, operatorAccount, rememberHook } from './operator.ts'
+import { findHook, operatorAccount, operatorSource, rememberHook } from './operator.ts'
 import type { PropAmm } from './quoter.ts'
 
 const managerAbi = parseAbi(['function initialize((address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks) key, uint160 sqrtPriceX96) returns (int24)'])
@@ -59,10 +59,20 @@ async function run(txs: Tx[], send: boolean) {
   })
 }
 
-function needHook() {
-  const h = hookAddress()
+async function needHook() {
+  const h = await findHook()
   if (!h) throw new Error('no hook yet: run propammDeploy first')
   return h
+}
+
+/** Gas for the operator, from the treasury. Called by the quoter when the operator runs low. */
+export async function topUpOperator(usd: number, fair: number) {
+  const op = operatorAccount()
+  if (!op || !treasury) throw new Error('no treasury key on this chain')
+  const value = toWei(usd / fair)
+  const bal = await pub.getBalance({ address: treasury.address })
+  if (bal < value + toWei(CONFIG.gasReserveEth)) throw new Error(`the treasury cannot spare $${usd} of gas for the operator`)
+  return run([{ label: `send $${usd} of gas to the operator`, to: op.address, value, data: '0x' }], true)
 }
 
 function needFair(amm: PropAmm) {
@@ -90,12 +100,12 @@ function limitsFor(fair: number, a: Args) {
 
 export async function propammAdmin(amm: PropAmm, action: string, a: Args) {
   const send = a.send === true
-  const operator = operatorAccount().address
 
   if (action === 'propammStatus') {
-    const hook = hookAddress()
-    const out: Record<string, unknown> = { chain: NET.name, mode: amm.mode, hook: hook ?? null, operator, treasury: treasury?.address ?? null }
-    out.operatorGas = Number(await pub.getBalance({ address: operator })) / 1e18
+    const hook = await findHook()
+    const op = operatorAccount()?.address
+    const out: Record<string, unknown> = { chain: NET.name, mode: amm.mode, status: amm.status, reason: amm.reason, hook: hook ?? null, operator: op ?? null, operatorKey: operatorSource(), treasury: treasury?.address ?? null }
+    if (op) out.operatorGas = Number(await pub.getBalance({ address: op })) / 1e18
     if (hook) {
       const h = { address: hook, abi: hookAbi } as const
       const [owner, op, paused, inv, limits] = await Promise.all([
@@ -110,9 +120,12 @@ export async function propammAdmin(amm: PropAmm, action: string, a: Args) {
     return out
   }
 
+  const operator = operatorAccount()?.address
+  if (!operator || !treasury) throw new Error('no treasury key on this chain')
+
   if (action === 'propammDeploy') {
-    if (!treasury) throw new Error('no treasury key on this chain')
-    if (hookAddress() && a.force !== true) throw new Error(`a hook is already deployed at ${hookAddress()}`)
+    const existing = await findHook()
+    if (existing) throw new Error(`a hook is already deployed at ${existing}`)
     const fair = needFair(amm)
     const initcode = hookInitcode(ADDR.poolManager, treasury.address, operator)
     const { salt, address } = mineSalt(initcode)
@@ -125,10 +138,10 @@ export async function propammAdmin(amm: PropAmm, action: string, a: Args) {
     ]
     const r = await run(txs, send)
     if (r.sent) rememberHook(address, { chain: CONFIG.chain, owner: treasury.address, operator, poolId: poolIdOf(key), salt, deployedAt: Date.now(), txs: (r as { txs: string[] }).txs })
-    return { ...r, hook: address, poolId: poolIdOf(key), owner: treasury.address, operator, next: r.sent ? 'fund it with propammFund, then set PROPAMM_MODE=live' : undefined }
+    return { ...r, hook: address, poolId: poolIdOf(key), owner: treasury.address, operator, next: r.sent ? `fund it with propammFund, then set PROPAMM_MODE=live (optionally PROPAMM_HOOK=${address})` : undefined }
   }
 
-  const hook = needHook()
+  const hook = await needHook()
 
   if (action === 'propammFund') {
     const fair = needFair(amm)

@@ -125,6 +125,10 @@ Elysium fees are paid in HYPE and $BELLOWS trades on Robinhood Chain, so they cr
 
 Each step is logged in the decision feed.
 
+## Prop AMM
+
+Beside the agent, each chain runs a market maker that quotes its own bid and ask in a Uniswap v4 pool through a hook. It runs in shadow mode by default: quotes are computed and fills simulated against real swaps, and nothing is sent. Deploying, funding and going live, the safety design, the tests and the settings are in [docs/PROPAMM.md](docs/PROPAMM.md).
+
 ## Develop
 
 Node 22.18 or newer.

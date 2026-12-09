@@ -17,6 +17,7 @@
     "buybacktest.ts",
     "propammtest.ts",
     "propamm/hooktest.ts",
-    "propamm/shadow.ts"
+    "propamm/shadow.ts",
+    "propamm/rehearsal.ts"
   ]
 }

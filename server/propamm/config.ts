@@ -28,12 +28,13 @@ export const PROP = {
   symbol: pick('PROPAMM_SYMBOL') || (rh ? 'ETHUSDT' : 'HYPEUSDT'),
   /** Distance from fair value to the bid and to the ask, in basis points. Defaults are the best
    *  of a 4-hour backtest (npm run propamm-test): ETH flow is fast and only pays a wide quote
-   *  that widens further on fast moves; HYPE flow pays 30 bp to the pools it uses. */
-  halfSpreadBps: num('PROPAMM_HALF_SPREAD_BPS', rh ? 10 : 30),
+   *  that widens further on fast moves; HYPE flow pays 30 bp plus slippage to the pools it uses,
+   *  and 40 bp kept most of it (50 bp made a little more, but fills stop near 80 bp). */
+  halfSpreadBps: num('PROPAMM_HALF_SPREAD_BPS', rh ? 10 : 40),
   /** The side a fast move runs toward widens by this many times the move of the last 3 seconds. */
   volMult: num('PROPAMM_VOL_MULT', rh ? 4 : 1),
   /** A new quote is posted once the price it would show moved this many basis points. */
-  pushBps: num('PROPAMM_PUSH_BPS', rh ? 1 : 5),
+  pushBps: num('PROPAMM_PUSH_BPS', 8),
   /** Seconds a posted quote stays tradable on chain (the hook's maxAge). */
   maxAgeSec: num('PROPAMM_MAX_AGE', 20),
   /** A quote is re-posted after this many seconds even when the price did not move. */

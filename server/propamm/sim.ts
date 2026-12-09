@@ -21,6 +21,8 @@ export interface Params {
   updateGasUsd: number
   /** The side a fast move runs toward widens by this many times the last 3 seconds' move (0 = fixed spread). */
   volMult?: number
+  /** Re-push the same quote after this many seconds so it does not expire on chain (0 = never). */
+  heartbeatSec?: number
 }
 
 export interface Result {
@@ -61,6 +63,7 @@ export function simulate(trades: Trade[], fairRaw: (t: number) => number, b: num
   // With volMult, the side a fast move runs toward widens by the last 3 seconds' move.
   const pushed = new Map<number, { bid: number; ask: number }>()
   let last: { bid: number; ask: number } | undefined
+  let lastAt = -Infinity
   let updates = 0
   const base = p.halfSpreadBps
   for (let s = Math.floor(from) - 5; s <= Math.ceil(to); s++) {
@@ -69,11 +72,13 @@ export function simulate(trades: Trade[], fairRaw: (t: number) => number, b: num
     const k = p.volMult ?? 0
     const bid = f * (1 - (base + k * Math.max(0, -run)) / 1e4)
     const ask = f * (1 + (base + k * Math.max(0, run)) / 1e4)
-    if (!last || Math.max(Math.abs(bid / last.bid - 1), Math.abs(ask / last.ask - 1)) * 1e4 >= p.updateThresholdBps) {
+    const moved = !last || Math.max(Math.abs(bid / last.bid - 1), Math.abs(ask / last.ask - 1)) * 1e4 >= p.updateThresholdBps
+    if (moved || (p.heartbeatSec && s - lastAt >= p.heartbeatSec)) {
       last = { bid, ask }
+      lastAt = s
       updates++
     }
-    pushed.set(s, last)
+    pushed.set(s, last!)
   }
   const quote = (t: number) => pushed.get(Math.floor(t) - Math.max(1, p.latencySec)) ?? { bid: fair(t) * (1 - base / 1e4), ask: fair(t) * (1 + base / 1e4) }
 

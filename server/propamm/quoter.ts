@@ -13,13 +13,14 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createWalletClient, decodeEventLog, http, parseAbi, type Address, type Hex, type Log } from 'viem'
 import type { PrivateKeyAccount } from 'viem/accounts'
-import { ADDR, NET, RPC_URL, chainDef, pub } from '../agent/chain.ts'
+import { ADDR, NET, RPC_URL, chainDef, pub, treasury } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
 import { PROP, type PropMode } from './config.ts'
 import { FairFeed } from './feed.ts'
 import { flowPools, swapEvents, toTrade, type FlowPool, type Trade } from './flow.ts'
 import { hookAbi, priceX96ToUsd, usdToPriceX96 } from './hook.ts'
-import { hookAddress, operatorAccount } from './operator.ts'
+import { topUpOperator } from './admin.ts'
+import { findHook, operatorAccount, operatorSource } from './operator.ts'
 
 const D0 = 18
 const D1 = NET.usd.stableDecimals
@@ -72,6 +73,8 @@ interface Book {
   /** P&L against holding, sampled hourly, for the 24 h loss limit. */
   hourly: Record<string, number>
   lastBlock: string
+  /** When the treasury last sent the operator gas, ms; at most a few a day. */
+  topUps?: number[]
 }
 
 const usd2 = (x: number) => `$${x.toFixed(2)}`
@@ -100,19 +103,34 @@ export class PropAmm {
   private sender?: ReturnType<typeof createWalletClient>
   private nonce?: number
   private inFlight = 0
-  private onChain?: { priceX96: bigint; updatedAt: number; bidLeft: bigint; askLeft: bigint; paused: boolean; operator: Address; inv0: bigint; inv1: bigint; maxAge: number; opWei: bigint }
+  private onChain?: { priceX96: bigint; updatedAt: number; bidLeft: bigint; askLeft: bigint; paused: boolean; operator: Address; inv0: bigint; inv1: bigint; maxAge: number; minSpread: number; maxJump: number; maxBid: bigint; maxAsk: bigint; minPrice: bigint; maxPrice: bigint; opWei: bigint }
   private maxFeePerGas = 0n
+  /** Chain seconds before which nothing is posted (waiting out a quote after a jump). */
   private waitUntil = 0
+  /** Chain clock minus ours, from the latest block: the hook judges quote age by block time. */
+  private skewMs = 0
+  /** Quotes that reverted on chain in a row; three pause posting for a minute. */
+  private reverts = 0
+  private revertPauseUntil = 0
+  private toppingUp = false
   /** Latest failure of each loop, cleared when that loop next succeeds. */
   private errors = new Map<string, string>()
-
-  readonly hook = hookAddress()
+  /** What going live still needs, refreshed every 10 s. */
+  private ready: { label: string; ok: boolean; detail: string; optional?: boolean }[] = []
+  hook?: Address
 
   constructor() {
-    if (this.mode === 'live' && !this.hook) {
-      this.mode = 'shadow'
-      this.errors.set('setup', 'live mode needs a deployed hook (PROPAMM_HOOK or the propammDeploy action); running in shadow')
-    }
+    this.file = join(CONFIG.dataDir, `propamm-${this.mode}.json`)
+    this.book = this.load()
+  }
+
+  /** Live needs the hook and an operator key; without them the quoter runs in shadow and says why. */
+  private async resolveLive() {
+    this.hook = await retry(() => findHook(), 'hook lookup')
+    const why = !operatorAccount() ? 'live mode needs the treasury key on this chain' : !this.hook ? 'live mode needs a deployed hook (run propammDeploy)' : ''
+    if (this.mode !== 'live' || !why) return
+    this.mode = 'shadow'
+    this.errors.set('setup', `${why}; running in shadow`)
     this.file = join(CONFIG.dataDir, `propamm-${this.mode}.json`)
     this.book = this.load()
   }
@@ -125,6 +143,7 @@ export class PropAmm {
       return
     }
     this.feed.start()
+    await this.resolveLive()
     if (this.mode === 'live') this.setupOperator()
     this.pools = await retry(() => flowPools(), 'pool discovery')
     await retry(() => this.pickReferencePool(), 'reference pool')
@@ -139,10 +158,20 @@ export class PropAmm {
     console.log(`[propamm] ${this.mode} on ${NET.name}: ${PROP.symbol}, ±${PROP.halfSpreadBps} bp, push at ${PROP.pushBps} bp, ${this.pools.length} pools watched`)
   }
 
-  stop() {
+  /** Stops quoting. Live: pulls the quote off the hook first, so nothing stale stays tradable. */
+  async stop() {
     for (const t of this.timers) clearInterval(t)
+    this.timers = []
     this.feed.stop()
     this.save()
+    if (this.mode !== 'live' || !this.sender || !this.operator || !this.hook) return
+    const c = this.onChain
+    const mine = this.lastPosted()
+    const live = (c && (c.bidLeft > 0n || c.askLeft > 0n)) || (mine && Date.now() - mine.at < PROP.maxAgeSec * 1000)
+    if (!live) return
+    this.nonce ??= await pub.getTransactionCount({ address: this.operator.address, blockTag: 'pending' })
+    this.inFlight = 0
+    if (await this.send('cancelQuote', [])) console.log('[propamm] quote cancelled on the way out')
   }
 
   private fail(what: string, e: unknown) {
@@ -263,6 +292,9 @@ export class PropAmm {
       const c = this.onChain
       if (!c) return 'reading the hook'
       if (c.paused) return 'the hook is paused'
+      if (Date.now() < this.revertPauseUntil) return `quotes reverted on chain; trying again in ${Math.ceil((this.revertPauseUntil - Date.now()) / 1000)} s`
+      const x96 = usdToPriceX96(fair, D0, D1)
+      if (c.minPrice && (x96 < c.minPrice || x96 > c.maxPrice)) return `the price is outside the hook's band of ${usd2(priceX96ToUsd(c.minPrice, D0, D1))} to ${usd2(priceX96ToUsd(c.maxPrice, D0, D1))}; widen it with propammLimits`
       if (this.operator && c.operator.toLowerCase() !== this.operator.address.toLowerCase()) return `the hook's operator is ${c.operator}, not this server's ${this.operator.address}`
       if (c.opWei < GAS_LIMIT * 2n * (this.maxFeePerGas || 1n)) return `the operator ${this.operator?.address} needs gas`
     }
@@ -302,6 +334,7 @@ export class PropAmm {
       if (dt > 0 && db > 0) this.head.blockMs = this.head.blockMs * 0.9 + (dt / db) * 0.1
     }
     this.head = { number: n, time: Number(head.timestamp), blockMs: this.head.blockMs }
+    this.skewMs = Number(head.timestamp) * 1000 - Date.now()
     const from = BigInt(this.book.lastBlock) + 1n
     if (from > n) return
     const to = n - from > 2_000n ? from + 2_000n : n
@@ -418,12 +451,73 @@ export class PropAmm {
     const h = Math.floor(Date.now() / 3_600_000)
     this.book.hourly[h] = this.pnl()
     for (const k of Object.keys(this.book.hourly)) if (Number(k) < h - 48) delete this.book.hourly[k]
+    if (this.mode === 'live') void this.topUp()
+    await this.readiness()
   }
+
+  /** Live: the treasury refills the operator's gas when it runs low, at most 4 times a day. */
+  private async topUp() {
+    const c = this.onChain
+    const fair = this.fair()
+    if (!c || !fair || this.toppingUp || PROP.operatorGasUsd <= 0) return
+    if ((Number(c.opWei) / 1e18) * fair >= PROP.operatorGasUsd / 3) return
+    const day = Date.now() - 86_400_000
+    const recent = (this.book.topUps ?? []).filter((t) => t > day)
+    if (recent.length >= 4) {
+      this.errors.set('gas', `the operator ran low on gas ${recent.length} times today; refill it by hand (propammFund gasUsd)`)
+      return
+    }
+    this.toppingUp = true
+    try {
+      await topUpOperator(PROP.operatorGasUsd, fair)
+      this.book.topUps = [...recent, Date.now()]
+      this.ok('gas')
+      console.log(`[propamm] sent $${PROP.operatorGasUsd} of gas to the operator`)
+    } catch (e) {
+      this.fail('gas', e)
+    } finally {
+      this.toppingUp = false
+    }
+  }
+
+  /** The checklist the dashboard shows for going live. */
+  private async readiness() {
+    if (!this.hook && Date.now() - this.lookedForHook > 60_000) {
+      this.lookedForHook = Date.now()
+      this.hook = await findHook().catch(() => undefined)
+    }
+    const op = operatorAccount()
+    const fair = this.fair()
+    const onRailway = !!process.env.RAILWAY_PROJECT_ID
+    const volume = process.env.RAILWAY_VOLUME_MOUNT_PATH
+    const items: typeof this.ready = [
+      { label: 'Treasury key on this chain', ok: !!treasury, detail: treasury ? treasury.address : 'TREASURY_PRIVATE_KEY is not set for this chain' },
+      { label: 'Operator key', ok: !!op, detail: op ? `${op.address} (${operatorSource() === 'variable' ? 'from PROPAMM_OPERATOR_KEY' : 'derived from the treasury key'})` : 'comes from the treasury key' },
+    ]
+    let inv: [bigint, bigint] | undefined
+    let paused = false
+    if (this.hook) {
+      const h = { address: this.hook, abi: hookAbi } as const
+      ;[inv, paused] = await Promise.all([pub.readContract({ ...h, functionName: 'inventory' }) as Promise<[bigint, bigint]>, pub.readContract({ ...h, functionName: 'paused' }) as Promise<boolean>])
+    }
+    items.push({ label: 'Hook deployed', ok: !!this.hook, detail: this.hook ?? 'run propammDeploy' })
+    const held = inv && fair ? (Number(inv[0]) / 10 ** D0) * fair + Number(inv[1]) / 10 ** D1 : 0
+    items.push({ label: 'Hook funded', ok: held >= 1, detail: inv ? `${usd2(held)} held` : 'run propammFund after the deploy' })
+    if (this.hook) items.push({ label: 'Hook not paused', ok: !paused, detail: paused ? 'run propammUnpause' : 'trading' })
+    if (op) {
+      const gas = (Number(await pub.getBalance({ address: op.address })) / 1e18) * (fair || 0)
+      items.push({ label: 'Operator has gas', ok: gas >= PROP.operatorGasUsd / 3, detail: `${usd2(gas)} · refilled from the treasury in live mode` })
+    }
+    items.push({ label: 'Mode set to live', ok: this.mode === 'live', detail: this.mode === 'live' ? 'live' : PROP.mode === 'live' ? (this.errors.get('setup') ?? 'waiting') : 'set PROPAMM_MODE=live' })
+    items.push({ label: 'Storage kept across deploys', ok: !onRailway || !!volume, optional: true, detail: !onRailway ? 'local disk' : volume ? `volume at ${volume}` : 'no volume: the dashboard history resets on each deploy (funds and keys are not affected)' })
+    this.ready = items
+  }
+  private lookedForHook = 0
 
   // ------------------------------------------------------------------ live
 
   private setupOperator() {
-    this.operator = operatorAccount()
+    this.operator = operatorAccount()!
     // Quotes go out on their own connection so they never queue behind the agent's reads.
     this.sender = createWalletClient({ account: this.operator, chain: chainDef, transport: http(RPC_URL, { timeout: 10_000, retryCount: 1 }) })
     console.log(`[propamm] operator ${this.operator.address}`)
@@ -432,7 +526,7 @@ export class PropAmm {
   private async readHook() {
     if (!this.hook || !this.operator) return
     const h = { address: this.hook, abi: hookAbi } as const
-    const [quote, sizes, inv, paused, operator, limits, opWei] = await Promise.all([
+    const [quote, sizes, inv, paused, operator, limits, opWei, minPrice, maxPrice] = await Promise.all([
       pub.readContract({ ...h, functionName: 'quote' }) as Promise<[bigint, number, number, number]>,
       pub.readContract({ ...h, functionName: 'sizes' }) as Promise<[bigint, bigint]>,
       pub.readContract({ ...h, functionName: 'inventory' }) as Promise<[bigint, bigint]>,
@@ -440,34 +534,48 @@ export class PropAmm {
       pub.readContract({ ...h, functionName: 'operator' }) as Promise<Address>,
       pub.readContract({ ...h, functionName: 'limits' }) as Promise<[number, number, number, bigint, bigint]>,
       pub.getBalance({ address: this.operator.address }),
+      pub.readContract({ ...h, functionName: 'minPriceX96' }) as Promise<bigint>,
+      pub.readContract({ ...h, functionName: 'maxPriceX96' }) as Promise<bigint>,
     ])
-    this.onChain = { priceX96: quote[0], updatedAt: quote[1], bidLeft: sizes[0], askLeft: sizes[1], paused, operator, inv0: inv[0], inv1: inv[1], maxAge: limits[0], opWei }
+    this.onChain = { priceX96: quote[0], updatedAt: quote[1], bidLeft: sizes[0], askLeft: sizes[1], paused, operator, inv0: inv[0], inv1: inv[1], maxAge: limits[0], minSpread: limits[1], maxJump: limits[2], maxBid: limits[3], maxAsk: limits[4], minPrice, maxPrice, opWei }
     if (this.nonce === undefined && this.inFlight === 0) this.nonce = await pub.getTransactionCount({ address: this.operator.address, blockTag: 'pending' })
     // A fresh book in live mode starts from whatever the hook holds.
     if (!this.book.start.native && !this.book.start.stable && !this.book.fills) this.book.start = this.inventory()
   }
 
+  /** Now on the chain's clock, in seconds (an underestimate: block times are whole seconds). */
+  private chainSec() {
+    return (Date.now() + this.skewMs) / 1000
+  }
+
   private async postLive(p: Posted) {
     if (!this.sender || !this.operator || !this.hook || this.nonce === undefined || !this.onChain) return
-    if (this.inFlight > 0 || Date.now() < this.waitUntil) return
+    if (this.inFlight > 0 || this.chainSec() < this.waitUntil) return
     const c = this.onChain
-    const lastMid = c.priceX96 ? priceX96ToUsd(c.priceX96, D0, D1) : 0
-    const fresh = Date.now() / 1000 - c.updatedAt <= c.maxAge
+    // The hook checks the jump against its stored price: our last post once it is in, else what we read.
+    const mine = this.lastPosted()
+    const lastMid = mine && Date.now() - mine.at < 5_000 ? mine.mid : c.priceX96 ? priceX96ToUsd(c.priceX96, D0, D1) : 0
+    const fresh = this.chainSec() - c.updatedAt <= c.maxAge || (mine !== undefined && Date.now() - mine.at < c.maxAge * 1000)
     // The hook refuses a jump past maxJump while the old quote is live: pull it and wait it out.
-    if (fresh && lastMid && Math.abs(p.mid / lastMid - 1) * 1e4 > PROP.maxJumpBps * 0.95) {
-      this.waitUntil = (c.updatedAt + c.maxAge + 1) * 1000
+    const maxJump = c.maxJump ? Math.min(PROP.maxJumpBps, c.maxJump) : PROP.maxJumpBps
+    if (fresh && lastMid && Math.abs(p.mid / lastMid - 1) * 1e4 > maxJump * 0.95) {
+      // Wait out the newest quote on the hook: ours if it landed after the last read.
+      const lastAt = Math.max(c.updatedAt, mine ? Math.ceil((mine.at + this.skewMs) / 1000) + 1 : 0)
+      this.waitUntil = lastAt + c.maxAge + 2
       await this.send('cancelQuote', [])
       return
     }
     const args = [
       usdToPriceX96(p.mid, D0, D1),
-      Math.min(5_000, Math.max(p.bidBps, PROP.minSpreadBps)),
-      Math.min(5_000, Math.max(p.askBps, PROP.minSpreadBps)),
-      BigInt(Math.floor(p.bidLeft * 1e9)) * 1_000_000_000n,
-      BigInt(Math.floor(p.askLeft * 1e9)) * 1_000_000_000n,
+      Math.min(5_000, Math.max(p.bidBps, PROP.minSpreadBps, c.minSpread)),
+      Math.min(5_000, Math.max(p.askBps, PROP.minSpreadBps, c.minSpread)),
+      min(BigInt(Math.floor(p.bidLeft * 1e9)) * 1_000_000_000n, c.maxBid),
+      min(BigInt(Math.floor(p.askLeft * 1e9)) * 1_000_000_000n, c.maxAsk),
     ]
     const ok = await this.send('setQuote', args)
     if (ok) {
+      // What the hook holds now, until the next read confirms it.
+      Object.assign(c, { priceX96: args[0] as bigint, updatedAt: Math.ceil(this.chainSec()) + 1, bidLeft: args[3] as bigint, askLeft: args[4] as bigint })
       this.posted.push(p)
       if (this.posted.length > 2_000) this.posted.splice(0, this.posted.length - 2_000)
     }
@@ -477,7 +585,7 @@ export class PropAmm {
   private async cancelLive() {
     const c = this.onChain
     if (this.cancelling || !c || (c.bidLeft === 0n && c.askLeft === 0n)) return
-    if (Date.now() / 1000 - c.updatedAt > c.maxAge) return
+    if (this.chainSec() - c.updatedAt > c.maxAge) return
     this.cancelling = true
     try {
       if (await this.send('cancelQuote', [])) {
@@ -511,8 +619,17 @@ export class PropAmm {
       void pub.waitForTransactionReceipt({ hash, timeout: 60_000 }).then(
         (rc) => {
           this.book.gasUsd += (Number(rc.gasUsed * rc.effectiveGasPrice) / 1e18) * this.feed.mid
-          if (rc.status !== 'success') this.errors.set('send', `${fn} reverted (${hash})`)
-          else this.ok('send')
+          if (rc.status === 'success') {
+            this.reverts = 0
+            this.ok('send')
+            return
+          }
+          this.errors.set('send', `${fn} reverted (${hash})`)
+          if (++this.reverts >= 3) {
+            this.reverts = 0
+            this.revertPauseUntil = Date.now() + 60_000
+            this.nonce = undefined
+          }
         },
         () => {
           this.errors.set('send', `${fn} not confirmed (${hash})`)
@@ -544,7 +661,8 @@ export class PropAmm {
         const usd = Number(a1 < 0n ? -a1 : a1) / 10 ** D1
         const t = timeOf(l.blockNumber!)
         if (native > 0) this.record({ t, side: a0 < 0n ? 'buy' : 'sell', native, usd, price: usd / native, fair: this.fairAt(t / 1000) || this.fair(), ref: l.transactionHash ?? '' })
-      } else if (ev.eventName === 'Deposited' || ev.eventName === 'Withdrawn') {
+      } else if ((ev.eventName === 'Deposited' || ev.eventName === 'Withdrawn') && (this.book.start.native || this.book.start.stable || this.book.fills)) {
+        // Before the first read of the hook the starting inventory is unknown; that read includes it.
         const sign = ev.eventName === 'Deposited' ? 1 : -1
         const isNative = (ev.args.currency as string).toLowerCase() === '0x0000000000000000000000000000000000000000'
         const amt = Number(ev.args.amount as bigint) / 10 ** (isNative ? D0 : D1)
@@ -625,7 +743,8 @@ export class PropAmm {
       quote: q ? { mid: q.mid, bid: q.bid, ask: q.ask, bidUsd: q.bidLeft * q.bid, askUsd: q.askLeft * q.ask, ageSec: (Date.now() - q.at) / 1000 } : null,
       config: { halfSpreadBps: PROP.halfSpreadBps, volMult: PROP.volMult, pushBps: PROP.pushBps, sizeUsd: PROP.sizeUsd, maxAgeSec: PROP.maxAgeSec, heartbeatSec: PROP.heartbeatSec, skewBps: PROP.skewBps, maxLossUsd: PROP.maxLossUsd, latencyMs: this.mode === 'shadow' ? PROP.latencyMs : null, capitalUsd: this.mode === 'shadow' ? PROP.shadowCapitalUsd : null },
       hook: this.hook ?? null,
-      operator: this.operator?.address ?? null,
+      operator: this.operator?.address ?? operatorAccount()?.address ?? null,
+      readiness: this.ready,
       inventory: { native: inv.native, stable: inv.stable, nativeUsd: inv.native * fair, totalUsd: inv.native * fair + inv.stable },
       start: { ...this.book.start, totalUsd: this.book.start.native * fair + this.book.start.stable },
       pnlUsd: this.pnl(),
@@ -644,6 +763,8 @@ export class PropAmm {
     }
   }
 }
+
+const min = (a: bigint, b: bigint) => (a < b ? a : b)
 
 function decodeHookLog(l: Log) {
   return decodeEventLog({ abi: hookAbi, data: l.data, topics: l.topics }) as unknown as { eventName: string; args: Record<string, unknown> }

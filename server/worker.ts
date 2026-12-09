@@ -5,7 +5,7 @@ import { buildWorld } from './agent/view.ts'
 import { propammAdmin } from './propamm/admin.ts'
 import { PropAmm } from './propamm/quoter.ts'
 
-type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> }
+type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'shutdown' }
 
 // The prop AMM runs beside the agent: shadow by default, live once a hook is deployed and allowed.
 const amm = new PropAmm()
@@ -29,6 +29,7 @@ setInterval(() => {
 }, 1_000)
 
 process.on('message', (m: Msg) => {
+  if (m?.type === 'shutdown') return shutdown()
   if (m?.type !== 'admin') return
   const run = m.action.startsWith('propamm') ? propammAdmin(amm, m.action, m.args ?? {}) : adminAction(m.action, (m.args ?? {}) as { amount?: number })
   run.then(
@@ -37,8 +38,18 @@ process.on('message', (m: Msg) => {
   )
 })
 
-// the server went away: stop too, so no orphan agent keeps trading
-process.on('disconnect', () => process.exit(0))
+// The server is stopping or went away: stop too, so no orphan agent keeps trading. A live prop AMM
+// gets up to 3 seconds to pull its quote off the hook.
+let exiting = false
+function shutdown() {
+  if (exiting) return
+  exiting = true
+  const done = () => process.exit(0)
+  setTimeout(done, 3_000).unref()
+  amm.stop().then(done, done)
+}
+process.on('disconnect', shutdown)
+process.on('SIGTERM', shutdown)
 
 void startAgent()
 amm.start().catch((e: Error) => console.error('[propamm] did not start:', e.message))

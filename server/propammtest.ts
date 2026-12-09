@@ -2,7 +2,9 @@
 // Replays the last few hours of native/stable swaps on this chain's Uniswap pools against a
 // simulated prop AMM (see propamm/sim.ts) and prints what it would have made, per day, for a grid
 // of spreads and update delays. Reads public data only; spends nothing and needs no key.
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { NET, pub } from './agent/chain.ts'
+import { PROP } from './propamm/config.ts'
 import { loadFair, loadFlow, type Trade } from './propamm/flow.ts'
 import { basis, fairAt, simulate, type Params } from './propamm/sim.ts'
 
@@ -12,8 +14,13 @@ const usd = (n: number) => `${n < 0 ? '-' : ''}$${Math.abs(n).toLocaleString('en
 const pad = (s: string | number, n: number) => String(s).padStart(n)
 
 console.log(`${NET.name}: loading ${hours}h of ${NET.native}/USD swaps and Binance ${symbol} prices…`)
-const flow = await loadFlow(hours)
-const fair0 = fairAt(await loadFair(symbol, flow.from, flow.to))
+// PROPAMM_CACHE=file keeps the loaded swaps and prices, so a second run with other settings is instant.
+const cache = process.env.PROPAMM_CACHE
+const cached = cache && existsSync(cache) ? (JSON.parse(readFileSync(cache, 'utf8')) as { flow: Awaited<ReturnType<typeof loadFlow>>; fair: [number, number][] }) : undefined
+const flow = cached?.flow ?? (await loadFlow(hours))
+const fairMap = cached ? new Map(cached.fair) : await loadFair(symbol, flow.from, flow.to)
+if (cache && !cached) writeFileSync(cache, JSON.stringify({ flow, fair: [...fairMap] }, (_, v) => (typeof v === 'bigint' ? v.toString() : v)))
+const fair0 = fairAt(fairMap)
 const b = basis(flow.trades, fair0)
 const fair = (t: number) => fair0(t) * b
 const span = flow.to - flow.from
@@ -77,4 +84,24 @@ for (const halfSpreadBps of [2, 3, 5, 8, 10, 15, 20, 30]) {
     return pad(`${usd(r.netUsd * perDay)} (${usd(r120.netUsd * perDay)})`, 20)
   })
   console.log(`${(halfSpreadBps + 'bp').padEnd(8)}${cells.join('')}`)
+}
+
+// How often to re-post. Every push costs gas; a stale quote costs markout. Same flow, 1 s delay,
+// with the live quoter's heartbeat (a quote is re-posted after PROPAMM_HEARTBEAT seconds regardless).
+const pushes = [1, 2, 3, 5, 8, 12]
+const configs = [
+  { halfSpreadBps: PROP.halfSpreadBps, volMult: PROP.volMult },
+  { halfSpreadBps: PROP.halfSpreadBps * 1.5, volMult: PROP.volMult },
+  { halfSpreadBps: PROP.halfSpreadBps * 0.66, volMult: PROP.volMult },
+]
+console.log(`\nRe-quote threshold, 1 s delay, heartbeat ${PROP.heartbeatSec}s: net a day at 30 s (at 2 min) · gas a day`)
+console.log(`${'quote'.padEnd(14)}${pushes.map((x) => pad(`${x}bp`, 28)).join('')}`)
+for (const c of configs) {
+  const cells = pushes.map((updateThresholdBps) => {
+    const p = { ...base, latencySec: 1, ...c, updateThresholdBps, heartbeatSec: PROP.heartbeatSec }
+    const r = simulate(flow.trades, fair0, b, p, flow.from, flow.to)
+    const r120 = simulate(flow.trades, fair0, b, { ...p, markoutSec: 120 }, flow.from, flow.to)
+    return pad(`${usd(r.netUsd * perDay)} (${usd(r120.netUsd * perDay)}) · ${usd(r.gasUsd * perDay)}`, 28)
+  })
+  console.log(`${`${Math.round(c.halfSpreadBps)}bp ×${c.volMult}`.padEnd(14)}${cells.join('')}`)
 }

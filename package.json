@@ -15,6 +15,7 @@
     "propamm-test": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/propammtest.ts",
     "propamm-compile": "node contracts/compile.mjs",
     "propamm-hooktest": "node contracts/compile.mjs --test && node --experimental-strip-types --disable-warning=ExperimentalWarning server/propamm/hooktest.ts",
+    "propamm-rehearsal": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/propamm/rehearsal.ts",
     "propamm-shadow": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/propamm/shadow.ts"
   },
   "dependencies": {

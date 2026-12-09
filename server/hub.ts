@@ -24,6 +24,7 @@ interface Worker {
 
 const workers = new Map<ChainKey, Worker>()
 let seq = 0
+let stopping = false
 
 function spawn(w: Worker) {
   const proc = fork(WORKER, [], { env: { ...process.env, CHAIN: w.chain }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
@@ -59,6 +60,7 @@ function spawn(w: Worker) {
     }
     w.pending.clear()
     w.proc = undefined
+    if (stopping) return
     const wait = Math.min(60_000, 2_000 * 2 ** Math.min(5, w.restarts++))
     console.error(`${tag}agent exited (${code}); restarting in ${wait / 1000}s`)
     setTimeout(() => spawn(w), wait)
@@ -71,6 +73,30 @@ export function startAgents() {
     workers.set(chain, w)
     spawn(w)
   }
+}
+
+/** Asks every agent to stop (a live prop AMM pulls its quote first) and waits for them, briefly. */
+export function stopAgents(ms = 5_000): Promise<void> {
+  stopping = true
+  const running = [...workers.values()].filter((w) => w.proc)
+  if (!running.length) return Promise.resolve()
+  return new Promise((resolve) => {
+    let left = running.length
+    const timer = setTimeout(resolve, ms)
+    for (const w of running) {
+      w.proc!.once('exit', () => {
+        if (--left === 0) {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+      try {
+        w.proc!.send({ type: 'shutdown' })
+      } catch {
+        w.proc!.kill('SIGTERM')
+      }
+    }
+  })
 }
 
 /** Run an admin action on one chain, or on every chain when none is given. */

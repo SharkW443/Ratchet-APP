@@ -103,14 +103,15 @@ export class PropAmm {
   private onChain?: { priceX96: bigint; updatedAt: number; bidLeft: bigint; askLeft: bigint; paused: boolean; operator: Address; inv0: bigint; inv1: bigint; maxAge: number; opWei: bigint }
   private maxFeePerGas = 0n
   private waitUntil = 0
-  private lastError = ''
+  /** Latest failure of each loop, cleared when that loop next succeeds. */
+  private errors = new Map<string, string>()
 
   readonly hook = hookAddress()
 
   constructor() {
     if (this.mode === 'live' && !this.hook) {
       this.mode = 'shadow'
-      this.lastError = 'live mode needs a deployed hook (PROPAMM_HOOK or the propammDeploy action); running in shadow'
+      this.errors.set('setup', 'live mode needs a deployed hook (PROPAMM_HOOK or the propammDeploy action); running in shadow')
     }
     this.file = join(CONFIG.dataDir, `propamm-${this.mode}.json`)
     this.book = this.load()
@@ -131,10 +132,10 @@ export class PropAmm {
     this.head = { number: head.number, time: Number(head.timestamp), blockMs: this.head.blockMs }
     if (!this.book.lastBlock || this.mode === 'shadow') this.book.lastBlock = head.number.toString()
     this.timers.push(setInterval(() => this.quoteLoop(), 250))
-    this.timers.push(setInterval(() => void this.flowLoop().catch((e) => this.fail('flow', e)), 2_000))
-    this.timers.push(setInterval(() => void this.slowLoop().catch((e) => this.fail('chain read', e)), 10_000))
+    this.timers.push(setInterval(() => void this.flowLoop().then(() => this.ok('flow'), (e) => this.fail('flow', e)), 2_000))
+    this.timers.push(setInterval(() => void this.slowLoop().then(() => this.ok('chain read'), (e) => this.fail('chain read', e)), 10_000))
     this.timers.push(setInterval(() => this.save(), 30_000))
-    void this.slowLoop().catch((e) => this.fail('chain read', e))
+    void this.slowLoop().then(() => this.ok('chain read'), (e) => this.fail('chain read', e))
     console.log(`[propamm] ${this.mode} on ${NET.name}: ${PROP.symbol}, ±${PROP.halfSpreadBps} bp, push at ${PROP.pushBps} bp, ${this.pools.length} pools watched`)
   }
 
@@ -145,7 +146,11 @@ export class PropAmm {
   }
 
   private fail(what: string, e: unknown) {
-    this.lastError = `${what}: ${(e as Error).message?.split('\n')[0] ?? e}`
+    this.errors.set(what, `${what}: ${(e as Error).message?.split('\n')[0] ?? e}`)
+  }
+
+  private ok(what: string) {
+    this.errors.delete(what)
   }
 
   // ------------------------------------------------------------------ prices
@@ -506,16 +511,17 @@ export class PropAmm {
       void pub.waitForTransactionReceipt({ hash, timeout: 60_000 }).then(
         (rc) => {
           this.book.gasUsd += (Number(rc.gasUsed * rc.effectiveGasPrice) / 1e18) * this.feed.mid
-          if (rc.status !== 'success') this.lastError = `${fn} reverted (${hash})`
+          if (rc.status !== 'success') this.errors.set('send', `${fn} reverted (${hash})`)
+          else this.ok('send')
         },
         () => {
-          this.lastError = `${fn} not confirmed (${hash})`
+          this.errors.set('send', `${fn} not confirmed (${hash})`)
           this.nonce = undefined
         },
       )
       return true
     } catch (e) {
-      this.fail(fn, e)
+      this.errors.set('send', `${fn}: ${(e as Error).message?.split('\n')[0] ?? e}`)
       this.nonce = undefined // read it again before the next send
       return false
     } finally {
@@ -610,7 +616,7 @@ export class PropAmm {
       mode: this.mode,
       status: this.status,
       reason: this.reason,
-      error: this.lastError || null,
+      error: [...this.errors.values()].join(' · ') || null,
       symbol: PROP.symbol,
       feed: { mid: this.feed.mid, source: this.feed.source, ageSec: Number.isFinite(this.feed.age()) ? this.feed.age() : null, binanceSpreadBps: this.feed.spreadBps },
       basis: this.basis,

@@ -161,7 +161,7 @@ The details are in [docs/POOLS.md](docs/POOLS.md).
 Anyone can launch an index token from their wallet: 2 to 5 reviewed assets with weights, and a starting dollar value for the fixed supply of 1 billion tokens.
 
 - **Pools.** Each asset gets a Uniswap v4 pool. The pool holds that asset's share of the tokens, single-sided from the launch price up. The liquidity is locked forever.
-- **Fees.** The launcher is the hook of every index pool. It takes 1% of every trade in the asset. 30% goes to the treasury for $BELLOWS buybacks. The creator sets at launch how the rest splits between holders and the creator. Holders claim their part on the index page.
+- **Fees.** The launcher is the hook of every index pool. It takes 1% of every trade in the asset. 30% goes to the treasury for $BELLOWS buybacks: the live agent claims the gas-coin share by itself and adds it to the fee vault. The creator sets at launch how the rest splits between holders and the creator. Holders claim their part on the index page.
 - **Trading.** Visitors buy and sell from their wallet through the Universal Router, with an exact quote and a simulation first.
 - **Chat.** The agent can list indexes and read one.
 

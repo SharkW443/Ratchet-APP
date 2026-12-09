@@ -1,5 +1,8 @@
 // The live world comes from the agent server (/api/state), refreshed every few seconds.
 // Components subscribe to a version counter and read the world directly.
+//
+// The last good world is kept in the browser, so a page opened while the server restarts (every
+// deploy) shows the latest figures with their time instead of zeros, and a blip never blanks it.
 
 import { create } from 'zustand'
 import type { World } from './world'
@@ -17,10 +20,36 @@ function emptyWorld(): World {
   }
 }
 
-let world: World = emptyWorld()
+const CACHE_KEY = 'bellows:state:v1'
+const OFFLINE_AFTER_MS = 3 * 60_000
 
-export type FeedStatus = 'loading' | 'ok' | 'offline'
-const useFeedState = create<{ v: number; status: FeedStatus; at: number }>(() => ({ v: 0, status: 'loading', at: 0 }))
+function cachedWorld(): World | undefined {
+  try {
+    const w = JSON.parse(localStorage.getItem(CACHE_KEY) ?? 'null') as World | null
+    return w && (w as { live?: unknown }).live ? w : undefined
+  } catch {
+    return undefined
+  }
+}
+
+let savedAt = 0
+function keep(w: World) {
+  if (Date.now() - savedAt < 30_000) return
+  savedAt = Date.now()
+  try {
+    // The feed is the bulk of it; the newest 150 events are enough to show while reconnecting.
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ ...w, events: w.events.slice(0, 150) }))
+  } catch {
+    // storage full or blocked: the live view still works
+  }
+}
+
+let world: World = cachedWorld() ?? emptyWorld()
+
+/** ok: fresh. reconnecting: the server has not answered for a while (a restart takes about a
+ *  minute); the figures shown are the last ones. offline: no answer for 3 minutes. */
+export type FeedStatus = 'loading' | 'ok' | 'reconnecting' | 'offline'
+const useFeedState = create<{ v: number; status: FeedStatus; at: number; failingSince: number }>(() => ({ v: 0, status: 'loading', at: 0, failingSince: 0 }))
 
 /** The current world, for code outside React (the chat agent's tools). */
 export function getWorld(): World {
@@ -37,14 +66,28 @@ export function useFeedStatus() {
   return useFeedState((s) => s.status)
 }
 
+/** When the figures on screen were current (server time), or 0 before any arrived. */
+export function useDataTime() {
+  useFeedState((s) => s.v)
+  return (world as { live?: unknown }).live ? world.now : 0
+}
+
 async function refresh() {
   try {
     const res = await fetch(STATE_URL, { cache: 'no-store' })
     if (!res.ok) throw new Error(String(res.status))
-    world = (await res.json()) as World
-    useFeedState.setState((s) => ({ v: s.v + 1, status: 'ok', at: Date.now() }))
+    const next = (await res.json()) as World & { starting?: boolean }
+    if (next.starting || !(next as { live?: unknown }).live) throw new Error('starting')
+    world = next
+    keep(next)
+    useFeedState.setState((s) => ({ v: s.v + 1, status: 'ok', at: Date.now(), failingSince: 0 }))
   } catch {
-    useFeedState.setState((s) => ({ status: s.at && Date.now() - s.at < 60_000 ? s.status : 'offline' }))
+    useFeedState.setState((s) => {
+      const since = s.failingSince || Date.now()
+      // One missed poll is a blip; after that say so, and call it offline only after 3 minutes.
+      const status: FeedStatus = s.at && Date.now() - s.at < 20_000 ? s.status : Date.now() - since < OFFLINE_AFTER_MS ? 'reconnecting' : 'offline'
+      return { status, failingSince: since }
+    })
   }
 }
 

@@ -95,19 +95,41 @@ interface TakerView {
   recent: TakerTrade[]
 }
 
+const PROPAMM_CACHE = 'bellows:propamm:v1'
+type PropAmmData = { now: number; chains: View[] }
+
+/** Polls the prop AMM view every 2 s. The last good answer is kept in the browser, so a server
+ *  restart shows the latest figures (marked with their time) rather than an empty page. */
 function usePropAmm() {
-  const [data, setData] = useState<{ now: number; chains: View[] } | null>(null)
+  const [data, setData] = useState<PropAmmData | null>(() => {
+    try {
+      const c = JSON.parse(localStorage.getItem(PROPAMM_CACHE) ?? 'null') as PropAmmData | null
+      return c?.chains?.length ? c : null
+    } catch {
+      return null
+    }
+  })
   const [failed, setFailed] = useState(false)
   useEffect(() => {
     let alive = true
+    let savedAt = 0
     const load = async () => {
       try {
         const res = await fetch('./api/propamm', { cache: 'no-store' })
         if (!res.ok) throw new Error(String(res.status))
-        const j = (await res.json()) as { now: number; chains: View[] }
+        const j = (await res.json()) as PropAmmData
+        if (!j.chains?.length) throw new Error('starting')
         if (alive) {
           setData(j)
           setFailed(false)
+        }
+        if (Date.now() - savedAt > 30_000) {
+          savedAt = Date.now()
+          try {
+            localStorage.setItem(PROPAMM_CACHE, JSON.stringify(j))
+          } catch {
+            // storage full or blocked
+          }
         }
       } catch {
         if (alive) setFailed(true)
@@ -137,6 +159,11 @@ export function PropAmm() {
         A Uniswap v4 pool where Bellows is the only market maker. Instead of a curve, a hook fills every swap at a bid or ask the agent posts from Binance's live price plus a spread, and re-posts as the price moves. The spread is the fee, and it buys back {`$${TOKEN}`} like every other fee.
       </PageHead>
       {!data && failed && <Empty title="The prop AMM reports from the agent server">It is not reachable right now.</Empty>}
+      {data && failed && (
+        <p className="mb-4 text-[13px] text-accent">
+          Reconnecting to the agent server (it restarts on each update). Figures are from {new Date(data.now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.
+        </p>
+      )}
       {!data && !failed && <Empty title="Loading…" />}
       {data && !chains.length && <Empty title="Starting">The agent server is starting the market maker.</Empty>}
       <div className="grid gap-4">

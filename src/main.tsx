@@ -34,6 +34,8 @@ const router = createHashRouter([
 requestAnimationFrame(() =>
   setTimeout(() => {
     startLiveMarket()
+    // Keeps the dashboard opening while the server restarts on a deploy (public/sw.js).
+    if (import.meta.env.PROD && 'serviceWorker' in navigator) void navigator.serviceWorker.register('./sw.js').catch(() => undefined)
     createRoot(document.getElementById('root')!).render(
       <StrictMode>
         <RouterProvider router={router} />

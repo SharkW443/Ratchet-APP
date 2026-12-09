@@ -14,7 +14,7 @@ import { gzipSync } from 'node:zlib'
 import Anthropic from '@anthropic-ai/sdk'
 import type { BetaMessageParam, BetaToolUnion } from '@anthropic-ai/sdk/resources/beta/messages/messages'
 import { AGENT_MODEL, AGENT_TOOLS, SYSTEM_PROMPT } from '../src/lib/agentSpec.ts'
-import { adminAction, health, mergedWorld, propammViews, startAgents, stopAgents } from './hub.ts'
+import { adminAction, health, mergedWorld, propammViews, ready, startAgents, stopAgents } from './hub.ts'
 
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || ''
 
@@ -116,7 +116,12 @@ function serveStatic(req: IncomingMessage, res: ServerResponse) {
 
 let cached: { at: number; gz: Buffer } | undefined
 function state(req: IncomingMessage, res: ServerResponse) {
-  if (!cached || Date.now() - cached.at > 3_000) cached = { at: Date.now(), gz: gzipSync(JSON.stringify(mergedWorld())) }
+  if (!cached || Date.now() - cached.at > 3_000) {
+    const world = mergedWorld()
+    // Starting: say so with a 503, so a browser keeps the figures it has instead of showing zeros.
+    if (world.starting) return send(res, 503, { starting: true })
+    cached = { at: Date.now(), gz: gzipSync(JSON.stringify(world)) }
+  }
   res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': 'gzip', 'cache-control': 'no-store' })
   res.end(cached.gz)
 }
@@ -146,8 +151,11 @@ createServer((req, res) => {
     return void chat(req, res)
   }
   if (url.pathname === '/api/state') return state(req, res)
-  if (url.pathname === '/api/health') return send(res, 200, health())
-  if (url.pathname === '/api/propamm') return send(res, 200, { now: Date.now(), chains: propammViews() })
+  if (url.pathname === '/api/health') return send(res, ready() ? 200 : 503, { ready: ready(), ...health() })
+  if (url.pathname === '/api/propamm') {
+    const chains = propammViews()
+    return send(res, chains.length ? 200 : 503, chains.length ? { now: Date.now(), chains } : { starting: true })
+  }
   if (url.pathname === '/api/admin') {
     if (req.method !== 'POST') return send(res, 405, { error: 'POST only' })
     return void admin(req, res)

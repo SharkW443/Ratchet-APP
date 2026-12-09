@@ -25,6 +25,7 @@ interface Worker {
 const workers = new Map<ChainKey, Worker>()
 let seq = 0
 let stopping = false
+const bootAt = Date.now()
 
 function spawn(w: Worker) {
   const proc = fork(WORKER, [], { env: { ...process.env, CHAIN: w.chain }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
@@ -124,6 +125,15 @@ export async function adminAction(action: string, chain?: string, args: Record<s
     }).catch((e: Error) => ({ error: e.message }))
   }
   return out
+}
+
+/** Ready for traffic once every chain's agent has sent its first state. A restart then never
+ *  serves an empty dashboard: Railway keeps the old instance until this one is ready, and browsers
+ *  keep what they had. After 100 s it counts as ready anyway (Railway's check gives up at 120 s, and
+ *  a slow RPC should not fail a deploy). */
+export function ready() {
+  const ws = [...workers.values()]
+  return !ws.length || ws.every((w) => w.world) || Date.now() - bootAt > 100_000
 }
 
 export function health() {

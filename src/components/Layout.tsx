@@ -5,7 +5,7 @@ import { APP_NAME, LAUNCH_URL, LAUNCH_VENUE, TOKEN, X_URL } from '../lib/config'
 import { CHAINS, getChain } from '../lib/chains'
 import { fmtUsd } from '../lib/format'
 import type { LiveInfo } from '../lib/world'
-import { useFeedStatus, useWorld } from '../lib/store'
+import { useDataTime, useFeedStatus, useWorld } from '../lib/store'
 import { TokenArt } from './TokenArt'
 import { WalletButton } from './WalletButton'
 import { Toaster } from './ui'
@@ -103,12 +103,13 @@ function ModeBadge() {
   const chains = w.live?.chains?.length ? w.live.chains : w.live ? [w.live] : []
   const live = chains.some((c) => c.mode === 'live')
   const off = status === 'offline'
-  const text = off ? 'Offline' : !chains.length ? 'Connecting' : live ? 'Live' : 'Paper'
+  const waiting = status === 'reconnecting'
+  const text = off ? 'Offline' : waiting ? 'Reconnecting' : !chains.length ? 'Connecting' : live ? 'Live' : 'Paper'
   return (
     <Link to="/agent" className="hidden h-[38px] items-center gap-2 rounded-[10px] border border-white/10 bg-white/[0.04] px-3 font-mono text-[11.5px] uppercase tracking-[0.12em] text-ink lg:inline-flex" title="Agent status">
       <span className="relative flex h-2 w-2">
-        {!off && <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${live ? 'bg-up' : 'bg-accent'}`} />}
-        <span className={`relative inline-flex h-2 w-2 rounded-full ${off ? 'bg-down' : live ? 'bg-up' : 'bg-accent'}`} />
+        {!off && !waiting && <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${live ? 'bg-up' : 'bg-accent'}`} />}
+        <span className={`relative inline-flex h-2 w-2 rounded-full ${off ? 'bg-down' : waiting ? 'bg-accent' : live ? 'bg-up' : 'bg-accent'}`} />
       </span>
       {text}
     </Link>
@@ -159,15 +160,21 @@ export function Layout() {
 /** What the agent is doing with money right now, one line per chain. */
 function StatusBar() {
   const status = useFeedStatus()
+  const dataAt = useDataTime()
   const { w } = useWorld()
   const live = w.live
+  const asOf = dataAt ? ` Figures are from ${new Date(dataAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.` : ''
   let text: string
   let short: string
   let tone = 'text-muted'
   if (status === 'offline') {
-    text = 'Agent offline: cannot reach the agent server. Figures are from the last update.'
+    text = `Agent offline: cannot reach the agent server.${asOf}`
     short = 'Agent offline'
     tone = 'text-down'
+  } else if (status === 'reconnecting') {
+    text = dataAt ? `Reconnecting to the agent server (it restarts on each update).${asOf}` : 'Connecting to the agent…'
+    short = 'Reconnecting…'
+    tone = 'text-accent'
   } else if (!live) text = short = 'Connecting to the agent…'
   else {
     const chains = live.chains?.length ? live.chains : [live]

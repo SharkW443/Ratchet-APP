@@ -49,10 +49,18 @@ The status bar on every page shows each chain's mode, caps and any refusal. Swit
    - Elysium: `0x0736eBC48D32EECC3126B614528b1D5E59b5770a`, holding HYPE on Elysium (chain 99901, not HyperEVM).
    Set each wallet's key with the chain suffix: `TREASURY_PRIVATE_KEY_ROBINHOOD` and `TREASURY_PRIVATE_KEY_ELYSIUM`.
 2. **Create a Railway service from this repository.** `railway.json` builds the `Dockerfile`, runs **one replica** and checks `/api/health`. One replica only: two copies with one key would race each other.
-3. **Add a volume mounted at `/data`.** Each chain keeps its books in `/data/<chain>/`.
+3. **Add a volume mounted at `/data`.** Each chain keeps its books in `/data/<chain>/`. Without it every deploy starts the history over: pools judged, the decision feed, positions, and the prop AMM and arbitrage books. It also stops two copies overlapping during a deploy. In the Railway project press Ctrl+K (⌘K on a Mac) or right-click the canvas, choose **Volume**, pick this service and set the mount path to `/data`.
 4. **Set the variables** below. Never commit the private key or paste it anywhere else.
 5. **Deploy in paper mode first** (the default) and watch the decision feed. Then set `AGENT_MODE=live` (or one chain at a time with `AGENT_MODE_ROBINHOOD` / `AGENT_MODE_ELYSIUM`) and redeploy.
 6. **When $BELLOWS is live on QHooks**, set `BELLOWS_ADDRESS` and redeploy. First check the buyback against its real pool with `CHAIN=robinhood npm run buyback-test -- <BELLOWS address>`: it finds the pool the agent will use (QHooks hook included) and simulates one buy-and-burn, spending nothing.
+
+### Staying online through deploys
+
+A deploy restarts the server, which takes about a minute. Three things keep the dashboard up meanwhile:
+
+- **The health check waits for data.** `/api/health` answers 503 until every chain's agent has reported once (at most 100 s), so Railway does not route traffic to a server with nothing to show. While starting, `/api/state` and `/api/propamm` also answer 503 instead of empty figures.
+- **The browser keeps the last figures.** It shows them with their time and a "Reconnecting" notice, and calls the agent offline only after 3 minutes without an answer.
+- **A service worker** (`public/sw.js`) opens the page even when the server is down. It always tries the network first, so a live server is always what you see.
 
 ### Variables
 

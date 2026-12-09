@@ -204,7 +204,7 @@ export function FeedItem({ e, now, expand = false }: { e: AgentEvent; now: numbe
 
 // ---- charts -----------------------------------------------------------------------
 
-function useSize<T extends HTMLElement>() {
+export function useSize<T extends HTMLElement>() {
   const ref = useRef<T>(null)
   const [w, setW] = useState(0)
   useEffect(() => {

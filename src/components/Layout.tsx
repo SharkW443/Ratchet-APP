@@ -1,4 +1,4 @@
-import { BookOpen, Bot, Flame, LayoutGrid, Search } from 'lucide-react'
+import { Activity, BookOpen, Bot, Flame, LayoutGrid, Search } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { APP_NAME, LAUNCH_URL, LAUNCH_VENUE, TOKEN, X_URL } from '../lib/config'
@@ -13,6 +13,7 @@ import { Toaster } from './ui'
 const NAV = [
   { to: '/pools', label: 'Pools', icon: LayoutGrid },
   { to: '/agent', label: 'Agent', icon: Bot },
+  { to: '/propamm', label: 'Prop AMM', icon: Activity },
   { to: '/burn', label: `$${TOKEN}`, icon: Flame },
   { to: '/docs', label: 'Docs', icon: BookOpen },
 ]

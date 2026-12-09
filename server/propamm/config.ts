@@ -1,0 +1,60 @@
+// Prop AMM settings, from environment variables like the agent's (Railway → Variables).
+// A name with the chain's suffix (PROPAMM_MODE_ELYSIUM) wins over the bare name.
+import { CONFIG } from '../agent/config.ts'
+
+const env = process.env
+const suffix = '_' + CONFIG.chain.toUpperCase()
+const pick = (name: string) => env[name + suffix] ?? env[name]
+const num = (name: string, d: number) => {
+  const v = pick(name)
+  const n = Number(v)
+  return v !== undefined && v !== '' && Number.isFinite(n) ? n : d
+}
+const addr = (v: string | undefined) => (v && /^0x[0-9a-fA-F]{40}$/.test(v.trim()) ? (v.trim() as `0x${string}`) : undefined)
+const rh = CONFIG.chain === 'robinhood'
+
+export type PropMode = 'off' | 'shadow' | 'live'
+const mode = (pick('PROPAMM_MODE') || 'shadow').toLowerCase()
+
+export const PROP = {
+  /** off: nothing runs. shadow: quotes are computed and fills simulated against the chain's real
+   *  swaps; nothing is sent. live: quotes are posted to the hook and fill for real. */
+  mode: (['off', 'shadow', 'live'].includes(mode) ? mode : 'shadow') as PropMode,
+  /** The deployed hook. Without it live mode stays in shadow. */
+  hook: addr(pick('PROPAMM_HOOK')),
+  /** Key that posts quotes. Holds gas only; never the inventory. Unset: one is made and kept in DATA_DIR. */
+  operatorKey: (pick('PROPAMM_OPERATOR_KEY') || '').trim(),
+  /** Binance pair the fair price comes from. */
+  symbol: pick('PROPAMM_SYMBOL') || (rh ? 'ETHUSDT' : 'HYPEUSDT'),
+  /** Distance from fair value to the bid and to the ask, in basis points. Defaults are the best
+   *  of a 4-hour backtest (npm run propamm-test): ETH flow is fast and only pays a wide quote
+   *  that widens further on fast moves; HYPE flow pays 30 bp to the pools it uses. */
+  halfSpreadBps: num('PROPAMM_HALF_SPREAD_BPS', rh ? 10 : 30),
+  /** The side a fast move runs toward widens by this many times the move of the last 3 seconds. */
+  volMult: num('PROPAMM_VOL_MULT', rh ? 4 : 1),
+  /** A new quote is posted once the price it would show moved this many basis points. */
+  pushBps: num('PROPAMM_PUSH_BPS', rh ? 1 : 5),
+  /** Seconds a posted quote stays tradable on chain (the hook's maxAge). */
+  maxAgeSec: num('PROPAMM_MAX_AGE', 20),
+  /** A quote is re-posted after this many seconds even when the price did not move. */
+  heartbeatSec: num('PROPAMM_HEARTBEAT', 14),
+  /** Most dollars each side of one quote will trade before the next quote. */
+  sizeUsd: num('PROPAMM_SIZE_USD', 2_000),
+  /** At full inventory imbalance the quote leans this many basis points toward rebalancing. */
+  skewBps: num('PROPAMM_SKEW_BPS', rh ? 5 : 25),
+  /** Stop quoting after losing this many dollars over 24 hours (gas included). */
+  maxLossUsd: num('PROPAMM_MAX_LOSS_USD', rh ? 25 : 25),
+  /** Stop quoting when Binance and the chain's own pools disagree by more than this. */
+  maxDeviationPct: num('PROPAMM_MAX_DEVIATION_PCT', 1.5),
+  /** Shadow mode: the dollars the simulated book starts with, half in each currency. */
+  shadowCapitalUsd: num('PROPAMM_SHADOW_CAPITAL_USD', 20_000),
+  /** Shadow mode: milliseconds from a price on Binance to the quote being live on chain. */
+  latencyMs: num('PROPAMM_LATENCY_MS', 1_000),
+  /** Limits written to the hook when it is deployed. */
+  minSpreadBps: num('PROPAMM_MIN_SPREAD_BPS', rh ? 2 : 10),
+  maxJumpBps: num('PROPAMM_MAX_JUMP_BPS', 150),
+  /** Gas the operator keeps; below it the treasury tops it up (live only). */
+  operatorGasUsd: num('PROPAMM_OPERATOR_GAS_USD', 1),
+}
+
+export type PropConfig = typeof PROP

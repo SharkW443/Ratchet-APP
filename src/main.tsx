@@ -11,6 +11,7 @@ import { Docs } from './pages/Docs'
 import { Home } from './pages/Home'
 import { Pool } from './pages/Pool'
 import { Pools } from './pages/Pools'
+import { PropAmm } from './pages/PropAmm'
 
 // Hash routing keeps every page reachable from any static host without rewrites.
 const router = createHashRouter([
@@ -21,6 +22,7 @@ const router = createHashRouter([
       { path: '/pools', element: <Pools /> },
       { path: '/pool/:id', element: <Pool /> },
       { path: '/agent', element: <Agent /> },
+      { path: '/propamm', element: <PropAmm /> },
       { path: '/burn', element: <Burn /> },
       { path: '/docs', element: <Docs /> },
       { path: '*', element: <div className="pt-10"><Empty title="Page not found" /></div> },

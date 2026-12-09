@@ -19,6 +19,8 @@ export interface Params {
   updateThresholdBps: number
   /** Dollars of gas per price push. */
   updateGasUsd: number
+  /** The side a fast move runs toward widens by this many times the last 3 seconds' move (0 = fixed spread). */
+  volMult?: number
 }
 
 export interface Result {
@@ -55,28 +57,31 @@ export function basis(trades: Trade[], fair: (t: number) => number) {
 
 export function simulate(trades: Trade[], fairRaw: (t: number) => number, b: number, p: Params, from: number, to: number): Result {
   const fair = (t: number) => fairRaw(t) * b
-  // The price on chain: pushed once a second when fair value moved past the threshold.
-  const pushed = new Map<number, number>()
-  let last = 0
+  // The quote on chain: re-posted once a second when its bid or ask moved past the threshold.
+  // With volMult, the side a fast move runs toward widens by the last 3 seconds' move.
+  const pushed = new Map<number, { bid: number; ask: number }>()
+  let last: { bid: number; ask: number } | undefined
   let updates = 0
+  const base = p.halfSpreadBps
   for (let s = Math.floor(from) - 5; s <= Math.ceil(to); s++) {
     const f = fair(s)
-    if (!last || Math.abs(f / last - 1) * 1e4 >= p.updateThresholdBps) {
-      last = f
+    const run = ((f - fair(s - 3)) / fair(s - 3)) * 1e4 || 0
+    const k = p.volMult ?? 0
+    const bid = f * (1 - (base + k * Math.max(0, -run)) / 1e4)
+    const ask = f * (1 + (base + k * Math.max(0, run)) / 1e4)
+    if (!last || Math.max(Math.abs(bid / last.bid - 1), Math.abs(ask / last.ask - 1)) * 1e4 >= p.updateThresholdBps) {
+      last = { bid, ask }
       updates++
     }
     pushed.set(s, last)
   }
-  const quote = (t: number) => pushed.get(Math.floor(t) - Math.max(1, p.latencySec)) ?? fair(t)
+  const quote = (t: number) => pushed.get(Math.floor(t) - Math.max(1, p.latencySec)) ?? { bid: fair(t) * (1 - base / 1e4), ask: fair(t) * (1 + base / 1e4) }
 
-  const h = p.halfSpreadBps / 1e4
   let won = 0
   let volumeUsd = 0
   let grossUsd = 0
   for (const x of trades) {
-    const q = quote(x.t)
-    const ask = q * (1 + h)
-    const bid = q * (1 - h)
+    const { bid, ask } = quote(x.t)
     // A buyer comes to us if our ask is below what they paid; a seller if our bid is above.
     const ours = x.buy ? ask < x.price : bid > x.price
     if (!ours) continue

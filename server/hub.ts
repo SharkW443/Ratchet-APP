@@ -17,6 +17,7 @@ interface Worker {
   chain: ChainKey
   proc?: ChildProcess
   world?: Obj
+  propamm?: Obj
   restarts: number
   pending: Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>
 }
@@ -41,6 +42,7 @@ function spawn(w: Worker) {
   pipe(proc.stderr, process.stderr)
   proc.on('message', (m: Obj) => {
     if (m?.type === 'world') w.world = m.world
+    else if (m?.type === 'propamm') w.propamm = m.view
     else if (m?.type === 'result') {
       const p = w.pending.get(m.id)
       if (!p) return
@@ -72,10 +74,11 @@ export function startAgents() {
 }
 
 /** Run an admin action on one chain, or on every chain when none is given. */
-export async function adminAction(action: string, chain?: string, args: { amount?: number } = {}) {
+export async function adminAction(action: string, chain?: string, args: Record<string, unknown> = {}) {
   const targets = chain ? [workers.get(chain as ChainKey)].filter(Boolean) : [...workers.values()]
   if (!targets.length) throw new Error(`unknown chain ${chain}; running: ${CHAINS.join(', ')}`)
   if ((action === 'feesSent' || action === 'feesArrived') && !chain) throw new Error('name the chain for fee transfers')
+  if (action.startsWith('propamm') && action !== 'propammStatus' && !chain) throw new Error('name the chain for prop AMM actions')
   const out: Obj = {}
   for (const w of targets as Worker[]) {
     if (!w.proc) {
@@ -83,8 +86,8 @@ export async function adminAction(action: string, chain?: string, args: { amount
       continue
     }
     const id = ++seq
-    // exitAll may close several positions, one transaction each
-    const ms = action === 'exitAll' ? 15 * 60_000 : 60_000
+    // exitAll may close several positions, one transaction each; prop AMM actions wait for a tick
+    const ms = action === 'exitAll' ? 15 * 60_000 : action.startsWith('propamm') ? 6 * 60_000 : 60_000
     out[w.chain] = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         w.pending.delete(id)
@@ -107,11 +110,16 @@ export function health() {
 
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0)
 
+/** The prop AMM on every chain, refreshed each second. */
+export function propammViews(): Obj[] {
+  return CHAINS.map((c) => workers.get(c)?.propamm).filter(Boolean) as Obj[]
+}
+
 /** One dashboard state for every chain: ids are already chain-prefixed by each worker. */
 export function mergedWorld(): Obj {
   const ws = CHAINS.map((c) => workers.get(c)?.world).filter(Boolean) as Obj[]
   if (!ws.length) return { starting: true }
-  if (ws.length === 1) return { ...ws[0], live: { ...ws[0].live, chains: [ws[0].live] } }
+  if (ws.length === 1) return { ...ws[0], live: { ...ws[0].live, chains: [ws[0].live] }, propamm: propammViews() }
   const bellowsW = ws.find((w) => w.live?.chain === BELLOWS_CHAIN) ?? ws[0]
   const lives = ws.map((w) => w.live)
   const anyLive = lives.some((l) => l.mode === 'live')
@@ -146,6 +154,7 @@ export function mergedWorld(): Obj {
     lastCollect: Math.max(...ws.map((w) => w.lastCollect || 0)),
     cycle: Math.max(...ws.map((w) => w.cycle || 0)),
     seq: 0,
+    propamm: propammViews(),
     live: {
       ...bellowsW.live,
       mode: anyLive ? 'live' : 'paper',

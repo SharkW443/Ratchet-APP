@@ -12,7 +12,10 @@
     "typecheck": "tsc -b && tsc -p server",
     "selftest": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/selftest.ts",
     "buyback-test": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/buybacktest.ts",
-    "propamm-test": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/propammtest.ts"
+    "propamm-test": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/propammtest.ts",
+    "propamm-compile": "node contracts/compile.mjs",
+    "propamm-hooktest": "node contracts/compile.mjs --test && node --experimental-strip-types --disable-warning=ExperimentalWarning server/propamm/hooktest.ts",
+    "propamm-shadow": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/propamm/shadow.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.18.0",
@@ -33,7 +36,9 @@
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "@uniswap/v4-core": "^1.0.2",
     "@vitejs/plugin-react": "^6.3.1",
+    "solc": "^0.8.26",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.4.2"

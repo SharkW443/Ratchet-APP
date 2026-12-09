@@ -82,6 +82,60 @@ export interface Flow {
   to: number
 }
 
+/** A pool of the gas coin against the stablecoin: a v3 pool contract, or a hookless v4 pool id. */
+export interface FlowPool {
+  name: string
+  kind: 'v3' | 'v4'
+  /** The v3 pool, or the PoolManager for v4. */
+  address: Address
+  id?: Hex
+  stableIs0: boolean
+}
+
+export const swapEvents = { v3: v3Swap, v4: v4Swap }
+
+/** Every pool the flow can come from on this chain. */
+export async function flowPools(): Promise<FlowPool[]> {
+  const out: FlowPool[] = []
+  const stable = ADDR.stable.toLowerCase()
+  for (const fee of NET.usd.fees) {
+    const pool = await pub.readContract({ address: NET.usd.v3Factory, abi: v3Abi, functionName: 'getPool', args: [ADDR.weth, ADDR.stable, fee] })
+    if (pool === ZERO) continue
+    const t0 = (await pub.readContract({ address: pool, abi: v3Abi, functionName: 'token0' })).toLowerCase()
+    out.push({ name: `v3 ${fee / 1e4}%`, kind: 'v3', address: pool, stableIs0: t0 === stable })
+  }
+  for (const [fee, tickSpacing] of V4_TIERS) {
+    const id = keccak256(encodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'uint24' }, { type: 'int24' }, { type: 'address' }], [ETH, ADDR.stable, fee, tickSpacing, ZERO])) as Hex
+    out.push({ name: `v4 ${fee / 1e4}%`, kind: 'v4', address: ADDR.poolManager, id, stableIs0: false })
+  }
+  return out
+}
+
+/** A swap log as a trade, or null for dust. v3 amounts are what entered the pool (positive);
+ *  v4 amounts are the trader's side (negative = paid). */
+export function toTrade(pool: FlowPool, args: { amount0: bigint; amount1: bigint; sqrtPriceX96: bigint }, t: number, block: bigint): Trade | null {
+  const sdec = NET.usd.stableDecimals
+  const scale = 10 ** (18 - sdec)
+  const r = (Number(args.sqrtPriceX96) / 2 ** 96) ** 2
+  let s: bigint
+  let n: bigint
+  let buy: boolean
+  let mid: number
+  if (pool.kind === 'v3') {
+    ;[s, n] = pool.stableIs0 ? [args.amount0, args.amount1] : [args.amount1, args.amount0]
+    buy = s > 0n
+    mid = pool.stableIs0 ? scale / r : r * scale
+  } else {
+    ;[n, s] = [args.amount0, args.amount1]
+    buy = s < 0n
+    mid = r * scale
+  }
+  const usd = Number(abs(s)) / 10 ** sdec
+  const native = Number(abs(n)) / 1e18
+  if (usd < 1 || native === 0) return null
+  return { t, block, pool: pool.name, buy, native, usd, price: usd / native, mid }
+}
+
 /** Every native/stable swap in the last `hours`, oldest first. */
 export async function loadFlow(hours: number): Promise<Flow> {
   const head = await pub.getBlock()
@@ -89,53 +143,23 @@ export async function loadFlow(hours: number): Promise<Flow> {
   const blockTime = Number(head.timestamp - back.timestamp) / 20_000
   const from = head.number - BigInt(Math.round((hours * 3600) / blockTime))
   const clock = await blockClock(from, head.number)
-  const sdec = NET.usd.stableDecimals
-  const scale = 10 ** (18 - sdec)
-  const stable = ADDR.stable.toLowerCase()
   const trades: Trade[] = []
   const pools: Flow['pools'] = []
-
-  // Uniswap v3: amounts are what entered the pool (positive) or left it (negative).
-  for (const fee of NET.usd.fees) {
-    const pool = await pub.readContract({ address: NET.usd.v3Factory, abi: v3Abi, functionName: 'getPool', args: [ADDR.weth, ADDR.stable, fee] })
-    if (pool === ZERO) continue
-    const t0 = (await pub.readContract({ address: pool, abi: v3Abi, functionName: 'token0' })).toLowerCase()
-    const stableIs0 = t0 === stable
-    const got = await logs((a, b) => pub.getLogs({ address: pool, event: v3Swap, fromBlock: a, toBlock: b }), from, head.number)
-    const name = `v3 ${fee / 1e4}%`
+  for (const pool of await flowPools()) {
+    const got =
+      pool.kind === 'v3'
+        ? await logs((a, b) => pub.getLogs({ address: pool.address, event: v3Swap, fromBlock: a, toBlock: b }), from, head.number)
+        : await logs((a, b) => pub.getLogs({ address: ADDR.poolManager, event: v4Swap, args: { id: pool.id }, fromBlock: a, toBlock: b }), from, head.number)
+    if (pool.kind === 'v4' && !got.length) continue
     let usdSum = 0
     for (const l of got) {
-      const { amount0, amount1, sqrtPriceX96 } = l.args as { amount0: bigint; amount1: bigint; sqrtPriceX96: bigint }
-      const [s, n] = stableIs0 ? [amount0, amount1] : [amount1, amount0]
-      const usd = Number(abs(s)) / 10 ** sdec
-      const native = Number(abs(n)) / 1e18
-      if (usd < 1 || native === 0) continue
-      const r = (Number(sqrtPriceX96) / 2 ** 96) ** 2
-      trades.push({ t: clock(l.blockNumber!), block: l.blockNumber!, pool: name, buy: s > 0n, native, usd, price: usd / native, mid: stableIs0 ? scale / r : r * scale })
-      usdSum += usd
+      const x = toTrade(pool, l.args as { amount0: bigint; amount1: bigint; sqrtPriceX96: bigint }, clock(l.blockNumber!), l.blockNumber!)
+      if (!x) continue
+      trades.push(x)
+      usdSum += x.usd
     }
-    pools.push({ name, trades: got.length, usd: usdSum })
+    pools.push({ name: pool.name, trades: got.length, usd: usdSum })
   }
-
-  // Uniswap v4, hookless pools of the native coin: amounts are the trader's side (negative = paid).
-  for (const [fee, tickSpacing] of V4_TIERS) {
-    const id = keccak256(encodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'uint24' }, { type: 'int24' }, { type: 'address' }], [ETH, ADDR.stable, fee, tickSpacing, ZERO])) as Hex
-    const got = await logs((a, b) => pub.getLogs({ address: ADDR.poolManager, event: v4Swap, args: { id }, fromBlock: a, toBlock: b }), from, head.number)
-    if (!got.length) continue
-    const name = `v4 ${fee / 1e4}%`
-    let usdSum = 0
-    for (const l of got) {
-      const { amount0, amount1, sqrtPriceX96 } = l.args as { amount0: bigint; amount1: bigint; sqrtPriceX96: bigint }
-      const usd = Number(abs(amount1)) / 10 ** sdec
-      const native = Number(abs(amount0)) / 1e18
-      if (usd < 1 || native === 0) continue
-      const r = (Number(sqrtPriceX96) / 2 ** 96) ** 2
-      trades.push({ t: clock(l.blockNumber!), block: l.blockNumber!, pool: name, buy: amount1 < 0n, native, usd, price: usd / native, mid: r * scale })
-      usdSum += usd
-    }
-    pools.push({ name, trades: got.length, usd: usdSum })
-  }
-
   trades.sort((a, b) => (a.block < b.block ? -1 : a.block > b.block ? 1 : 0))
   return { trades, pools, from: clock(from), to: Number(head.timestamp) }
 }

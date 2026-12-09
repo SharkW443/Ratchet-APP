@@ -64,3 +64,17 @@ for (const latencySec of [1, 2, 3]) {
   }
 }
 console.log(`\nBest at 30s markout: ${best.row.trim().replace(/\s+/g, ' ')}`)
+
+// The live quoter widens the side a fast move runs toward (PROPAMM_VOL_MULT). Same flow, 1 s delay.
+const mults = [0, 1, 2, 4]
+console.log(`\nAdaptive spread, 1 s delay, net a day at 30 s markout (and at 2 min)`)
+console.log(`${'spread'.padEnd(8)}${mults.map((m) => pad(`×${m}`, 20)).join('')}`)
+for (const halfSpreadBps of [2, 3, 5, 8, 10, 15, 20, 30]) {
+  const cells = mults.map((volMult) => {
+    const p = { ...base, latencySec: 1, halfSpreadBps, volMult }
+    const r = simulate(flow.trades, fair0, b, p, flow.from, flow.to)
+    const r120 = simulate(flow.trades, fair0, b, { ...p, markoutSec: 120 }, flow.from, flow.to)
+    return pad(`${usd(r.netUsd * perDay)} (${usd(r120.netUsd * perDay)})`, 20)
+  })
+  console.log(`${(halfSpreadBps + 'bp').padEnd(8)}${cells.join('')}`)
+}

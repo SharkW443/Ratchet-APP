@@ -1,0 +1,345 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Card, ChainBadge, PageHead, Signed, Tag, useSize } from '../components/kit'
+import { Empty } from '../components/ui'
+import type { ChainId } from '../lib/chains'
+import { TOKEN } from '../lib/config'
+import { fmtAmount, fmtPrice, fmtUsd, shortAddr, timeAgo } from '../lib/format'
+
+interface Fill {
+  t: number
+  side: 'buy' | 'sell'
+  native: number
+  usd: number
+  price: number
+  fair: number
+  m5?: number
+  m30?: number
+  m120?: number
+  ref: string
+}
+interface Markout {
+  usd: number
+  n: number
+  bps: number
+}
+interface View {
+  chain: ChainId
+  chainName: string
+  native: string
+  mode: 'off' | 'shadow' | 'live'
+  status: 'off' | 'starting' | 'quoting' | 'halted'
+  reason: string
+  error: string | null
+  symbol: string
+  feed: { mid: number; source: string; ageSec: number | null; binanceSpreadBps: number }
+  basis: number
+  fair: number
+  poolMid: number
+  quote: { mid: number; bid: number; ask: number; bidUsd: number; askUsd: number; ageSec: number } | null
+  config: { halfSpreadBps: number; pushBps: number; sizeUsd: number; maxAgeSec: number; heartbeatSec: number; skewBps: number; maxLossUsd: number; latencyMs: number | null; capitalUsd: number | null }
+  hook: string | null
+  operator: string | null
+  inventory: { native: number; stable: number; nativeUsd: number; totalUsd: number }
+  start: { native: number; stable: number; totalUsd: number }
+  pnlUsd: number
+  edgeUsd: number
+  gasUsd: number
+  gasPerPushUsd: number
+  volumeUsd: number
+  fills: number
+  pushes: number
+  markouts: { m5: Markout; m30: Markout; m120: Markout }
+  flow: { trades: number; usd: number }
+  startedAt: number
+  perDay: { volumeUsd: number; pnlUsd: number }
+  recent: Fill[]
+  series: { t: number; fair: number; bid: number; ask: number }[]
+}
+
+function usePropAmm() {
+  const [data, setData] = useState<{ now: number; chains: View[] } | null>(null)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let alive = true
+    const load = async () => {
+      try {
+        const res = await fetch('./api/propamm', { cache: 'no-store' })
+        if (!res.ok) throw new Error(String(res.status))
+        const j = (await res.json()) as { now: number; chains: View[] }
+        if (alive) {
+          setData(j)
+          setFailed(false)
+        }
+      } catch {
+        if (alive) setFailed(true)
+      }
+    }
+    void load()
+    const t = setInterval(load, 2_000)
+    return () => {
+      alive = false
+      clearInterval(t)
+    }
+  }, [])
+  return { data, failed }
+}
+
+/** Cents matter here: a markout of $0.004 should not read as <$0.01. */
+const fine = (x: number) => (Math.abs(x) < 1 ? `$${Math.abs(x).toFixed(3)}` : fmtUsd(x))
+const bps = (x: number) => `${x >= 0 ? '' : '−'}${Math.abs(x).toFixed(1)} bp`
+const price = (p: number) => (p >= 100 ? fmtPrice(p) : `$${p.toFixed(3)}`)
+
+export function PropAmm() {
+  const { data, failed } = usePropAmm()
+  const chains = data?.chains ?? []
+  return (
+    <div>
+      <PageHead eyebrow="Prop AMM" title={<>Our own quotes, on chain.</>}>
+        A Uniswap v4 pool where Bellows is the only market maker. Instead of a curve, a hook fills every swap at a bid or ask the agent posts from Binance's live price plus a spread, and re-posts as the price moves. The spread is the fee, and it buys back {`$${TOKEN}`} like every other fee.
+      </PageHead>
+      {!data && failed && <Empty title="The prop AMM reports from the agent server">It is not reachable right now.</Empty>}
+      {!data && !failed && <Empty title="Loading…" />}
+      {data && !chains.length && <Empty title="Starting">The agent server is starting the market maker.</Empty>}
+      <div className="grid gap-4">
+        {chains.map((v) => (
+          <ChainPanel key={v.chain} v={v} now={data!.now} />
+        ))}
+      </div>
+      <Card title="How it works" className="mt-4">
+        <div className="grid gap-5 text-[14px] leading-relaxed text-muted md:grid-cols-3">
+          <p>
+            <span className="text-ink">Shadow.</span> Nothing is posted. Every real swap in the chain's ETH or HYPE pools against its dollar stablecoin is checked against the quote we would have had on chain at that moment, one posting delay late. When our price beats what the trader got, the fill is booked against a simulated book.
+          </p>
+          <p>
+            <span className="text-ink">Live.</span> The hook holds the inventory; only the treasury can withdraw it. A separate operator key posts quotes and holds nothing but gas. Each quote has a size per side and expires on its own after a few seconds, so a stalled server leaves nothing stale to pick off.
+          </p>
+          <p>
+            <span className="text-ink">Scored honestly.</span> Every fill is marked against the fair price 5 seconds, 30 seconds and 2 minutes later. Profit is measured against simply holding the starting inventory, after gas. Quoting stops on a 24-hour loss limit or when Binance and the chain disagree.
+          </p>
+        </div>
+      </Card>
+    </div>
+  )
+}
+
+function ChainPanel({ v, now }: { v: View; now: number }) {
+  const statusTone = v.status === 'quoting' ? 'up' : v.status === 'halted' ? 'down' : 'plain'
+  const q = v.quote
+  const hours = Math.max(1 / 60, (now - v.startedAt) / 3_600_000)
+  return (
+    <section className="panel">
+      <header className="flex flex-wrap items-center justify-between gap-3 px-5 pb-2 pt-5">
+        <div className="flex flex-wrap items-center gap-3">
+          <ChainBadge chain={v.chain} />
+          <Tag tone={v.mode === 'live' ? 'accent' : 'plain'} title={v.mode === 'shadow' ? 'Nothing is posted; fills are simulated against real swaps.' : undefined}>
+            {v.mode}
+          </Tag>
+          <Tag tone={statusTone}>{v.status === 'halted' ? 'Stopped' : v.status}</Tag>
+          {v.reason && <span className="text-[13px] text-down">{v.reason}</span>}
+        </div>
+        <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-dim">
+          {v.native}/USD · running {hours < 1 ? `${Math.round(hours * 60)} min` : `${hours.toFixed(1)} h`}
+        </span>
+      </header>
+
+      <div className="grid gap-px border-y border-line bg-line sm:grid-cols-3">
+        <QuoteCell label="Our bid" value={q ? price(q.bid) : '—'} sub={q ? `${fmtUsd(q.bidUsd)} to buy` : 'No quote'} />
+        <QuoteCell
+          label="Fair"
+          value={v.fair ? price(v.fair) : '—'}
+          sub={
+            <>
+              Binance {v.symbol} {v.feed.source === 'stream' ? 'stream' : v.feed.source}
+              {v.basis !== 1 ? ` × ${v.basis.toFixed(4)}` : ''}
+            </>
+          }
+          accent
+        />
+        <QuoteCell label="Our ask" value={q ? price(q.ask) : '—'} sub={q ? `${fmtUsd(q.askUsd)} to sell · ${q.ageSec.toFixed(1)}s old` : 'No quote'} />
+      </div>
+
+      <div className="grid grid-cols-2 gap-px bg-line md:grid-cols-4">
+        <Metric label="Profit vs holding" value={<Signed value={v.pnlUsd} f={fine} />} sub={`${v.perDay.pnlUsd >= 0 ? '+' : '−'}${fmtUsd(Math.abs(v.perDay.pnlUsd))} a day at this pace`} hint="Inventory now minus the starting inventory, both at today's price, minus gas." />
+        <Metric label="Fills" value={<span className="num">{v.fills.toLocaleString('en-US')}</span>} sub={`${fmtUsd(v.volumeUsd)} · ${fmtUsd(v.perDay.volumeUsd)}/day`} />
+        <Metric label="Markout, 30 s" value={<Signed value={v.markouts.m30.usd} f={fine} />} sub={v.markouts.m30.n ? `${bps(v.markouts.m30.bps)} on ${v.markouts.m30.n} fills` : 'No fills yet'} hint="What fills were worth 30 seconds later, at the fair price then. Negative means faster traders picked off a stale quote." />
+        <Metric label="Gas" value={<span className="num">{fmtUsd(v.gasUsd)}</span>} sub={`${v.pushes.toLocaleString('en-US')} quotes · ${v.gasPerPushUsd ? `$${v.gasPerPushUsd.toFixed(4)}` : '—'} each`} />
+      </div>
+
+      <div className="grid gap-4 p-5 lg:grid-cols-[1.4fr_1fr]">
+        <div>
+          <p className="label mb-3">Fair price and our quote, last 15 minutes</p>
+          <QuoteChart series={v.series} />
+        </div>
+        <div className="grid content-start gap-3 text-[13px]">
+          <Row k="Inventory" v={`${fmtAmount(v.inventory.native, v.native)} + ${fmtUsd(v.inventory.stable, { compact: false })}`} />
+          <Row k="Worth now" v={fmtUsd(v.inventory.totalUsd, { compact: false })} />
+          <Row k={v.mode === 'shadow' ? 'Simulated capital' : 'Deposited'} v={`${fmtAmount(v.start.native, v.native)} + ${fmtUsd(v.start.stable, { compact: false })}`} />
+          <Row k="Edge at fill" v={<Signed value={v.edgeUsd} f={fine} />} />
+          <Row k="Markout 5 s · 2 min" v={<><Signed value={v.markouts.m5.usd} f={fine} /> · <Signed value={v.markouts.m120.usd} f={fine} /></>} />
+          <Row k="Swaps seen on chain" v={`${v.flow.trades.toLocaleString('en-US')} · ${fmtUsd(v.flow.usd)}`} />
+          <Row k="Spread" v={`±${v.config.halfSpreadBps} bp, re-quoted at ${v.config.pushBps} bp or every ${v.config.heartbeatSec}s`} />
+          <Row k="Quote size" v={`${fmtUsd(v.config.sizeUsd)} a side, live ${v.config.maxAgeSec}s`} />
+          {v.config.latencyMs != null && <Row k="Posting delay assumed" v={`${(v.config.latencyMs / 1000).toFixed(1)} s`} />}
+          <Row k="Loss limit" v={`${fmtUsd(v.config.maxLossUsd)} in 24 h`} />
+          {v.hook && <Row k="Hook" v={<a className="underline underline-offset-2" href={`${explorer(v.chain)}/address/${v.hook}`} target="_blank" rel="noreferrer">{shortAddr(v.hook)}</a>} />}
+          {v.error && <p className="text-[12px] text-dim">Last error: {v.error}</p>}
+        </div>
+      </div>
+
+      <FillsTable v={v} now={now} />
+    </section>
+  )
+}
+
+const explorer = (c: ChainId) => (c === 'robinhood' ? 'https://robinhoodchain.blockscout.com' : 'https://elyscan.live')
+
+function QuoteCell({ label, value, sub, accent = false }: { label: string; value: string; sub: React.ReactNode; accent?: boolean }) {
+  return (
+    <div className="bg-card px-5 py-4">
+      <p className="label">{label}</p>
+      <p className={`num mt-2 font-display text-[30px] leading-none sm:text-[34px] ${accent ? 'text-accent' : ''}`}>{value}</p>
+      <p className="mt-2 text-[12.5px] text-muted">{sub}</p>
+    </div>
+  )
+}
+
+function Metric({ label, value, sub, hint }: { label: string; value: React.ReactNode; sub: string; hint?: string }) {
+  return (
+    <div className="bg-card px-5 py-4" title={hint}>
+      <p className="label">{label}</p>
+      <p className="mt-2 font-display text-[24px] leading-none">{value}</p>
+      <p className="mt-2 text-[12px] text-muted">{sub}</p>
+    </div>
+  )
+}
+
+function Row({ k, v }: { k: string; v: React.ReactNode }) {
+  return (
+    <div className="flex items-baseline justify-between gap-4 border-b border-line pb-2">
+      <span className="text-muted">{k}</span>
+      <span className="num text-right text-ink">{v}</span>
+    </div>
+  )
+}
+
+/** Fair price as a line, our bid–ask as a band around it. One axis, both in dollars. */
+function QuoteChart({ series }: { series: View['series'] }) {
+  const [ref, w] = useSize<HTMLDivElement>()
+  const [hover, setHover] = useState<number | null>(null)
+  const height = 200
+  const pts = useMemo(() => series.filter((p) => p.fair > 0), [series])
+  if (pts.length < 2) return <div ref={ref} className="grid h-[200px] place-items-center text-[13px] text-dim">Collecting prices…</div>
+  const axisW = 74
+  const top = 10
+  const bottom = 22
+  const plotW = Math.max(0, w - axisW)
+  const plotH = height - top - bottom
+  let min = Infinity
+  let max = -Infinity
+  for (const p of pts) for (const v of [p.fair, p.bid, p.ask]) if (v > 0) {
+    min = Math.min(min, v)
+    max = Math.max(max, v)
+  }
+  const pad = (max - min) * 0.12 || max * 0.001
+  min -= pad
+  max += pad
+  const t0 = pts[0].t
+  const t1 = pts[pts.length - 1].t
+  const x = (t: number) => ((t - t0) / Math.max(1, t1 - t0)) * plotW
+  const y = (v: number) => top + (1 - (v - min) / (max - min)) * plotH
+  const quoted = pts.filter((p) => p.bid > 0 && p.ask > 0)
+  const band = quoted.length > 1 ? quoted.map((p, k) => `${k ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.ask).toFixed(1)}`).join('') + [...quoted].reverse().map((p) => `L${x(p.t).toFixed(1)},${y(p.bid).toFixed(1)}`).join('') + 'Z' : ''
+  const line = pts.map((p, k) => `${k ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p.fair).toFixed(1)}`).join('')
+  const h = hover != null ? pts[hover] : null
+  const ticks = [min + pad, (min + max) / 2, max - pad]
+  return (
+    <div ref={ref} className="relative w-full select-none" style={{ height }}>
+      {w > 0 && (
+        <svg
+          width={w}
+          height={height}
+          role="img"
+          aria-label={`Fair price ${price(pts[pts.length - 1].fair)} with our bid and ask`}
+          onMouseLeave={() => setHover(null)}
+          onMouseMove={(e) => {
+            const r = e.currentTarget.getBoundingClientRect()
+            const t = t0 + ((e.clientX - r.left) / Math.max(1, plotW)) * (t1 - t0)
+            let best = 0
+            for (let k = 0; k < pts.length; k++) if (Math.abs(pts[k].t - t) < Math.abs(pts[best].t - t)) best = k
+            setHover(e.clientX - r.left <= plotW ? best : null)
+          }}
+        >
+          {ticks.map((v, k) => (
+            <g key={k}>
+              <line x1={0} x2={plotW} y1={y(v)} y2={y(v)} stroke="var(--color-line)" strokeDasharray="2 4" />
+              <text x={plotW + 8} y={y(v)} dy="0.32em" fill="var(--color-dim)" fontSize="11" fontFamily="var(--font-mono)">
+                {price(v)}
+              </text>
+            </g>
+          ))}
+          {[0, 0.5, 1].map((f) => (
+            <text key={f} x={Math.min(plotW - 22, Math.max(22, f * plotW))} y={height - 5} textAnchor="middle" fill="var(--color-dim)" fontSize="11" fontFamily="var(--font-mono)">
+              {new Date((t0 + f * (t1 - t0)) * 1000).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false })}
+            </text>
+          ))}
+          {band && <path d={band} fill="var(--color-accent)" opacity={0.14} />}
+          <path d={line} fill="none" stroke="var(--color-accent)" strokeWidth={2} strokeLinejoin="round" />
+          {h && (
+            <g pointerEvents="none">
+              <line x1={x(h.t)} x2={x(h.t)} y1={top} y2={top + plotH} stroke="var(--color-muted)" strokeDasharray="3 3" />
+              <circle cx={x(h.t)} cy={y(h.fair)} r={4.5} fill="var(--color-accent)" stroke="var(--color-card)" strokeWidth={2} />
+            </g>
+          )}
+        </svg>
+      )}
+      <div className="absolute left-0 top-0 flex gap-4 font-mono text-[11px] text-muted">
+        <span className="flex items-center gap-1.5"><span className="h-[2px] w-3 bg-accent" />Fair</span>
+        <span className="flex items-center gap-1.5"><span className="h-2.5 w-3 rounded-[2px] bg-accent/20" />Our bid–ask</span>
+      </div>
+      {h && (
+        <div className="pointer-events-none absolute top-6 rounded-lg border border-line-2 bg-card-2/95 px-3 py-2 font-mono text-[11px] text-muted shadow-lg" style={{ left: Math.min(Math.max(0, x(h.t) - 70), Math.max(0, plotW - 170)) }}>
+          <div className="text-ink">{new Date(h.t * 1000).toLocaleTimeString('en-US', { hour12: false })}</div>
+          <div>Fair <span className="text-ink">{price(h.fair)}</span></div>
+          {h.bid > 0 && <div>Bid <span className="text-ink">{price(h.bid)}</span> · Ask <span className="text-ink">{price(h.ask)}</span></div>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function FillsTable({ v, now }: { v: View; now: number }) {
+  if (!v.recent.length) return <p className="px-5 pb-5 text-[13px] text-dim">No fills yet. {v.mode === 'shadow' ? 'A fill is booked when a real swap on chain got a worse price than our quote.' : ''}</p>
+  return (
+    <div className="overflow-x-auto px-5 pb-5">
+      <p className="label mb-2">Latest fills{v.mode === 'shadow' ? ' (simulated)' : ''}</p>
+      <table className="w-full text-[13px]">
+        <thead>
+          <tr className="text-left font-mono text-[10.5px] uppercase tracking-[0.08em] text-dim">
+            <th className="py-2 font-normal">When</th>
+            <th className="py-2 font-normal">Trader</th>
+            <th className="py-2 text-right font-normal">Size</th>
+            <th className="py-2 text-right font-normal">Our price</th>
+            <th className="hidden py-2 text-right font-normal sm:table-cell">Fair</th>
+            <th className="py-2 text-right font-normal">30 s later</th>
+            <th className="hidden py-2 pl-4 font-normal md:table-cell">{v.mode === 'shadow' ? 'Real trade went to' : 'Transaction'}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {v.recent.slice(0, 15).map((f, k) => (
+            <tr key={`${f.t}-${k}`} className="border-t border-line">
+              <td className="whitespace-nowrap py-2 text-muted">{timeAgo(f.t, now)}</td>
+              <td className="py-2">{f.side === 'buy' ? 'Bought' : 'Sold'}<span className="hidden sm:inline"> {v.native}</span></td>
+              <td className="num py-2 text-right">{fmtUsd(f.usd, { compact: false })}</td>
+              <td className="num py-2 text-right">{price(f.price)}</td>
+              <td className="num hidden py-2 text-right text-muted sm:table-cell">{price(f.fair)}</td>
+              <td className="py-2 text-right">{f.m30 === undefined ? <span className="text-dim">…</span> : <Signed value={f.m30} f={fine} />}</td>
+              <td className="hidden py-2 pl-4 text-muted md:table-cell">
+                {v.mode === 'shadow' ? f.ref : <a className="underline underline-offset-2" href={`${explorer(v.chain)}/tx/${f.ref}`} target="_blank" rel="noreferrer">{shortAddr(f.ref)}</a>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}

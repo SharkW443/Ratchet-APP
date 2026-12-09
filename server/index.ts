@@ -14,7 +14,7 @@ import { gzipSync } from 'node:zlib'
 import Anthropic from '@anthropic-ai/sdk'
 import type { BetaMessageParam, BetaToolUnion } from '@anthropic-ai/sdk/resources/beta/messages/messages'
 import { AGENT_MODEL, AGENT_TOOLS, SYSTEM_PROMPT } from '../src/lib/agentSpec.ts'
-import { adminAction, health, mergedWorld, startAgents } from './hub.ts'
+import { adminAction, health, mergedWorld, propammViews, startAgents } from './hub.ts'
 
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || ''
 
@@ -131,8 +131,9 @@ function authorized(req: IncomingMessage) {
 async function admin(req: IncomingMessage, res: ServerResponse) {
   if (limited(req, 20, 10 * 60_000) || !authorized(req)) return send(res, 401, { error: 'unauthorized' })
   try {
-    const body = (await readJson(req)) as { action?: string; chain?: string; amount?: number }
-    send(res, 200, await adminAction(String(body.action), body.chain, { amount: body.amount }))
+    const body = (await readJson(req)) as { action?: string; chain?: string; amount?: number; args?: Record<string, unknown> }
+    const args = body.args && typeof body.args === 'object' ? body.args : {}
+    send(res, 200, await adminAction(String(body.action), body.chain, { amount: body.amount, ...args }))
   } catch (e) {
     send(res, 400, { error: (e as Error).message })
   }
@@ -146,6 +147,7 @@ createServer((req, res) => {
   }
   if (url.pathname === '/api/state') return state(req, res)
   if (url.pathname === '/api/health') return send(res, 200, health())
+  if (url.pathname === '/api/propamm') return send(res, 200, { now: Date.now(), chains: propammViews() })
   if (url.pathname === '/api/admin') {
     if (req.method !== 'POST') return send(res, 405, { error: 'POST only' })
     return void admin(req, res)

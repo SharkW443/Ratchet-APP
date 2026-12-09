@@ -77,6 +77,8 @@ interface Book {
   lastBlock: string
   /** When the treasury last sent the operator gas, ms; at most a few a day. */
   topUps?: number[]
+  /** Live: the hook whose test trades passed, and their results; a restart does not repeat them. */
+  tests?: { hook: string; buy?: string; sell?: string }
 }
 
 const usd2 = (x: number) => `$${x.toFixed(2)}`
@@ -314,12 +316,13 @@ export class PropAmm {
     if (this.poolMid && Math.abs(this.poolMid / fair - 1) * 100 > PROP.maxDeviationPct) {
       return `Binance and the chain's pools disagree by ${(Math.abs(this.poolMid / fair - 1) * 100).toFixed(2)}%`
     }
+    // Live P&L comes from the hook's inventory: until it is read, there is no loss to judge.
+    if (this.mode === 'live' && !this.onChain) return 'reading the hook'
     const loss = this.loss24h()
     const limit = this.lossLimit()
     if (loss > limit) return `lost ${usd2(loss)} in 24 h, over the ${usd2(limit)} limit`
     if (this.mode === 'live') {
-      const c = this.onChain
-      if (!c) return 'reading the hook'
+      const c = this.onChain!
       if (c.paused) return 'the hook is paused'
       if (Date.now() < this.revertPauseUntil) return `quotes reverted on chain; trying again in ${Math.ceil((this.revertPauseUntil - Date.now()) / 1000)} s`
       const x96 = usdToPriceX96(fair, D0, D1)
@@ -500,7 +503,7 @@ export class PropAmm {
     this.maxFeePerGas = fee * 2n + 1n
     if (this.feed.mid) this.gasPerPushUsd = (Number(fee * SETQUOTE_GAS) / 1e18) * this.feed.mid
     const h = Math.floor(Date.now() / 3_600_000)
-    this.book.hourly[h] = this.pnl()
+    if (this.mode !== 'live' || this.onChain) this.book.hourly[h] = this.pnl()
     for (const k of Object.keys(this.book.hourly)) if (Number(k) < h - 48) delete this.book.hourly[k]
     if (this.mode === 'live') void this.topUp()
     if (this.mode === 'live') void this.testTrades()
@@ -508,9 +511,23 @@ export class PropAmm {
     void this.activate()
   }
 
-  /** Live, once per start: the treasury buys from the hook's ask and sells to its bid for
-   *  PROPAMM_TEST_TRADE_USD each, through the Universal Router, while a fresh quote is up. */
+  /** Live, once per hook: the treasury buys from the hook's ask and sells to its bid for
+   *  PROPAMM_TEST_TRADE_USD each, through the Universal Router, while a fresh quote is up.
+   *  The results are saved, so a restart with the same storage does not trade again. */
   private async testTrades() {
+    if (!this.book.tests && this.hook) {
+      // Books saved before results were kept: test fills already in the history count as passed.
+      const fill = (side: 'buy' | 'sell') => this.book.recent.find((f) => f.test && f.side === side)
+      const [b, s] = [fill('buy'), fill('sell')]
+      if (b && s) this.book.tests = { hook: this.hook, buy: `${b.side} ${usd2(b.usd)} · ${NET.explorer}/tx/${b.ref}`, sell: `${s.side} ${usd2(s.usd)} · ${NET.explorer}/tx/${s.ref}` }
+    }
+    const done = this.book.tests
+    if (done && this.hook && done.hook.toLowerCase() === this.hook.toLowerCase()) {
+      for (const side of ['buy', 'sell'] as const) {
+        const t = this.tests[side]
+        if (!t.ok && done[side]) Object.assign(t, { ok: true, result: `${done[side]} (passed on an earlier start)` })
+      }
+    }
     const c = this.onChain
     const fair = this.fair()
     if (!PROP.testTradeUsd || this.testing || this.status !== 'quoting' || !c || !fair) return
@@ -534,6 +551,10 @@ export class PropAmm {
         for (const f of this.book.recent) if (this.testTxs.has(f.ref.toLowerCase())) f.test = true
         t.ok = true
         t.result = `${r.plan?.at(-1)?.step ?? side} · ${r.txs?.at(-1) ?? ''}`
+        if (this.hook) {
+          const same = this.book.tests?.hook.toLowerCase() === this.hook.toLowerCase()
+          this.book.tests = { ...(same ? this.book.tests : {}), hook: this.hook, [side]: t.result }
+        }
         console.log(`[propamm] test trade: ${t.result}`)
         this.ok('test trade')
       } catch (e) {

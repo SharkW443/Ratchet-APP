@@ -184,7 +184,14 @@ export function health() {
     const live = workers.get(c)?.world?.live
     return { chain: c, mode: live?.mode ?? 'starting', lastTickAt: live?.lastTickAt ?? 0, error: live?.lastError ?? null, liveBlocked: live?.liveBlocked ?? null }
   })
-  return { ok: chains.every((c) => Date.now() - c.lastTickAt < 5 * 60_000), chains }
+  return { ok: chains.every((c) => Date.now() - c.lastTickAt < 5 * 60_000), chains, build }
+}
+
+/** Which code is running and since when: a deploy changes both, while the saved state carries over. */
+const build = {
+  commit: (process.env.RAILWAY_GIT_COMMIT_SHA ?? '').slice(0, 7) || null,
+  bootAt,
+  volume: process.env.RAILWAY_VOLUME_MOUNT_PATH ?? null,
 }
 
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0)

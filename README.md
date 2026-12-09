@@ -127,7 +127,7 @@ Each step is logged in the decision feed.
 
 ## Prop AMM
 
-Beside the agent, each chain runs a market maker that quotes its own bid and ask in a Uniswap v4 pool through a hook. It runs live: once the treasury can pay, the server deploys and funds its hook by itself, capped at $10 a side on Robinhood Chain and $20 on Elysium while it is being tested, and quotes in shadow (simulated fills, nothing sent) until then. After each start it makes a $1 test buy and sell with its own hook. `PROPAMM_MODE=shadow` keeps it simulated. Activation, the safety design, the tests and the settings are in [docs/PROPAMM.md](docs/PROPAMM.md).
+Beside the agent, each chain runs a market maker that quotes its own bid and ask in a Uniswap v4 pool through a hook. It runs live: once the treasury can pay, the server deploys and funds its hook by itself, capped at $10 a side on Robinhood Chain and $20 on Elysium while it is being tested, and quotes in shadow (simulated fills, nothing sent) until then. After each start it makes a $1 test buy and sell with its own hook. `PROPAMM_MODE=shadow` keeps it simulated. On Elysium the hook gets no outside fills, so its coins move to a pool arbitrage instead. The treasury trades the 0.05% v3 pool back toward Binance's price whenever a swap leaves it further than the fee plus 5 bp, never below fair after gas. Activation, the safety design, the tests and the settings are in [docs/PROPAMM.md](docs/PROPAMM.md).
 
 ## Develop
 

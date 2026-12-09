@@ -58,6 +58,41 @@ interface View {
   perDay: { volumeUsd: number; pnlUsd: number }
   recent: Fill[]
   series: { t: number; fair: number; bid: number; ask: number }[]
+  taker?: TakerView | null
+}
+interface TakerTrade {
+  t: number
+  side: 'buy' | 'sell'
+  native: number
+  usd: number
+  price: number
+  fair: number
+  profitUsd: number
+  gasUsd: number
+  tx: string
+}
+interface TakerView {
+  status: 'off' | 'starting' | 'setting up' | 'watching' | 'halted'
+  reason: string
+  error: string | null
+  pool: { address: string; feeBps: number } | null
+  edgeBps: number
+  maxTradeUsd: number
+  maxLossUsd: number
+  fair: number
+  poolMid: number
+  devBps: number
+  inventory: { native: number; stable: number; totalUsd: number }
+  start: { native: number; stable: number } | null
+  pnlUsd: number
+  profitUsd: number
+  gasUsd: number
+  trades: number
+  reverts: number
+  volumeUsd: number
+  startedAt: number
+  perDay: { pnlUsd: number }
+  recent: TakerTrade[]
 }
 
 function usePropAmm() {
@@ -193,6 +228,7 @@ function ChainPanel({ v, now }: { v: View; now: number }) {
 
       <Readiness items={v.readiness} live={v.mode === 'live'} />
       <FillsTable v={v} now={now} />
+      {v.taker && <TakerPanel t={v.taker} chain={v.chain} native={v.native} now={now} />}
     </section>
   )
 }
@@ -221,6 +257,78 @@ function Readiness({ items, live }: { items?: View['readiness']; live: boolean }
           </li>
         ))}
       </ul>
+    </div>
+  )
+}
+
+/** Pool arbitrage: the treasury trades the chain's v3 pool back toward fair when a swap leaves it too far. */
+function TakerPanel({ t, chain, native, now }: { t: TakerView; chain: ChainId; native: string; now: number }) {
+  const tone = t.status === 'watching' ? 'up' : t.status === 'halted' ? 'down' : 'plain'
+  const band = (t.pool?.feeBps ?? 0) + t.edgeBps
+  return (
+    <div className="border-t border-line">
+      <div className="flex flex-wrap items-center gap-3 px-5 pb-3 pt-4">
+        <p className="label">Pool arbitrage</p>
+        <Tag tone={tone}>{t.status === 'halted' ? 'Stopped' : t.status}</Tag>
+        {t.reason && <span className={`text-[13px] ${t.status === 'halted' ? 'text-down' : 'text-muted'}`}>{t.reason}</span>}
+      </div>
+      <p className="px-5 pb-4 text-[13px] leading-relaxed text-muted">
+        The treasury trades the {t.pool ? `${(t.pool.feeBps / 100).toFixed(2)}%` : ''} {native} pool back toward fair whenever a swap leaves it more than {band} bp away (the pool's fee plus {t.edgeBps} bp), at most {fmtUsd(t.maxTradeUsd)} a trade. Each trade carries a minimum output that keeps it above fair after gas, so a gap that closed first only reverts. It stops {fmtUsd(t.maxLossUsd)} down against holding.
+      </p>
+      <div className="grid grid-cols-2 gap-px border-y border-line bg-line md:grid-cols-4">
+        <Metric label="Profit vs holding" value={<Signed value={t.pnlUsd} f={fine} />} sub={t.trades ? `${t.perDay.pnlUsd >= 0 ? '+' : '−'}${fmtUsd(Math.abs(t.perDay.pnlUsd))} a day at this pace` : 'No trades yet'} hint="Wrapped coin and stablecoin now minus at the start, both at today's fair price, minus gas. Moves with the price while the inventory is lopsided." />
+        <Metric label="Trades" value={<span className="num">{t.trades.toLocaleString('en-US')}</span>} sub={`${fmtUsd(t.volumeUsd)}${t.reverts ? ` · ${t.reverts} reverted` : ''}`} />
+        <Metric label="Edge at trade" value={<Signed value={t.profitUsd} f={fine} />} sub="Over fair, after gas" hint="What each trade made against the fair price at that moment, after its gas." />
+        <Metric label="Pool vs fair" value={<span className="num">{t.fair ? bps(t.devBps) : '—'}</span>} sub={t.poolMid ? `${price(t.poolMid)} vs ${price(t.fair)}` : 'Measuring'} />
+      </div>
+      <div className="grid gap-3 px-5 py-4 text-[13px] md:grid-cols-2 md:gap-x-6">
+        <Row k="Inventory" v={`${fmtAmount(t.inventory.native, `W${native}`)} + ${fmtUsd(t.inventory.stable, { compact: false })}`} />
+        <Row k="Worth now" v={fmtUsd(t.inventory.totalUsd, { compact: false })} />
+        {t.start && <Row k="At the start" v={`${fmtAmount(t.start.native, `W${native}`)} + ${fmtUsd(t.start.stable, { compact: false })}`} />}
+        <Row k="Gas" v={fine(t.gasUsd)} />
+        {t.pool && <Row k="Pool" v={<a className="underline underline-offset-2" href={`${explorer(chain)}/address/${t.pool.address}`} target="_blank" rel="noreferrer">{shortAddr(t.pool.address)}</a>} />}
+        {t.error && <p className="text-[12px] text-dim md:col-span-2">Last error: {t.error}</p>}
+      </div>
+      {t.recent.length > 0 && (
+        <div className="overflow-x-auto px-5 pb-5">
+          <p className="label mb-2">Latest trades</p>
+          <table className="w-full text-[13px]">
+            <thead>
+              <tr className="text-left font-mono text-[10.5px] uppercase tracking-[0.08em] text-dim">
+                <th className="py-2 font-normal">When</th>
+                <th className="py-2 font-normal">Side</th>
+                <th className="py-2 text-right font-normal">Size</th>
+                <th className="py-2 text-right font-normal">Price</th>
+                <th className="hidden py-2 text-right font-normal sm:table-cell">Fair</th>
+                <th className="py-2 text-right font-normal">Over fair</th>
+                <th className="hidden py-2 pl-4 font-normal md:table-cell">Transaction</th>
+              </tr>
+            </thead>
+            <tbody>
+              {t.recent.slice(0, 10).map((x, k) => (
+                <tr key={`${x.t}-${k}`} className="border-t border-line">
+                  <td className="whitespace-nowrap py-2 text-muted">{timeAgo(x.t, now)}</td>
+                  <td className="py-2">
+                    {x.side === 'buy' ? 'Bought' : 'Sold'}
+                    <span className="hidden sm:inline"> {native}</span>
+                  </td>
+                  <td className="num py-2 text-right">{fmtUsd(x.usd, { compact: false })}</td>
+                  <td className="num py-2 text-right">{price(x.price)}</td>
+                  <td className="num hidden py-2 text-right text-muted sm:table-cell">{price(x.fair)}</td>
+                  <td className="py-2 text-right">
+                    <Signed value={x.profitUsd} f={fine} />
+                  </td>
+                  <td className="hidden py-2 pl-4 text-muted md:table-cell">
+                    <a className="underline underline-offset-2" href={`${explorer(chain)}/tx/${x.tx}`} target="_blank" rel="noreferrer">
+                      {shortAddr(x.tx)}
+                    </a>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   )
 }

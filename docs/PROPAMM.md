@@ -23,6 +23,19 @@ In live mode with no hook, the server deploys and funds one by itself, once, as 
 - **Test trades.** Once live, after every start, the treasury buys about $1 from the hook's ask and sells about $1 to its bid through Uniswap's Universal Router: the path a real trader takes. If the treasury has no stablecoin, it first swaps about $1.25 of the gas coin for some in the chain's public v4 pool. The spread it pays lands in the hook, which the treasury owns, so only gas is spent (cents). Each side waits for a fresh quote that has at least 30 s left. The fills show as "test" on the dashboard, and the "Going live" list shows the transactions. `PROPAMM_TEST_TRADE_USD=0` turns them off; `propammTestTrade` with `side` (`buy` or `sell`) and `usd` (at most 5) runs one by hand.
 - **Switch.** The quoter restarts live on its own once the hook is funded. `PROPAMM_AUTO_DEPLOY=false` turns this off and leaves the manual steps below.
 
+## Pool arbitrage (Elysium)
+
+The hook has had no outside fills: the routers do not find it. Meanwhile ordinary swaps push Elysium's public pools away from Binance's price, and nobody pushes them back for seconds. So on Elysium the treasury trades the public pool instead.
+
+- **What it trades.** The wrapped-HYPE/USDC 0.05% Uniswap v3 pool, through the Universal Router.
+- **When it trades.** Fair is Binance's price times Elysium's standing basis, the 10-minute median of the pools' price over Binance's (about 20–30 bp). When a swap leaves the pool more than its fee plus `PROPAMM_TAKER_EDGE_BPS` (5) from fair, the treasury trades it back to that distance.
+- **Size and floor.** It trades at most `PROPAMM_TAKER_MAX_TRADE_USD` ($25) at a time. Each trade carries a minimum output that keeps it at or above fair after gas. If another trader closes the gap first, the swap reverts and costs only gas.
+- **Inventory.** On its first start it moves the hook's coins back to the treasury (`PROPAMM_TAKER_USE_HOOK`). It then wraps the HYPE above the gas reserve plus $2, and lets the router spend wrapped HYPE and USDC through Permit2. The prop AMM then halts with no inventory; it is not refilled.
+- **Stops.** It stops `PROPAMM_TAKER_MAX_LOSS_USD` ($1.50) down against holding the starting coins, gas included. It also stops after three reverts in a row (for 5 minutes), without a fresh Binance price, and when the pool is more than 3% from Binance.
+- **Backtest.** 4-hour windows, December 2026: about $1.5–3 a day on $25, and $10–18 a day on $250. Gaps up and down were equally common.
+- **Robinhood Chain.** It is off there: bots close every gap within a second.
+- **Dashboard.** The Elysium panel's "Pool arbitrage" block shows the pool against fair, the trades with their edge over fair, gas, and the result against holding.
+
 ## Safety
 
 The contract:
@@ -51,6 +64,7 @@ The server:
 | `CHAIN=robinhood npm run propamm-hooktest` | The contract on a simulated copy of the chain (`eth_simulateV1`): deployment, access control, fills in all four directions, quote age, pause and cancel, withdrawals, Uniswap's V4Quoter and Universal Router. 132 checks on each chain. |
 | `FORK_URL=http://127.0.0.1:8545 CHAIN=robinhood npm run propamm-rehearsal` | The whole live cycle on a local fork with the real admin actions and quoter. It covers deploy, fund, quoting, router trades booked as fills, the price-jump wait, pause, a restart with no stored files, gas top-up, the revert breaker, withdrawal and shutdown. 44 checks on each chain. Start the fork first, for example `npx hardhat node --fork https://rpc.mainnet.chain.robinhood.com` (any fork that answers `hardhat_setBalance` and `hardhat_setStorageAt`). |
 | `… npm run propamm-rehearsal -- --auto` | Automatic activation on the fork: an empty treasury waits for funds, then deploys and funds the hook within the caps, goes live, makes its two test trades, books a trader's fill, and is not refilled after a withdrawal. On Robinhood Chain it funds the coin only, like the live treasury, so the test buy first gets stablecoin from the public pool. 27 checks on each chain. |
+| `FORK_URL=… CHAIN=elysium npm run propamm-rehearsal -- --taker` | Pool arbitrage on the fork. The hook is activated, then emptied into the treasury; the coin is wrapped and the router approved. A trader pushes the v3 pool 0.6% up and 1.2% down. The treasury trades it back each time, every trade above fair after gas, within the size cap and with no reverts. The loss limit halts and resumes it. 18 checks. |
 | `CHAIN=robinhood npm run propamm-test -- 4` | Backtest: replays the last 4 hours of real swaps against simulated quotes. It sweeps the spread, the volatility widening and the re-quote threshold, and reports net dollars a day after hedging and gas. `PROPAMM_CACHE=file` reuses the loaded data. |
 | `CHAIN=robinhood npm run propamm-shadow` | Shadow mode on its own, printing a status line every 10 s. |
 
@@ -116,6 +130,12 @@ Stopping:
 | `PROPAMM_MAX_LOSS_USD` | 25 | Stop after losing this much in 24 h, gas included. |
 | `PROPAMM_MAX_LOSS_PCT` | 10 | …or this share of the book, if less (never under $1). |
 | `PROPAMM_MAX_DEVIATION_PCT` | 1.5 | Stop when Binance and the chain's pools disagree by more. |
+| `PROPAMM_TAKER` | `live` Elysium · `off` Robinhood | Pool arbitrage on or off. |
+| `PROPAMM_TAKER_POOL_FEE` | 500 | Fee tier of the v3 pool it trades (500 = 0.05%). |
+| `PROPAMM_TAKER_EDGE_BPS` | 5 | Trade when the pool is further from fair than its fee plus this. |
+| `PROPAMM_TAKER_MAX_TRADE_USD` | 25 | Most dollars a trade. |
+| `PROPAMM_TAKER_MAX_LOSS_USD` | 1.5 | Stop this far down against holding, gas included. |
+| `PROPAMM_TAKER_USE_HOOK` | `true` | Move the prop AMM hook's coins to the treasury for the arbitrage. |
 | `PROPAMM_OPERATOR_GAS_USD` | 1 | Gas the treasury sends the operator when it runs low. |
 | `PROPAMM_SHADOW_CAPITAL_USD` | 20000 | Shadow mode's simulated book. |
 | `PROPAMM_LATENCY_MS` | 1000 | Shadow mode's assumed posting delay. |

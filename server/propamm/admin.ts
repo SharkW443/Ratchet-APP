@@ -39,7 +39,7 @@ async function withAgentLock<T>(f: () => Promise<T>): Promise<T> {
 }
 
 /** Simulate every step as the treasury; send them in order only when asked. */
-async function run(txs: Tx[], send: boolean) {
+export async function run(txs: Tx[], send: boolean) {
   if (!treasury || !wallet) throw new Error('no treasury key on this chain')
   const sim = await simulate(treasury.address, txs)
   const bad = sim.findIndex((c) => !c.status)

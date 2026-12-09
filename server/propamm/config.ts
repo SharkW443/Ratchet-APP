@@ -34,6 +34,17 @@ export const PROP = {
   /** Live: after each start the treasury buys and sells this many dollars with its own hook through
    *  Uniswap's Universal Router, to prove the path a trader takes. 0 turns it off; at most $5. */
   testTradeUsd: Math.min(5, num('PROPAMM_TEST_TRADE_USD', 1)),
+  /** Pool arbitrage (taker.ts): trades the public v3 pool back toward fair after swaps push it away.
+   *  On by default on Elysium, where gaps last seconds; off on Robinhood Chain, where bots close them. */
+  taker: (pick('PROPAMM_TAKER') || (rh ? 'off' : 'live')).toLowerCase() === 'live',
+  takerPoolFee: num('PROPAMM_TAKER_POOL_FEE', 500),
+  /** Trade once the pool is this far past its fee from fair. */
+  takerEdgeBps: num('PROPAMM_TAKER_EDGE_BPS', 5),
+  takerMaxTradeUsd: num('PROPAMM_TAKER_MAX_TRADE_USD', 25),
+  /** Stop when down this much against holding the starting coins, gas included. */
+  takerMaxLossUsd: num('PROPAMM_TAKER_MAX_LOSS_USD', 1.5),
+  /** Move the prop AMM hook's coins to the taker (the hook gets no outside trades). */
+  takerUseHook: flag('PROPAMM_TAKER_USE_HOOK', true),
   /** Quote lifetime written to an automatically deployed hook. Longer than the default so a small
    *  book does not spend its edge on gas re-posting the same price. */
   autoMaxAgeSec: num('PROPAMM_AUTO_MAX_AGE', 60),

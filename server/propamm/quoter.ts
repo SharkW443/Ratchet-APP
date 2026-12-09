@@ -324,7 +324,7 @@ export class PropAmm {
       if (c.opWei < GAS_LIMIT * 2n * (this.maxFeePerGas || 1n)) return `the operator ${this.operator?.address} needs gas`
     }
     const inv = this.inventory()
-    if (inv.native * fair + inv.stable < 1) return 'no inventory'
+    if (inv.native * fair + inv.stable < 1) return PROP.taker && PROP.takerUseHook ? 'no inventory: its coins now trade in the pool arbitrage' : 'no inventory'
     return ''
   }
 

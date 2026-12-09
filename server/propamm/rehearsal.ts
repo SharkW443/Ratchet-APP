@@ -5,6 +5,8 @@
 //   2. FORK_URL=http://127.0.0.1:8545 CHAIN=robinhood npm run propamm-rehearsal
 //      add -- --auto for the automatic activation instead: an empty treasury waits, then deploys
 //      and funds the hook by itself once coins arrive, capped at PROPAMM_AUTO_FUND_USD.
+//      add -- --taker (CHAIN=elysium) for the pool arbitrage: it empties the hook, wraps the coin and
+//      trades the v3 pool back toward fair after a trader pushes it up and down.
 //
 // It makes a throwaway treasury and trader, gives them coins with the fork's test methods
 // (hardhat_setBalance, hardhat_setStorageAt; anvil answers to both), and walks through deploy,
@@ -16,12 +18,13 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createWalletClient, decodeFunctionResult, encodeAbiParameters, encodeFunctionData, http, keccak256, pad, toFunctionSelector, toHex, type Address, type Hex } from 'viem'
+import { createWalletClient, decodeFunctionResult, parseAbi, encodeAbiParameters, encodeFunctionData, http, keccak256, pad, toFunctionSelector, toHex, type Address, type Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 
 const FORK = process.env.FORK_URL || 'http://127.0.0.1:8545'
 const CHAIN = process.env.CHAIN || 'robinhood'
-const AUTO = process.argv.includes('--auto')
+const TAKER = process.argv.includes('--taker')
+const AUTO = process.argv.includes('--auto') || TAKER
 const BALANCE_SLOT: Record<string, bigint> = { robinhood: 1n, elysium: 51n } // the stablecoin's balance mapping
 
 // ------------------------------------------------------------------ fork access, with eth_simulateV1
@@ -117,7 +120,8 @@ Object.assign(process.env, {
   DATA_DIR: dataDir,
   PROPAMM_MODE: 'live',
   PROPAMM_AUTO_DEPLOY: AUTO ? 'true' : 'false',
-  PROPAMM_TEST_TRADE_USD: AUTO ? '1' : '0',
+  PROPAMM_TEST_TRADE_USD: AUTO && !TAKER ? '1' : '0',
+  PROPAMM_TAKER: TAKER ? 'live' : 'off',
   PROPAMM_HOOK: '',
   PROPAMM_OPERATOR_KEY: '',
 })
@@ -129,6 +133,7 @@ const { hookAbi, poolKey, priceX96ToUsd } = await import('./hook.ts')
 const { operatorAccount } = await import('./operator.ts')
 const { propammAdmin } = await import('./admin.ts')
 const { PropAmm } = await import('./quoter.ts')
+const { Taker, v3SwapTx } = await import('./taker.ts')
 
 // ------------------------------------------------------------------ helpers
 
@@ -217,6 +222,87 @@ const traderWallet = createWalletClient({ account: trader, chain: chainDef, tran
 const op = operatorAccount()!
 let hookAddr: Address = '0x0000000000000000000000000000000000000000'
 let amm: InstanceType<typeof PropAmm>
+
+if (TAKER) {
+  section('T1. The prop AMM activates as in production')
+  amm = new PropAmm()
+  await amm.start()
+  await until('has a fair price', () => amm.fair() > 0)
+  const fairT = amm.fair()
+  await fork('hardhat_setBalance', [treasury!.address, toHex(BigInt(Math.ceil((3 * PROP.autoFundUsd) / fairT + 1)) * 10n ** 18n)])
+  await until('deployed and funded', () => amm.upgrade, 120_000)
+  hookAddr = amm.hook!
+  await amm.stop()
+  amm = new PropAmm()
+  await amm.start()
+  await until('the prop AMM is quoting live', () => amm.status === 'quoting', 60_000)
+
+  section('T2. The taker sets up: the hook\'s coins come back, the coin is wrapped, the router approved')
+  const taker = new Taker(() => amm)
+  await taker.start()
+  const tv = () => taker.view()! as any
+  await until('watching the pool, its basis to Binance measured', () => tv().status === 'watching' && tv().fair > 0, 120_000)
+  console.log(`       pool ${tv().pool?.address} · ${tv().status} ${tv().reason} ${tv().error ?? ''}`)
+  const [h0, h1] = (await hookRead('inventory')) as [bigint, bigint]
+  check('the hook is empty', h0 === 0n && h1 === 0n)
+  await until('the prop AMM halts with nothing to quote', () => amm.status === 'halted')
+  const wrapped = Number(await pub.readContract({ address: ADDR.weth, abi: erc20Abi, functionName: 'balanceOf', args: [treasury!.address] })) / 1e18
+  check('the treasury holds wrapped coin', wrapped * fairT > 10, `${wrapped.toFixed(4)} W${NET.native} = ${usd(wrapped * fairT)}`)
+  const native = Number(await pub.getBalance({ address: treasury!.address })) / 1e18
+  check('and keeps its gas reserve in the native coin', native >= CONFIG.gasReserveEth, `${native.toFixed(4)} ${NET.native}`)
+  console.log(`       pool ${usd(tv().poolMid)} · fair ${usd(tv().fair)} · ${tv().devBps.toFixed(1)} bp`)
+
+  // A trader moves the pool by a share of its price, sized from its liquidity.
+  const v3 = parseAbi(['function slot0() view returns (uint160, int24, uint16, uint16, uint16, uint8, bool)', 'function liquidity() view returns (uint128)'])
+  const poolAddr = tv().pool.address as Address
+  await traderWallet.writeContract({ address: ADDR.weth, abi: erc20Abi, functionName: 'approve', args: [ADDR.permit2, 2n ** 255n] })
+  await traderWallet.writeContract({ address: ADDR.permit2, abi: permit2Abi, functionName: 'approve', args: [ADDR.weth, ADDR.universalRouter, (1n << 160n) - 1n, 2 ** 48 - 1] })
+  await approveTrader()
+  const push = async (move: number) => {
+    const L = Number(await pub.readContract({ address: poolAddr, abi: v3, functionName: 'liquidity' }))
+    const mid = tv().poolMid
+    const sraw = Math.sqrt(mid * 10 ** (D1 - 18))
+    const up = move > 0
+    // stablecoin in raises sqrt(price) by in/L; coin in raises 1/sqrt(price) by in/L
+    const amountIn = up ? BigInt(Math.round((L * sraw * (Math.sqrt(1 + move) - 1)) / (1 - PROP.takerPoolFee / 1e6))) : BigInt(Math.round((L * (1 / (sraw * Math.sqrt(1 + move)) - 1 / sraw)) / (1 - PROP.takerPoolFee / 1e6)))
+    if (!up) await traderWallet.writeContract({ address: ADDR.weth, abi: parseAbi(['function deposit() payable']), functionName: 'deposit', value: amountIn })
+    const tx = up ? v3SwapTx(ADDR.stable, ADDR.weth, PROP.takerPoolFee, amountIn, 0n, trader.address) : v3SwapTx(ADDR.weth, ADDR.stable, PROP.takerPoolFee, amountIn, 0n, trader.address)
+    const rc = await sendTx(tx)
+    const spent = up ? Number(amountIn) / 10 ** D1 : (Number(amountIn) / 1e18) * fairT
+    check(`trader ${up ? 'buys' : 'sells'} ${usd(spent)} in the v3 pool (Universal Router V3_SWAP_EXACT_IN)`, rc.status === 'success', `moves it ${(move * 100).toFixed(2)}%`)
+  }
+
+  section('T3. A trader pushes the pool up: the taker sells into it')
+  const n0 = tv().trades
+  await push(0.006)
+  await until('the taker sells within seconds', () => tv().trades > n0 && tv().recent[0]?.side === 'sell', 20_000)
+  await sleep(4_000)
+  const sells = tv().recent.filter((t: any) => t.side === 'sell')
+  for (const t of sells.slice(0, 4)) console.log(`       sold ${t.native.toFixed(4)} at ${usd(t.price)} vs fair ${usd(t.fair)}: ${t.profitUsd >= 0 ? '+' : ''}$${t.profitUsd.toFixed(4)} (gas $${t.gasUsd.toFixed(4)})`)
+  check('every sale above fair after gas', sells.every((t: any) => t.profitUsd >= 0))
+  check('each within the size cap', sells.every((t: any) => t.usd <= PROP.takerMaxTradeUsd * 1.01))
+  console.log(`       pool now ${tv().devBps.toFixed(1)} bp from fair`)
+
+  section('T4. A trader pushes the pool down: the taker buys back')
+  const n1 = tv().trades
+  await push(-0.012)
+  await until('the taker buys within seconds', () => tv().trades > n1 && tv().recent[0]?.side === 'buy', 20_000)
+  await sleep(4_000)
+  const buys = tv().recent.filter((t: any) => t.side === 'buy')
+  for (const t of buys.slice(0, 4)) console.log(`       bought ${t.native.toFixed(4)} at ${usd(t.price)} vs fair ${usd(t.fair)}: ${t.profitUsd >= 0 ? '+' : ''}$${t.profitUsd.toFixed(4)} (gas $${t.gasUsd.toFixed(4)})`)
+  check('every purchase below fair after gas', buys.every((t: any) => t.profitUsd >= 0))
+  console.log(`       ${tv().trades} trades · ${usd(tv().volumeUsd)} volume · profit at trade time $${tv().profitUsd.toFixed(4)} · gas $${tv().gasUsd.toFixed(4)} · vs holding $${tv().pnlUsd.toFixed(4)}`)
+  check('no reverts', tv().reverts === 0, `${tv().reverts}`)
+
+  section('T5. Loss limit')
+  const keep = PROP.takerMaxLossUsd
+  ;(PROP as any).takerMaxLossUsd = -1000
+  await until('halts past the loss limit', () => tv().status === 'halted' && /against holding/.test(tv().reason), 5_000)
+  ;(PROP as any).takerMaxLossUsd = keep
+  await until('and resumes under it', () => tv().status === 'watching', 5_000)
+  await taker.stop()
+  await finish()
+}
 
 if (AUTO) {
   const cap = PROP.autoFundUsd

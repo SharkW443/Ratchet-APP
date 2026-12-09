@@ -4,6 +4,7 @@ import { adminAction, agent, startAgent } from './agent/agent.ts'
 import { buildWorld } from './agent/view.ts'
 import { propammAdmin } from './propamm/admin.ts'
 import { PropAmm } from './propamm/quoter.ts'
+import { Taker } from './propamm/taker.ts'
 
 type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'shutdown' }
 
@@ -11,6 +12,8 @@ let exiting = false
 
 // The prop AMM runs beside the agent: in shadow until its hook is deployed and funded, then live.
 let amm = new PropAmm()
+// Pool arbitrage beside it, on the same treasury (see propamm/taker.ts).
+const taker = new Taker(() => amm)
 // A quoter that started in shadow restarts live once its hook is deployed (by hand or by itself).
 setInterval(() => {
   if (!amm.upgrade || exiting) return
@@ -23,7 +26,7 @@ setInterval(() => {
 }, 5_000)
 setInterval(() => {
   try {
-    process.send?.({ type: 'propamm', view: amm.view() })
+    process.send?.({ type: 'propamm', view: { ...amm.view(), taker: taker.view() } })
   } catch (e) {
     console.error('[worker] could not send prop AMM state:', (e as Error).message)
   }
@@ -57,10 +60,11 @@ function shutdown() {
   exiting = true
   const done = () => process.exit(0)
   setTimeout(done, 3_000).unref()
-  amm.stop().then(done, done)
+  Promise.all([amm.stop(), taker.stop()]).then(done, done)
 }
 process.on('disconnect', shutdown)
 process.on('SIGTERM', shutdown)
 
 void startAgent()
 amm.start().catch((e: Error) => console.error('[propamm] did not start:', e.message))
+taker.start().catch((e: Error) => console.error('[taker] did not start:', e.message))

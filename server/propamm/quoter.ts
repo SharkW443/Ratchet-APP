@@ -120,6 +120,8 @@ export class PropAmm {
   /** What going live still needs, refreshed every 10 s. */
   private ready: { label: string; ok: boolean; detail: string; optional?: boolean }[] = []
   hook?: Address
+  /** True once start() has looked the hook up, so `hook` being unset means there is none. */
+  resolved = false
   /** Set once a hook is ready for a quoter that started in shadow: the worker restarts it live. */
   upgrade = false
   private activating = false
@@ -156,10 +158,12 @@ export class PropAmm {
   async start() {
     if (PROP.mode === 'off') {
       this.status = 'off'
+      this.resolved = true
       return
     }
     this.feed.start()
     await this.resolveLive()
+    this.resolved = true
     if (this.mode === 'live') this.setupOperator()
     this.pools = await retry(() => flowPools(), 'pool discovery')
     await retry(() => this.pickReferencePool(), 'reference pool')

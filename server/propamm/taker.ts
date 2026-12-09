@@ -152,10 +152,15 @@ export class Taker {
     if (!fair || this.feed.age() > 5 || !this.pool) return
     this.status = 'setting up'
     const amm = this.amm()
+    if (PROP.takerUseHook && !amm.resolved) {
+      this.reason = 'waiting for the prop AMM to find its hook'
+      return
+    }
     if (PROP.takerUseHook && amm.hook) {
       const [n, s] = (await pub.readContract({ address: amm.hook, abi: hookAbi, functionName: 'inventory' })) as [bigint, bigint]
       if ((Number(n) / 1e18) * fair + Number(s) / 10 ** SD >= 1) {
         console.log('[taker] moving the prop AMM hook\'s coins back to the treasury')
+        this.reason = 'moving the prop AMM hook\'s coins to the treasury'
         await propammAdmin(amm, 'propammWithdraw', { send: true })
       }
     }
@@ -180,12 +185,14 @@ export class Taker {
     }
     if (txs.length) {
       console.log(`[taker] setup: ${txs.map((t) => t.label).join(', ')}`)
+      this.reason = txs.map((t) => t.label).join(', ')
       await run(txs, true)
     }
     await this.readInventory()
     if (!this.book.start) this.book.start = this.held()
     this.ready = true
     this.status = 'starting'
+    this.reason = ''
     this.save()
   }
 
@@ -412,4 +419,9 @@ export class Taker {
 }
 
 const usd = (x: number) => `$${x.toFixed(2)}`
-const msg = (e: unknown) => ((e as Error)?.message ?? String(e)).split('\n')[0]
+/** viem's short message alone ("RPC Request failed.") hides the node's reason; keep its details. */
+const msg = (e: unknown) => {
+  const x = e as { shortMessage?: string; details?: string; message?: string }
+  const head = x?.shortMessage ?? (x?.message ?? String(e)).split('\n')[0]
+  return (x?.details && !head.includes(x.details) ? `${head} ${x.details}` : head).slice(0, 300)
+}

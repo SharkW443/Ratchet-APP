@@ -60,7 +60,7 @@ The status bar on every page shows each chain's mode, caps and any refusal. Swit
 
 A deploy restarts the server, which takes about a minute. Three things keep the dashboard up meanwhile:
 
-- **The health check waits for data.** `/api/health` answers 503 until every chain's agent has reported once (at most 100 s), so Railway does not route traffic to a server with nothing to show. While starting, `/api/state` and `/api/propamm` also answer 503 instead of empty figures.
+- **The health check waits for data.** `/api/health` answers 503 until every chain's agent has reported once (at most 100 s), so Railway does not route traffic to a server with nothing to show. While starting, `/api/state` and `/api/propamm` also answer 503 instead of empty figures. Its `build` field gives the running commit, the process start time and the volume path: after a deploy the commit and start time change while the saved cycle, events and books carry on.
 - **The browser keeps the last figures.** It shows them with their time and a "Reconnecting" notice, and calls the agent offline only after 3 minutes without an answer.
 - **A service worker** (`public/sw.js`) opens the page even when the server is down. It always tries the network first, so a live server is always what you see.
 

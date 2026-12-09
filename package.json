@@ -11,7 +11,8 @@
     "start": "npm run build && npm run server",
     "typecheck": "tsc -b && tsc -p server",
     "selftest": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/selftest.ts",
-    "buyback-test": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/buybacktest.ts"
+    "buyback-test": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/buybacktest.ts",
+    "propamm-test": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/propammtest.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.18.0",

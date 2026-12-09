@@ -30,7 +30,10 @@ export const PROP = {
   autoDeploy: flag('PROPAMM_AUTO_DEPLOY', true),
   /** Most dollars of each currency that automatic funding moves into the hook. On Robinhood Chain
    *  the treasury also funds the LP agent, so the prop AMM takes little of it. */
-  autoFundUsd: num('PROPAMM_AUTO_FUND_USD', rh ? 10 : 250),
+  autoFundUsd: num('PROPAMM_AUTO_FUND_USD', rh ? 10 : 20),
+  /** Live: after each start the treasury buys and sells this many dollars with its own hook through
+   *  Uniswap's Universal Router, to prove the path a trader takes. 0 turns it off; at most $5. */
+  testTradeUsd: Math.min(5, num('PROPAMM_TEST_TRADE_USD', 1)),
   /** Quote lifetime written to an automatically deployed hook. Longer than the default so a small
    *  book does not spend its edge on gas re-posting the same price. */
   autoMaxAgeSec: num('PROPAMM_AUTO_MAX_AGE', 60),

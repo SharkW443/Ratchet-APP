@@ -4,11 +4,11 @@
 // Sending waits for the agent to finish its tick so the two never race on the treasury's nonce.
 //
 //   POST /api/admin {"action":"propammDeploy","chain":"robinhood","args":{"send":true}}
-import { encodeFunctionData, parseAbi, type Address } from 'viem'
+import { encodeFunctionData, maxUint256, parseAbi, type Address } from 'viem'
 import { agent } from '../agent/agent.ts'
-import { ADDR, NET, chainDef, erc20Abi, pub, treasury, wallet } from '../agent/chain.ts'
+import { ADDR, ETH, NET, chainDef, erc20Abi, permit2Abi, pub, treasury, wallet } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
-import { simulate, type Tx } from '../agent/v4.ts'
+import { quoteExactIn, simulate, swapTx, type PoolKey, type Tx } from '../agent/v4.ts'
 import { PROP } from './config.ts'
 import { CREATE2_DEPLOYER, NATIVE, deployCalldata, hookAbi, hookInitcode, mineSalt, poolIdOf, poolKey, sqrtPriceX96Of, usdToPriceX96 } from './hook.ts'
 import { findHook, operatorAccount, operatorSource, rememberHook } from './operator.ts'
@@ -73,6 +73,33 @@ export async function topUpOperator(usd: number, fair: number) {
   const bal = await pub.getBalance({ address: treasury.address })
   if (bal < value + toWei(CONFIG.gasReserveEth)) throw new Error(`the treasury cannot spare $${usd} of gas for the operator`)
   return run([{ label: `send $${usd} of gas to the operator`, to: op.address, value, data: '0x' }], true)
+}
+
+/** The hookless v4 pool of the gas coin and the stablecoin that pays the most for `amountIn` of the coin. */
+async function publicPool(amountIn: bigint) {
+  let best: { key: PoolKey; out: bigint } | undefined
+  for (const [fee, tickSpacing] of [[100, 1], [500, 10], [3000, 60], [10_000, 200]]) {
+    const key: PoolKey = { currency0: ETH, currency1: ADDR.stable, fee, tickSpacing, hooks: ETH }
+    try {
+      const out = await quoteExactIn(key, true, amountIn)
+      if (out > (best?.out ?? 0n)) best = { key, out }
+    } catch {} // no pool at this fee, or too little in it
+  }
+  return best
+}
+
+/** Lets the Universal Router take exactly `amount` of the stablecoin through Permit2 for the next hour. */
+async function stableApprovals(owner: Address, amount: bigint): Promise<Tx[]> {
+  const [erc, p2] = await Promise.all([
+    pub.readContract({ address: ADDR.stable, abi: erc20Abi, functionName: 'allowance', args: [owner, ADDR.permit2] }),
+    pub.readContract({ address: ADDR.permit2, abi: permit2Abi, functionName: 'allowance', args: [owner, ADDR.stable, ADDR.universalRouter] }),
+  ])
+  const out: Tx[] = []
+  if (erc < amount) out.push({ label: 'approve the stablecoin for Permit2', to: ADDR.stable, value: 0n, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [ADDR.permit2, amount] }) })
+  if (p2[0] < amount || p2[1] < Date.now() / 1000 + 600) {
+    out.push({ label: 'let the Universal Router spend it', to: ADDR.permit2, value: 0n, data: encodeFunctionData({ abi: permit2Abi, functionName: 'approve', args: [ADDR.stable, ADDR.universalRouter, amount, Math.floor(Date.now() / 1000) + 3600] }) })
+  }
+  return out
 }
 
 function needFair(amm: PropAmm) {
@@ -173,6 +200,40 @@ export async function propammAdmin(amm: PropAmm, action: string, a: Args) {
     if (nativeWei > 0n) txs.push(call(`withdraw ${Number(nativeWei) / 1e18} ${NET.native}${fair ? ` ($${((Number(nativeWei) / 1e18) * fair).toFixed(2)})` : ''}`, hook, 'withdraw', [NATIVE, nativeWei, treasury!.address]))
     if (stable > 0n) txs.push(call(`withdraw $${(Number(stable) / 10 ** D1).toFixed(2)} of stablecoin`, hook, 'withdraw', [ADDR.stable, stable, treasury!.address]))
     if (!txs.length) throw new Error('the hook holds nothing')
+    return run(txs, send)
+  }
+
+  if (action === 'propammTestTrade') {
+    // The treasury trades with its own hook through Uniswap's Universal Router, the path a trader
+    // takes. The spread it pays lands in the hook, which the treasury owns: only gas is spent.
+    const side = a.side === 'buy' || a.side === 'sell' ? a.side : undefined
+    if (!side) throw new Error('side must be "buy" (pay stablecoin for the coin) or "sell"')
+    const usd = num(a.usd ?? PROP.testTradeUsd, 'usd')
+    if (usd < 0.01 || usd > 5) throw new Error('a test trade is between $0.01 and $5')
+    const fair = needFair(amm)
+    const key = poolKey(hook, ADDR.stable)
+    const spare = async () => (await pub.getBalance({ address: treasury!.address })) - toWei(CONFIG.gasReserveEth)
+    const txs: Tx[] = []
+    if (side === 'sell') {
+      const amountIn = toWei(usd / fair)
+      if ((await spare()) < amountIn) throw new Error(`the treasury cannot spare $${usd} of ${NET.native} above its gas reserve`)
+      const out = await quoteExactIn(key, true, amountIn)
+      txs.push({ ...swapTx(key, true, amountIn, (out * 99n) / 100n), label: `sell $${usd.toFixed(2)} of ${NET.native} to the hook for $${(Number(out) / 10 ** D1).toFixed(2)}` })
+    } else {
+      const amountIn = toStable(usd)
+      const have = await pub.readContract({ address: ADDR.stable, abi: erc20Abi, functionName: 'balanceOf', args: [treasury!.address] })
+      if (have < amountIn) {
+        // No stablecoin in the treasury: get some from the chain's public pool first.
+        const nativeIn = toWei(((Number(amountIn - have) / 10 ** D1) * 1.2 + 0.05) / fair)
+        if ((await spare()) < nativeIn) throw new Error(`the treasury holds too little stablecoin and cannot spare ${NET.native} to swap for it`)
+        const pool = await publicPool(nativeIn)
+        if (!pool) throw new Error(`no public v4 pool to swap ${NET.native} for stablecoin`)
+        txs.push({ ...swapTx(pool.key, true, nativeIn, (pool.out * 98n) / 100n), label: `swap $${((Number(nativeIn) / 1e18) * fair).toFixed(2)} of ${NET.native} for stablecoin in the public v4 ${pool.key.fee / 1e4}% pool` })
+      }
+      txs.push(...(await stableApprovals(treasury!.address, amountIn)))
+      const out = await quoteExactIn(key, false, amountIn)
+      txs.push({ ...swapTx(key, false, amountIn, (out * 99n) / 100n), label: `buy $${((Number(out) / 1e18) * fair).toFixed(2)} of ${NET.native} from the hook for $${usd.toFixed(2)}` })
+    }
     return run(txs, send)
   }
 

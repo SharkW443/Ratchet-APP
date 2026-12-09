@@ -17,6 +17,7 @@ interface Fill {
   m30?: number
   m120?: number
   ref: string
+  test?: boolean
 }
 interface Markout {
   usd: number
@@ -361,7 +362,11 @@ function FillsTable({ v, now }: { v: View; now: number }) {
           {v.recent.slice(0, 15).map((f, k) => (
             <tr key={`${f.t}-${k}`} className="border-t border-line">
               <td className="whitespace-nowrap py-2 text-muted">{timeAgo(f.t, now)}</td>
-              <td className="py-2">{f.side === 'buy' ? 'Bought' : 'Sold'}<span className="hidden sm:inline"> {v.native}</span></td>
+              <td className="py-2">
+                {f.side === 'buy' ? 'Bought' : 'Sold'}
+                <span className="hidden sm:inline"> {v.native}</span>
+                {f.test && <span className="ml-1.5 rounded border border-line-2 px-1 text-[11px] text-muted" title="The treasury's own test trade">test</span>}
+              </td>
               <td className="num py-2 text-right">{fmtUsd(f.usd, { compact: false })}</td>
               <td className="num py-2 text-right">{price(f.price)}</td>
               <td className="num hidden py-2 text-right text-muted sm:table-cell">{price(f.fair)}</td>

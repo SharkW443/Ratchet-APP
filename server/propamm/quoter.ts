@@ -43,6 +43,8 @@ export interface Fill {
   m120?: number
   /** Shadow: the pool the real trade went to. Live: the transaction. */
   ref: string
+  /** Live: the treasury's own test trade. */
+  test?: boolean
 }
 
 interface Posted {
@@ -127,6 +129,10 @@ export class PropAmm {
   private gasLog: { at: number; usd: number }[] = []
   /** Live: why the next quote waits, when gas pacing holds it back. */
   private pacing = ''
+  /** Live: this start's test trades, a side at a time. */
+  private tests: Record<'buy' | 'sell', { tries: number; result?: string; ok?: boolean }> = { buy: { tries: 0 }, sell: { tries: 0 } }
+  private testing = false
+  private testTxs = new Set<string>()
 
   constructor() {
     this.file = join(CONFIG.dataDir, `propamm-${this.mode}.json`)
@@ -493,8 +499,47 @@ export class PropAmm {
     this.book.hourly[h] = this.pnl()
     for (const k of Object.keys(this.book.hourly)) if (Number(k) < h - 48) delete this.book.hourly[k]
     if (this.mode === 'live') void this.topUp()
+    if (this.mode === 'live') void this.testTrades()
     await this.readiness()
     void this.activate()
+  }
+
+  /** Live, once per start: the treasury buys from the hook's ask and sells to its bid for
+   *  PROPAMM_TEST_TRADE_USD each, through the Universal Router, while a fresh quote is up. */
+  private async testTrades() {
+    const c = this.onChain
+    const fair = this.fair()
+    if (!PROP.testTradeUsd || this.testing || this.status !== 'quoting' || !c || !fair) return
+    if (c.maxAge - (this.chainSec() - c.updatedAt) < 30) return // let the next quote come; it must outlive the trade
+    for (const side of ['buy', 'sell'] as const) {
+      const t = this.tests[side]
+      if (t.ok || t.tries >= 3) continue
+      // The trader's buy takes the hook's ask; a sell hits its bid.
+      const posted = (Number(side === 'buy' ? c.askLeft : c.bidLeft) / 1e18) * fair
+      if (posted < 0.1) {
+        t.result = `waiting for the hook to quote ${side === 'buy' ? 'an ask' : 'a bid'}`
+        continue
+      }
+      const usd = Math.floor(Math.min(PROP.testTradeUsd, posted * 0.9) * 100) / 100
+      this.testing = true
+      t.tries++
+      try {
+        const r = (await propammAdmin(this, 'propammTestTrade', { side, usd, send: true })) as { txs?: string[]; plan?: { step: string }[] }
+        const hashes = (r.txs ?? []).map((u) => u.split('/tx/').pop()!.toLowerCase())
+        for (const h of hashes) this.testTxs.add(h)
+        for (const f of this.book.recent) if (this.testTxs.has(f.ref.toLowerCase())) f.test = true
+        t.ok = true
+        t.result = `${r.plan?.at(-1)?.step ?? side} · ${r.txs?.at(-1) ?? ''}`
+        console.log(`[propamm] test trade: ${t.result}`)
+        this.ok('test trade')
+      } catch (e) {
+        t.result = `failed: ${(e as Error).message?.split('\n')[0]}`
+        this.fail('test trade', e)
+      } finally {
+        this.testing = false
+      }
+      return // one side per pass, each on a fresh quote
+    }
   }
 
   /** PROPAMM_MODE=live with no hook yet: deploy and fund one, once, when the treasury can pay. */
@@ -610,6 +655,11 @@ export class PropAmm {
     if (op) {
       const gas = (Number(await pub.getBalance({ address: op.address })) / 1e18) * (fair || 0)
       items.push({ label: 'Operator has gas', ok: gas >= PROP.operatorGasUsd / 3, detail: `${usd2(gas)} · refilled from the treasury in live mode` })
+    }
+    if (this.mode === 'live' && PROP.testTradeUsd) {
+      const t = this.tests
+      const line = (s: 'buy' | 'sell') => `${s === 'buy' ? 'Buy' : 'Sell'}: ${t[s].result ?? 'waiting for a fresh quote'}`
+      items.push({ label: `Test trades ($${PROP.testTradeUsd} through the Universal Router)`, ok: !!t.buy.ok && !!t.sell.ok, optional: true, detail: `${line('buy')} · ${line('sell')}` })
     }
     items.push({ label: 'Mode set to live', ok: this.mode === 'live', detail: this.mode === 'live' ? 'live' : PROP.mode === 'live' ? (this.errors.get('setup') ?? 'waiting') : 'set PROPAMM_MODE=live' })
     items.push({ label: 'Storage kept across deploys', ok: !onRailway || !!volume, optional: true, detail: !onRailway ? 'local disk' : volume ? `volume at ${volume}` : 'no volume: the dashboard history resets on each deploy (funds and keys are not affected)' })
@@ -765,7 +815,8 @@ export class PropAmm {
         const native = Number(a0 < 0n ? -a0 : a0) / 10 ** D0
         const usd = Number(a1 < 0n ? -a1 : a1) / 10 ** D1
         const t = timeOf(l.blockNumber!)
-        if (native > 0) this.record({ t, side: a0 < 0n ? 'buy' : 'sell', native, usd, price: usd / native, fair: this.fairAt(t / 1000) || this.fair(), ref: l.transactionHash ?? '' })
+        const ref = l.transactionHash ?? ''
+        if (native > 0) this.record({ t, side: a0 < 0n ? 'buy' : 'sell', native, usd, price: usd / native, fair: this.fairAt(t / 1000) || this.fair(), ref, ...(this.testTxs.has(ref.toLowerCase()) ? { test: true } : {}) })
       } else if ((ev.eventName === 'Deposited' || ev.eventName === 'Withdrawn') && (this.book.start.native || this.book.start.stable || this.book.fills)) {
         // Before the first read of the hook the starting inventory is unknown; that read includes it.
         const sign = ev.eventName === 'Deposited' ? 1 : -1

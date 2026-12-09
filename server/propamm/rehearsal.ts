@@ -117,6 +117,7 @@ Object.assign(process.env, {
   DATA_DIR: dataDir,
   PROPAMM_MODE: 'live',
   PROPAMM_AUTO_DEPLOY: AUTO ? 'true' : 'false',
+  PROPAMM_TEST_TRADE_USD: AUTO ? '1' : '0',
   PROPAMM_HOOK: '',
   PROPAMM_OPERATOR_KEY: '',
 })
@@ -263,16 +264,24 @@ if (AUTO) {
   const want = Math.min(PROP.maxLossUsd, Math.max(1, (book * PROP.maxLossPct) / 100))
   check(`24-hour loss limit is ${PROP.maxLossPct}% of the book, at most ${usd(PROP.maxLossUsd)}`, Math.abs(amm.view().config.maxLossUsd - want) < 0.01, `${usd(amm.view().config.maxLossUsd)} of ${usd(book)}`)
 
-  section('A4. A trader buys from the posted ask')
+  section('A4. Test trades: the treasury buys and sells $1 with its hook through the Universal Router')
+  const testItem = () => amm.view().readiness.find((r: { label: string }) => r.label.startsWith('Test trades'))
+  await until('bought from the ask and sold to the bid', () => !!testItem()?.ok, 150_000)
+  console.log(`       ${testItem()?.detail}`)
+  await until('both booked as test fills', () => amm.view().recent.filter((f: { test?: boolean }) => f.test).length === 2)
+  const [t0, t1] = (await hookRead('inventory')) as [bigint, bigint]
+  check('the hook gained the spread', (Number(t0) / 1e18) * amm.fair() + Number(t1) / 10 ** D1 >= book - 0.05, usd((Number(t0) / 1e18) * amm.fair() + Number(t1) / 10 ** D1))
+
+  section('A5. A trader buys from the posted ask')
   const KEY = poolKey(hookAddr, ADDR.stable)
   await approveTrader()
   const buyIn = BigInt(2 * 10 ** D1)
   const out = await quoteOut(KEY, false, buyIn)
   const rc = await sendTx(swapTx(KEY, false, buyIn, (out * 99n) / 100n))
   check('trader buys with $2', rc.status === 'success', `got ${usd((Number(out) / 1e18) * amm.fair())} of the coin`)
-  await until('the fill is booked at our ask', () => amm.view().fills === 1 && amm.view().recent[0]?.side === 'buy' && amm.view().recent[0].price > amm.fair())
+  await until('the fill is booked at our ask', () => amm.view().recent.some((f: { ref: string; side: string; price: number; test?: boolean }) => f.ref === rc.transactionHash && f.side === 'buy' && !f.test && f.price > amm.fair()))
 
-  section('A5. Emptied by hand, it is never refilled')
+  section('A6. Emptied by hand, it is never refilled')
   const w = await admin(amm, 'propammWithdraw', { send: true })
   check('withdrawn', w.sent === true, w.plan.map((p: any) => p.step).join(', '))
   await until('the quoter halts with no inventory', () => amm.status === 'halted' && /no inventory/.test(amm.reason))

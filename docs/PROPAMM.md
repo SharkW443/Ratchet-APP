@@ -17,9 +17,10 @@ Every variable also takes a chain suffix that wins over the bare name: `PROPAMM_
 In live mode with no hook, the server deploys and funds one by itself, once, as soon as the treasury can pay:
 
 - **When.** Checked every minute. It needs a fresh Binance price and, beyond the agent's gas reserve and the deploy's gas, at least $5 to move. Until then the dashboard's "Going live" list says "waiting for funds" and names the treasury.
-- **How much.** Up to `PROPAMM_AUTO_FUND_USD` of each currency: $10 on Robinhood Chain (that treasury also funds the LP agent) and $250 on Elysium. It also sends `PROPAMM_OPERATOR_GAS_USD` of gas to the operator. A side the treasury does not hold stays empty, and the quote is then one-sided.
+- **How much.** Up to `PROPAMM_AUTO_FUND_USD` of each currency: $10 on Robinhood Chain (that treasury also funds the LP agent) and $20 on Elysium, small while it is being tested. It also sends `PROPAMM_OPERATOR_GAS_USD` of gas to the operator. A side the treasury does not hold stays empty, and the quote is then one-sided.
 - **Quote lifetime.** The hook is deployed with 60 s quotes (`PROPAMM_AUTO_MAX_AGE`), re-posted 10 s before they expire or when the price moves `PROPAMM_PUSH_BPS`, so a small book does not spend its edge on gas.
 - **Once only.** An existing hook is never funded automatically, even after it is emptied. Refill it with `propammFund`.
+- **Test trades.** Once live, after every start, the treasury buys about $1 from the hook's ask and sells about $1 to its bid through Uniswap's Universal Router: the path a real trader takes. If the treasury has no stablecoin, it first swaps about $1.25 of the gas coin for some in the chain's public v4 pool. The spread it pays lands in the hook, which the treasury owns, so only gas is spent (cents). Each side waits for a fresh quote that has at least 30 s left. The fills show as "test" on the dashboard, and the "Going live" list shows the transactions. `PROPAMM_TEST_TRADE_USD=0` turns them off; `propammTestTrade` with `side` (`buy` or `sell`) and `usd` (at most 5) runs one by hand.
 - **Switch.** The quoter restarts live on its own once the hook is funded. `PROPAMM_AUTO_DEPLOY=false` turns this off and leaves the manual steps below.
 
 ## Safety
@@ -49,7 +50,7 @@ The server:
 |---|---|
 | `CHAIN=robinhood npm run propamm-hooktest` | The contract on a simulated copy of the chain (`eth_simulateV1`): deployment, access control, fills in all four directions, quote age, pause and cancel, withdrawals, Uniswap's V4Quoter and Universal Router. 132 checks on each chain. |
 | `FORK_URL=http://127.0.0.1:8545 CHAIN=robinhood npm run propamm-rehearsal` | The whole live cycle on a local fork with the real admin actions and quoter. It covers deploy, fund, quoting, router trades booked as fills, the price-jump wait, pause, a restart with no stored files, gas top-up, the revert breaker, withdrawal and shutdown. 44 checks on each chain. Start the fork first, for example `npx hardhat node --fork https://rpc.mainnet.chain.robinhood.com` (any fork that answers `hardhat_setBalance` and `hardhat_setStorageAt`). |
-| `… npm run propamm-rehearsal -- --auto` | Automatic activation on the fork: an empty treasury waits for funds, then deploys and funds the hook within the caps, goes live, books a fill, and is not refilled after a withdrawal. On Robinhood Chain it funds the coin only, like the live treasury. 24 checks on each chain. |
+| `… npm run propamm-rehearsal -- --auto` | Automatic activation on the fork: an empty treasury waits for funds, then deploys and funds the hook within the caps, goes live, makes its two test trades, books a trader's fill, and is not refilled after a withdrawal. On Robinhood Chain it funds the coin only, like the live treasury, so the test buy first gets stablecoin from the public pool. 27 checks on each chain. |
 | `CHAIN=robinhood npm run propamm-test -- 4` | Backtest: replays the last 4 hours of real swaps against simulated quotes. It sweeps the spread, the volatility widening and the re-quote threshold, and reports net dollars a day after hedging and gas. `PROPAMM_CACHE=file` reuses the loaded data. |
 | `CHAIN=robinhood npm run propamm-shadow` | Shadow mode on its own, printing a status line every 10 s. |
 
@@ -99,7 +100,8 @@ Stopping:
 |---|---|---|
 | `PROPAMM_MODE` | `live` | `off`, `shadow` or `live`. |
 | `PROPAMM_AUTO_DEPLOY` | `true` | Deploy and fund a hook automatically in live mode. |
-| `PROPAMM_AUTO_FUND_USD` | 10 Robinhood · 250 Elysium | Most dollars of each currency the automatic funding moves. |
+| `PROPAMM_AUTO_FUND_USD` | 10 Robinhood · 20 Elysium | Most dollars of each currency the automatic funding moves. |
+| `PROPAMM_TEST_TRADE_USD` | 1 | Size of the test buy and sell after each live start (0 turns them off, at most 5). |
 | `PROPAMM_AUTO_MAX_AGE` | 60 | Quote lifetime written to an automatically deployed hook. |
 | `PROPAMM_HOOK` | found automatically | The hook address, if you want to pin it. |
 | `PROPAMM_OPERATOR_KEY` | derived from the treasury key | A separate operator key, if you prefer one (then run `propammSetOperator`). |

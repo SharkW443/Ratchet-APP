@@ -2,7 +2,18 @@
 
 The Indexes page (`/#/indexes`) lets anyone launch an **index token** from their own wallet, on Robinhood Chain or Elysium. An index token is one ERC20 that trades in one Uniswap v4 pool per asset of the index. Every trade in those pools pays a fee in the asset, and the fee is shared with the token's holders.
 
-**Status: written and tested, not deployed.** Until the launcher is deployed on a chain, the pages say the launchpad opens soon there. The server finds it by itself once it is: the launcher's address follows from the treasury address, so no variable has to be set.
+**Status: live on both chains.** Deployed from each chain's treasury on 2026-12-09.
+
+| | Robinhood Chain | Elysium |
+|---|---|---|
+| Launcher (v4 hook) | [`0x200d4Df847203762e390D55078adae4a5C8C6acC`](https://robinhoodchain.blockscout.com/address/0x200d4Df847203762e390D55078adae4a5C8C6acC) | [`0xdFF1392eC5EA2fE39BD6CBAEd7ED1934647E6aCC`](https://elyscan.live/address/0xdFF1392eC5EA2fE39BD6CBAEd7ED1934647E6aCC) |
+| Index token factory | `0xEB90621A617eAf245267B0Ec2C87a9a10DB01d04` | `0xEB90621A617eAf245267B0Ec2C87a9a10DB01d04` |
+| Owner and fee treasury | `0x0fc06eAC1eA156A56d3018bf59b6a408e9642844` | `0x0736eBC48D32EECC3126B614528b1D5E59b5770a` |
+| Deploy block | 134079251 | 21031886 |
+| Assets allowed | ETH, USDG | HYPE, USDC |
+| Terms | 1% fee, 30% of it to the protocol, no creation fee | same |
+
+The server finds each launcher by itself: its address follows from the treasury address, so no variable has to be set.
 
 ## How an index works
 

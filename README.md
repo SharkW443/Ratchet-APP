@@ -9,7 +9,7 @@ An AI agent that provides liquidity to new tokens on **Robinhood Chain** and **E
 - **The server** (`server/index.ts`, `server/hub.ts`) starts the chain processes and merges their state into `/api/state`. It also serves the dashboard and relays the chat.
 - **The dashboard** (`src/`) shows that state. It has an "Ask the agent" chat that answers from it with read-only tools.
 - **Explore** (`server/pools/`, `/#/explore`) is a pool finder for both chains. It lists every pool that traded in the last 24 hours, replays liquidity ranges over each pool's real swaps, and shows the Bellows Picks. Visitors can deposit and withdraw from their own wallet. See [docs/POOLS.md](docs/POOLS.md).
-- **Indexes** (`contracts/BellowsIndex.sol`, `server/indexes/`, `/#/indexes`) is a launchpad for index tokens: one token, one Uniswap v4 pool per asset, locked liquidity, and a 1% fee shared with holders. Written and tested; not deployed yet. See [docs/INDEXES.md](docs/INDEXES.md).
+- **Indexes** (`contracts/BellowsIndex.sol`, `server/indexes/`, `/#/indexes`) is a launchpad for index tokens: one token, one Uniswap v4 pool per asset, locked liquidity, and a 1% fee shared with holders. Live on Robinhood Chain and Elysium. See [docs/INDEXES.md](docs/INDEXES.md).
 
 ## Modes
 
@@ -165,7 +165,7 @@ Anyone can launch an index token from their wallet: 2 to 5 reviewed assets with 
 - **Trading.** Visitors buy and sell from their wallet through the Universal Router, with an exact quote and a simulation first.
 - **Chat.** The agent can list indexes and read one.
 
-**Status: not deployed.** The contracts pass 118 simulated checks against the real PoolManager on both chains, plus an end-to-end run of the site's own transactions on a local fork. Deploying is an admin action from the treasury (`indexDeploy`, simulated unless `send: true`). It is done only with the owner's go-ahead. Details, tests and the deploy steps are in [docs/INDEXES.md](docs/INDEXES.md).
+**Status: live on both chains** (launcher `0x200d4Df847203762e390D55078adae4a5C8C6acC` on Robinhood Chain, `0xdFF1392eC5EA2fE39BD6CBAEd7ED1934647E6aCC` on Elysium). The contracts pass 118 simulated checks against the real PoolManager on both chains, plus an end-to-end run of the site's own transactions on a local fork. Owner actions (`indexAsset`, `indexTerms`, `indexPause`, `indexClaimProtocol`) run from the treasury, simulated unless `send: true`. Details, tests and the deploy steps are in [docs/INDEXES.md](docs/INDEXES.md).
 
 ## Develop
 

@@ -14,16 +14,16 @@ const addr = (v: string | undefined) => (v && /^0x[0-9a-fA-F]{40}$/.test(v.trim(
 
 export type ChainKey = 'robinhood' | 'elysium'
 const chain: ChainKey = env.CHAIN === 'elysium' ? 'elysium' : 'robinhood'
-/** The chain $RATCH trades on; buybacks run there only. */
-const ratchChain: ChainKey = env.RATCH_CHAIN === 'elysium' ? 'elysium' : 'robinhood'
+/** The chain $BELLOWS trades on; buybacks run there only. */
+const bellowsChain: ChainKey = env.BELLOWS_CHAIN === 'elysium' ? 'elysium' : 'robinhood'
 const suffix = '_' + chain.toUpperCase()
 /** This chain's value if set, else the shared one. */
 const pick = (name: string) => env[name + suffix] ?? env[name]
-const onRatchChain = chain === ratchChain
+const onBellowsChain = chain === bellowsChain
 
 export const CONFIG = {
   chain,
-  ratchChain,
+  bellowsChain,
   /** RPC_URL_ROBINHOOD / RPC_URL_ELYSIUM; the bare RPC_URL is read for Robinhood Chain only. */
   rpcUrl: env['RPC_URL' + suffix] || (chain === 'robinhood' ? env.RPC_URL : undefined) || '',
   /** Requests per second to the RPC. Public endpoints allow little; a paid RPC can take 25+. */
@@ -42,9 +42,9 @@ export const CONFIG = {
   /** Native coin always left in the wallet for gas (ETH on Robinhood Chain, HYPE on Elysium). */
   gasReserveEth: num(pick('GAS_RESERVE'), chain === 'elysium' ? 0.05 : 0.002),
   maxSlippagePct: num(pick('MAX_SLIPPAGE_PCT'), 3),
-  ratchAddress: onRatchChain ? addr(env.RATCH_ADDRESS) : undefined,
-  /** Optional: the RATCH pool id, if it should not be discovered automatically. */
-  ratchPoolId: onRatchChain && env.RATCH_POOL_ID && /^0x[0-9a-fA-F]{64}$/.test(env.RATCH_POOL_ID) ? (env.RATCH_POOL_ID as `0x${string}`) : undefined,
+  bellowsAddress: onBellowsChain ? addr(env.BELLOWS_ADDRESS) : undefined,
+  /** Optional: the BELLOWS pool id, if it should not be discovered automatically. */
+  bellowsPoolId: onBellowsChain && env.BELLOWS_POOL_ID && /^0x[0-9a-fA-F]{64}$/.test(env.BELLOWS_POOL_ID) ? (env.BELLOWS_POOL_ID as `0x${string}`) : undefined,
   buybackMinEth: num(env.BUYBACK_MIN_ETH, 0.002),
   buybackEveryHours: num(env.BUYBACK_EVERY_HOURS, 4),
   adminToken: env.ADMIN_TOKEN || '',

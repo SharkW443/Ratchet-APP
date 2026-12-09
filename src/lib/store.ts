@@ -11,7 +11,7 @@ function emptyWorld(): World {
   const now = Date.now()
   return {
     now, startedAt: now, tokens: {}, tokenOrder: [], positions: {}, positionOrder: [], buybacks: [], events: [],
-    treasury: { startUsd: 0, idleUsd: 0 }, ratch: { supply0: 0, burned: 0, price: 0, L: 0, history: [] }, feeHours: {},
+    treasury: { startUsd: 0, idleUsd: 0 }, bellows: { supply0: 0, burned: 0, price: 0, L: 0, history: [] }, feeHours: {},
     scanned: 0, candidates: 0, rejectedByGate: 0, rejectedByScore: 0, rejectedByLiquidity: 0, rejectedByCapacity: 0,
     pairsChecked: 0, lastCollect: now, cycle: 0, seq: 0,
   }

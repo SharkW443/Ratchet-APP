@@ -164,7 +164,7 @@ export function AgentChat() {
           tone: 'error',
           text:
             msg === 'offline'
-              ? 'The chat needs the Ratchet server, which holds the Claude API key. This preview is static, so it cannot reach it. Run the app with `npm run server` (see the README) to talk to the agent.'
+              ? 'The chat needs the Bellows server, which holds the Claude API key. This preview is static, so it cannot reach it. Run the app with `npm run server` (see the README) to talk to the agent.'
               : msg === 'no_key'
                 ? 'The server is running but has no Anthropic credentials. Set ANTHROPIC_API_KEY (or run `ant auth login`) and restart it.'
                 : `The agent could not answer: ${msg}`,

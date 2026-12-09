@@ -128,7 +128,7 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
         new_entries_paused: w.live?.paused ?? null,
         caps_usd: w.live?.caps ?? null,
         fee_vault_usd: w.live ? r2(w.live.feeVaultUsd) : null,
-        ratch_address: w.live?.ratchAddress ?? null,
+        bellows_address: w.live?.bellowsAddress ?? null,
         treasury_usd: r2(treasury),
         treasury_start_usd: w.treasury.startUsd,
         deployed_usd: r2(deployedUsd(w)),
@@ -136,10 +136,10 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
         fees_24h_usd: r2(feesSince(w, w.now - DAY)),
         fees_all_time_usd: r2(totalFees(w)),
         fees_waiting_for_next_buyback_usd: r2(pendingFees(w)),
-        ratch_bought_back_usd: r2(boughtBackUsd(w)),
-        ratch_burned: Math.round(w.ratch.burned),
-        ratch_burned_pct_of_supply: r2((w.ratch.burned / w.ratch.supply0) * 100),
-        ratch_price_usd: w.ratch.price,
+        bellows_bought_back_usd: r2(boughtBackUsd(w)),
+        bellows_burned: Math.round(w.bellows.burned),
+        bellows_burned_pct_of_supply: r2((w.bellows.burned / w.bellows.supply0) * 100),
+        bellows_price_usd: w.bellows.price,
         positions: { join: count((p) => p.strategy === 'range' && p.kind === 'join'), create: count((p) => p.kind === 'create'), upOnly: count((p) => p.strategy === 'upOnly') },
         funnel: {
           contracts_seen: w.scanned,
@@ -246,7 +246,7 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
       return JSON.stringify({ gates: GATES, factors: FACTORS, rules: POLICY, chains: CHAINS })
     case 'list_buybacks':
       return JSON.stringify({
-        buybacks: w.buybacks.slice(0, clampLimit(input.limit, 30)).map((b) => ({ at: iso(b.t), usd: r2(b.usd), ratch_burned: Math.round(b.ratch), avg_price_usd: b.price, pools: b.positions, tx: b.tx })),
+        buybacks: w.buybacks.slice(0, clampLimit(input.limit, 30)).map((b) => ({ at: iso(b.t), usd: r2(b.usd), bellows_burned: Math.round(b.bellows), avg_price_usd: b.price, pools: b.positions, tx: b.tx })),
       })
     default:
       return JSON.stringify({ error: `Unknown tool ${name}` })

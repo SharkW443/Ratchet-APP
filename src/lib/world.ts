@@ -156,7 +156,7 @@ export interface Buyback {
   id: string
   t: number
   usd: number
-  ratch: number
+  bellows: number
   price: number
   positions: number
   tx: string
@@ -182,8 +182,8 @@ export interface LiveInfo {
   /** Gas coin: ETH or HYPE. */
   native: string
   explorer: string
-  /** $RATCH trades on this chain; on the others fees wait for the bridge. */
-  ratchChain: boolean
+  /** $BELLOWS trades on this chain; on the others fees wait for the bridge. */
+  bellowsChain: boolean
   /** Every chain's own status, when more than one runs. */
   chains?: LiveInfo[]
   mode: 'live' | 'paper'
@@ -191,13 +191,13 @@ export interface LiveInfo {
   wallet: string | null
   walletEth: number
   ethUsd: number
-  /** Fees waiting for the next RATCH buyback. */
+  /** Fees waiting for the next BELLOWS buyback. */
   feeVaultEth: number
   feeVaultUsd: number
   paperEth: number
   caps: { totalUsd: number; positionUsd: number }
-  ratchAddress: string | null
-  ratchPool: string | null
+  bellowsAddress: string | null
+  bellowsPool: string | null
   review: boolean
   lastTickAt: number
   lastTickMs: number
@@ -219,7 +219,7 @@ export interface World {
   buybacks: Buyback[]
   events: AgentEvent[]
   treasury: { startUsd: number; idleUsd: number }
-  ratch: { supply0: number; burned: number; price: number; L: number; history: { t: number; p: number; burned: number }[] }
+  bellows: { supply0: number; burned: number; price: number; L: number; history: { t: number; p: number; burned: number }[] }
   /** Fees earned per hour bucket (key: hour index since epoch). */
   feeHours: Record<number, number>
   scanned: number
@@ -327,7 +327,7 @@ export function boughtBackUsd(w: World) {
   return w.buybacks.reduce((s, b) => s + b.usd, 0)
 }
 
-export const ratchSupply = (w: World) => w.ratch.supply0 - w.ratch.burned
+export const bellowsSupply = (w: World) => w.bellows.supply0 - w.bellows.burned
 
 const hourKey = (t: number) => Math.floor(t / HOUR)
 /** Days of fee history shown on the home page. */

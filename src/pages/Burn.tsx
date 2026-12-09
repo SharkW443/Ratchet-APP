@@ -5,24 +5,24 @@ import { LAUNCH_URL, LAUNCH_VENUE, TOKEN } from '../lib/config'
 import { fmtDateTime, fmtNum, fmtPrice, fmtUsd, shortAddr, timeAgo } from '../lib/format'
 import { POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
-import { DAY, ratchSupply } from '../lib/world'
+import { DAY, bellowsSupply } from '../lib/world'
 
 const BURN_ADDRESS = '0x000000000000000000000000000000000000dEaD'
 
 export function Burn() {
   const { w, v } = useWorld()
   const [shown, setShown] = useState(15)
-  const r = w.ratch
+  const r = w.bellows
   const supply = useMemo(() => r.history.map((h) => ({ t: h.t, v: r.supply0 - h.burned })), [r, v])
   const price = useMemo(() => r.history.map((h) => ({ t: h.t, v: h.p })), [r, v])
   const week = w.buybacks.filter((b) => b.t >= w.now - 7 * DAY)
-  const weekBurn = week.reduce((s, b) => s + b.ratch, 0)
+  const weekBurn = week.reduce((s, b) => s + b.bellows, 0)
   const total = w.buybacks.reduce((s, b) => s + b.usd, 0)
 
   return (
     <div>
-      <PageHead eyebrow={`$${TOKEN}`} title={<>Fees in, {TOKEN} out. Burned for good.</>}>
-        Every few hours the agent collects what its pools earned, buys {TOKEN} on the open market and sends it to the burn address. There is no team allocation from fees and nothing is held back: the more volume the pools see, the faster supply shrinks.
+      <PageHead eyebrow={`$${TOKEN}`} title={<>Fees in, ${TOKEN} out. Burned for good.</>}>
+        Every few hours the agent collects what its pools earned, buys ${TOKEN} on the open market and sends it to the burn address. There is no team allocation from fees and nothing is held back: the more volume the pools see, the faster supply shrinks.
       </PageHead>
 
       <div className="grid gap-3 lg:grid-cols-[1fr_1.6fr]">
@@ -33,7 +33,7 @@ export function Burn() {
               ${TOKEN} launches on {LAUNCH_VENUE}
             </p>
             <p className="mt-3 text-[14px] leading-relaxed text-muted">
-              Fair launch on {LAUNCH_VENUE}. {w.live?.ratchAddress ? <>Contract <button className="underline underline-offset-2" onClick={() => copy(w.live!.ratchAddress!, 'Contract address')}>{shortAddr(w.live.ratchAddress)}</button>. Supply, burns and price on this page are read from Robinhood Chain.</> : <>The contract address will be posted here and on X at launch; until then, any {TOKEN} you see elsewhere is not ours. Until then the agent keeps every fee in its vault ({fmtUsd(w.live?.feeVaultUsd ?? 0)} so far) for the first buyback.</>}{' '}
+              Fair launch on {LAUNCH_VENUE}. {w.live?.bellowsAddress ? <>Contract <button className="underline underline-offset-2" onClick={() => copy(w.live!.bellowsAddress!, 'Contract address')}>{shortAddr(w.live.bellowsAddress)}</button>. Supply, burns and price on this page are read from Robinhood Chain.</> : <>The contract address will be posted here and on X at launch; until then, any ${TOKEN} you see elsewhere is not ours. Until then the agent keeps every fee in its vault ({fmtUsd(w.live?.feeVaultUsd ?? 0)} so far) for the first buyback.</>}{' '}
               Fees earned on Elysium are paid in HYPE; they are bridged to Robinhood Chain and burn there with the next buyback.
               {(w.live?.chains?.length ?? 0) > 1 && (
                 <span className="mt-2 block">
@@ -41,7 +41,7 @@ export function Burn() {
                   {w.live!.chains!
                     // paper vaults hold simulated fees: list them only while no chain is live
                     .filter((c, _, all) => c.mode === 'live' || !all.some((x) => x.mode === 'live'))
-                    .map((c) => `${c.chainName} ${fmtUsd(c.feeVaultUsd)}${c.ratchChain ? '' : ' (for the bridge)'}`)
+                    .map((c) => `${c.chainName} ${fmtUsd(c.feeVaultUsd)}${c.bellowsChain ? '' : ' (for the bridge)'}`)
                     .join(' · ')}
                 </span>
               )}
@@ -61,18 +61,18 @@ export function Burn() {
           </div>
         </div>
         <div className="grid grid-cols-2 gap-3">
-          <Stat label={`${TOKEN} burned`} value={fmtNum(r.burned, 2)} sub={r.supply0 ? `${((r.burned / r.supply0) * 100).toFixed(2)}% of the supply` : 'starts at launch'} accent />
+          <Stat label={`$${TOKEN} burned`} value={fmtNum(r.burned, 2)} sub={r.supply0 ? `${((r.burned / r.supply0) * 100).toFixed(2)}% of the supply` : 'starts at launch'} accent />
           <Stat label="Spent on buybacks" value={fmtUsd(total)} sub={`${w.buybacks.length} buybacks`} />
-          <Stat label="Supply now" value={fmtNum(ratchSupply(w), 2)} sub={`from ${fmtNum(r.supply0, 0)}`} />
+          <Stat label="Supply now" value={fmtNum(bellowsSupply(w), 2)} sub={`from ${fmtNum(r.supply0, 0)}`} />
           <Stat label="Burned, last 7 days" value={fmtNum(weekBurn, 2)} sub={`${fmtUsd(week.reduce((s, b) => s + b.usd, 0))} of fees`} />
         </div>
       </div>
 
       <div className="mt-3 grid gap-3 lg:grid-cols-2">
-        <Card title={`${TOKEN} supply`} right={<span className="label">only goes down</span>}>
+        <Card title={`$${TOKEN} supply`} right={<span className="label">only goes down</span>}>
           <LineChart data={supply} fmt={(n) => fmtNum(n, 1)} label="Supply" height={240} />
         </Card>
-        <Card title={`${TOKEN} price`} right={<span className="label">{r.price ? fmtPrice(r.price) : 'after launch'}</span>}>
+        <Card title={`$${TOKEN} price`} right={<span className="label">{r.price ? fmtPrice(r.price) : 'after launch'}</span>}>
           <LineChart data={price} fmt={fmtPrice} label="Price" height={240} color="var(--color-ink)" />
         </Card>
       </div>
@@ -84,7 +84,7 @@ export function Burn() {
               <tr className="label text-left">
                 <th className="px-5 py-2.5 font-normal">When</th>
                 <th className="px-3 py-2.5 text-right font-normal">Fees spent</th>
-                <th className="px-3 py-2.5 text-right font-normal">{TOKEN} burned</th>
+                <th className="px-3 py-2.5 text-right font-normal">${TOKEN} burned</th>
                 <th className="px-3 py-2.5 text-right font-normal">Avg price</th>
                 <th className="px-3 py-2.5 text-right font-normal">From pools</th>
                 <th className="px-5 py-2.5 text-right font-normal">Tx</th>
@@ -97,7 +97,7 @@ export function Burn() {
                     {timeAgo(b.t, w.now)}
                   </td>
                   <td className="num px-3 py-2.5 text-right">{fmtUsd(b.usd, { compact: false })}</td>
-                  <td className="num px-3 py-2.5 text-right text-accent">{fmtNum(b.ratch, 2)}</td>
+                  <td className="num px-3 py-2.5 text-right text-accent">{fmtNum(b.bellows, 2)}</td>
                   <td className="num px-3 py-2.5 text-right">{fmtPrice(b.price)}</td>
                   <td className="num px-3 py-2.5 text-right">{b.positions}</td>
                   <td className="px-5 py-2.5 text-right">

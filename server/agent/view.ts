@@ -32,8 +32,8 @@ export interface LiveInfo {
   /** Gas coin of the chain: ETH or HYPE. */
   native: string
   explorer: string
-  /** RATCH trades on this chain; elsewhere fees wait for the bridge. */
-  ratchChain: boolean
+  /** BELLOWS trades on this chain; elsewhere fees wait for the bridge. */
+  bellowsChain: boolean
   mode: 'live' | 'paper'
   paused: boolean
   wallet: string | null
@@ -43,8 +43,8 @@ export interface LiveInfo {
   feeVaultUsd: number
   paperEth: number
   caps: { totalUsd: number; positionUsd: number }
-  ratchAddress: string | null
-  ratchPool: string | null
+  bellowsAddress: string | null
+  bellowsPool: string | null
   review: boolean
   lastTickAt: number
   lastTickMs: number
@@ -127,18 +127,18 @@ export function buildWorld(): LiveWorld {
   const events: AgentEvent[] = kept
     .sort((a, b) => b.t - a.t)
     .map((e) => ({ ...e, id: pid(String(e.id)), tokenId: e.tokenId ? tid(e.tokenId) : undefined, positionId: e.positionId ? pid(e.positionId) : undefined, chain: CH }))
-  const buybacks: Buyback[] = [...st.buybacks].reverse().map((b) => ({ id: pid(b.id), t: b.t, usd: b.usd, ratch: b.ratch, price: b.price, positions: b.positions, tx: b.tx }))
+  const buybacks: Buyback[] = [...st.buybacks].reverse().map((b) => ({ id: pid(b.id), t: b.t, usd: b.usd, bellows: b.bellows, price: b.price, positions: b.positions, tx: b.tx }))
   const feeEth = Number(BigInt(st.feeEth)) / 1e18
   const balEth = isLive() ? Number(agent.walletWei) / 1e18 : Number(BigInt(st.paperEth)) / 1e18
   const idleEth = Math.max(0, balEth - feeEth)
-  const r = st.ratch
+  const r = st.bellows
   return {
     now: Date.now(),
     startedAt: st.startedAt,
     tokens, tokenOrder, positions, positionOrder: st.positionOrder.map(pid).filter((id) => positions[id]),
     buybacks, events,
     treasury: { startUsd: st.startUsd, idleUsd: idleEth * E },
-    ratch: { supply0: r?.supply ?? 0, burned: r?.burned ?? 0, price: r?.price ?? 0, L: 0, history: r?.history ?? [] },
+    bellows: { supply0: r?.supply ?? 0, burned: r?.burned ?? 0, price: r?.price ?? 0, L: 0, history: r?.history ?? [] },
     feeHours: st.feeHours,
     // pools that reached a verdict, so each funnel step is a subset of the one above
     scanned: st.counters.scanned,
@@ -151,7 +151,7 @@ export function buildWorld(): LiveWorld {
       chainName: NET.name,
       native: NET.native,
       explorer: NET.explorer,
-      ratchChain: CONFIG.chain === CONFIG.ratchChain,
+      bellowsChain: CONFIG.chain === CONFIG.bellowsChain,
       mode: isLive() ? 'live' : 'paper',
       paused: st.paused,
       wallet: treasury?.address ?? null,
@@ -161,8 +161,8 @@ export function buildWorld(): LiveWorld {
       feeVaultUsd: feeEth * E,
       paperEth: isLive() ? 0 : balEth,
       caps: { totalUsd: CONFIG.maxTotalUsd, positionUsd: CONFIG.maxPositionUsd },
-      ratchAddress: CONFIG.ratchAddress ?? null,
-      ratchPool: r?.poolId ?? null,
+      bellowsAddress: CONFIG.bellowsAddress ?? null,
+      bellowsPool: r?.poolId ?? null,
       review: CONFIG.review,
       lastTickAt: agent.lastTickAt,
       lastTickMs: agent.lastTickMs,

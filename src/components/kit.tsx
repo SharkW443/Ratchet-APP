@@ -63,7 +63,7 @@ export function PageHead({ eyebrow, title, children }: { eyebrow: string; title:
   return (
     <div className="pb-8 pt-8 sm:pt-12">
       <p className="label">
-        Ratchet / <span className="text-accent">{eyebrow}</span>
+        Bellows / <span className="text-accent">{eyebrow}</span>
       </p>
       <h1 className="mt-4 max-w-[980px] font-display text-[44px] leading-[0.96] sm:text-[68px]">{title}</h1>
       {children && <div className="mt-5 max-w-[680px] text-[16px] leading-relaxed text-muted">{children}</div>}

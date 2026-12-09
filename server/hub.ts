@@ -10,7 +10,7 @@ export const CHAINS: ChainKey[] = (process.env.AGENT_CHAINS || 'robinhood,elysiu
   .split(',')
   .map((x) => x.trim().toLowerCase())
   .filter((x): x is ChainKey => (KNOWN as string[]).includes(x))
-const RATCH_CHAIN: ChainKey = process.env.RATCH_CHAIN === 'elysium' ? 'elysium' : 'robinhood'
+const BELLOWS_CHAIN: ChainKey = process.env.BELLOWS_CHAIN === 'elysium' ? 'elysium' : 'robinhood'
 const WORKER = fileURLToPath(new URL('./worker.ts', import.meta.url))
 
 interface Worker {
@@ -112,7 +112,7 @@ export function mergedWorld(): Obj {
   const ws = CHAINS.map((c) => workers.get(c)?.world).filter(Boolean) as Obj[]
   if (!ws.length) return { starting: true }
   if (ws.length === 1) return { ...ws[0], live: { ...ws[0].live, chains: [ws[0].live] } }
-  const ratchW = ws.find((w) => w.live?.chain === RATCH_CHAIN) ?? ws[0]
+  const bellowsW = ws.find((w) => w.live?.chain === BELLOWS_CHAIN) ?? ws[0]
   const lives = ws.map((w) => w.live)
   const anyLive = lives.some((l) => l.mode === 'live')
   // Once any chain trades real funds, the money figures (treasury, positions, fees, vault,
@@ -134,7 +134,7 @@ export function mergedWorld(): Obj {
     buybacks: money.flatMap((w) => w.buybacks).sort((a, b) => b.t - a.t),
     events: ws.flatMap((w) => w.events).sort((a, b) => b.t - a.t).slice(0, 900),
     treasury: { startUsd: sum(money.map((w) => w.treasury.startUsd || 0)), idleUsd: sum(money.map((w) => w.treasury.idleUsd || 0)) },
-    ratch: ratchW.ratch,
+    bellows: bellowsW.bellows,
     feeHours,
     scanned: sum(ws.map((w) => w.scanned)),
     candidates: sum(ws.map((w) => w.candidates)),
@@ -147,7 +147,7 @@ export function mergedWorld(): Obj {
     cycle: Math.max(...ws.map((w) => w.cycle || 0)),
     seq: 0,
     live: {
-      ...ratchW.live,
+      ...bellowsW.live,
       mode: anyLive ? 'live' : 'paper',
       paused: lives.every((l) => l.paused),
       feeVaultUsd: sum(moneyLives.map((l) => l.feeVaultUsd)),

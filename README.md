@@ -1,11 +1,11 @@
-# Ratchet
+# Bellows
 
-An AI agent that provides liquidity to new tokens on **Robinhood Chain** and **Elysium** with treasury capital. Every trading fee its positions earn buys back **$RATCH** and sends it to the burn address. Revenue comes from trading volume. Ratchet is not a launchpad.
+An AI agent that provides liquidity to new tokens on **Robinhood Chain** and **Elysium** with treasury capital. Every trading fee its positions earn buys back **$BELLOWS** and sends it to the burn address. Revenue comes from trading volume. Bellows is not a launchpad.
 
 - **The agent** (`server/agent/`) runs one process per chain (`server/worker.ts`).
   - It reads that chain's Uniswap v4 PoolManager block by block and screens every new pool.
   - It opens and closes positions and collects fees.
-  - On the $RATCH chain (Robinhood Chain), it also runs the buyback.
+  - On the $BELLOWS chain (Robinhood Chain), it also runs the buyback.
 - **The server** (`server/index.ts`, `server/hub.ts`) starts the chain processes and merges their state into `/api/state`. It also serves the dashboard and relays the chat.
 - **The dashboard** (`src/`) shows that state. It has an "Ask the agent" chat that answers from it with read-only tools.
 
@@ -39,7 +39,7 @@ The status bar on every page shows each chain's mode, caps and any refusal. Swit
 4. **Provide.** A launch-stage token with a score of 76 or more gets an up-only range: the agent buys a little supply and places it in rungs above the price, so the pool sells it into the gas coin as the price climbs. Other tokens get a two-sided range. Positions are sized by score, under hard dollar caps per chain.
 5. **Exit.** A position is closed on any of these: the launch liquidity is pulled, the price falls 70% under entry, the stop loss, a score under 45, volume under the floor, too long below the range, a fee yield under the floor, or no fill within 48h for up-only.
 6. **Burn.** Every 4 hours each chain collects its fees and sells any fee tokens for its gas coin.
-   - **Robinhood Chain:** the ETH buys $RATCH, which goes to `0x…dEaD` in the same transaction. Until `RATCH_ADDRESS` is set, fees wait in the fee vault and the first buyback spends all of it.
+   - **Robinhood Chain:** the ETH buys $BELLOWS, which goes to `0x…dEaD` in the same transaction. Until `BELLOWS_ADDRESS` is set, fees wait in the fee vault and the first buyback spends all of it.
    - **Elysium:** the HYPE fees wait in Elysium's fee vault, kept apart from the principal, until you bridge them (below).
 
 ## Deploy on Railway
@@ -52,7 +52,7 @@ The status bar on every page shows each chain's mode, caps and any refusal. Swit
 3. **Add a volume mounted at `/data`.** Each chain keeps its books in `/data/<chain>/`.
 4. **Set the variables** below. Never commit the private key or paste it anywhere else.
 5. **Deploy in paper mode first** (the default) and watch the decision feed. Then set `AGENT_MODE=live` (or one chain at a time with `AGENT_MODE_ROBINHOOD` / `AGENT_MODE_ELYSIUM`) and redeploy.
-6. **When $RATCH is live on QHooks**, set `RATCH_ADDRESS` and redeploy. First check the buyback against its real pool with `CHAIN=robinhood npm run buyback-test -- <RATCH address>`: it finds the pool the agent will use (QHooks hook included) and simulates one buy-and-burn, spending nothing.
+6. **When $BELLOWS is live on QHooks**, set `BELLOWS_ADDRESS` and redeploy. First check the buyback against its real pool with `CHAIN=robinhood npm run buyback-test -- <BELLOWS address>`: it finds the pool the agent will use (QHooks hook included) and simulates one buy-and-burn, spending nothing.
 
 ### Variables
 
@@ -69,8 +69,8 @@ A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIU
 | `MAX_TOTAL_USD` | | `2000` per chain | Hard cap on everything deployed on a chain. |
 | `MAX_POSITION_USD` | | `250` | Hard cap per position. |
 | `MIN_POSITION_USD` | | `10` on Robinhood Chain, `20` on Elysium | Smaller entries are skipped. |
-| `RATCH_ADDRESS` | after launch | — | $RATCH contract on Robinhood Chain. Buybacks start once it is set. |
-| `RATCH_POOL_ID` | | auto | v4 pool id to buy $RATCH in. By default it is the deepest pool found. |
+| `BELLOWS_ADDRESS` | after launch | — | $BELLOWS contract on Robinhood Chain. Buybacks start once it is set. |
+| `BELLOWS_POOL_ID` | | auto | v4 pool id to buy $BELLOWS in. By default it is the deepest pool found. |
 | `RPC_URL_ROBINHOOD` / `RPC_URL_ELYSIUM` | recommended | public RPCs | Dedicated RPCs. They must support `eth_simulateV1`. |
 | `RPC_RPS` | | `8` | Requests per second to each RPC. |
 | `PAUSED` | | `false` | Start with new entries paused. Exits and fee collection still run. |
@@ -107,7 +107,7 @@ curl -X POST https://YOUR-APP/api/admin -H "Authorization: Bearer $ADMIN_TOKEN" 
 
 ### Bridging Elysium fees to the burn
 
-Elysium fees are paid in HYPE and $RATCH trades on Robinhood Chain, so they cross a bridge by hand for now:
+Elysium fees are paid in HYPE and $BELLOWS trades on Robinhood Chain, so they cross a bridge by hand for now:
 
 1. **Read Elysium's fee vault**, either on the Burn page or under `live.chains` in `/api/state`.
 2. **Tell the agent you are taking that HYPE out,** so it does not count it as capital:
@@ -186,7 +186,7 @@ npm run typecheck
 
 ## Limits, plainly
 
-- Only hookless pools against the gas coin are traded. On Elysium, most launches (about 86% of new pools) run through a launchpad hook, and those are not traded yet. QHooks pools on Robinhood Chain are not traded either. $RATCH itself is bought in whatever pool it trades in, hooks included.
+- Only hookless pools against the gas coin are traded. On Elysium, most launches (about 86% of new pools) run through a launchpad hook, and those are not traded yet. QHooks pools on Robinhood Chain are not traded either. $BELLOWS itself is bought in whatever pool it trades in, hooks included.
 - Moving Elysium fees to the burn is manual: you bridge them and record each step.
 - Attention on X is not measured yet; that factor's weight is spread over the others.
 - Each chain's treasury is a hot key held by the server. The caps limit what is at stake; keep the wallet funded only up to them.

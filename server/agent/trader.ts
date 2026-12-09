@@ -262,16 +262,16 @@ export async function sellTokens(key: PoolKey, amount: bigint, paperEth: bigint)
   return { ok: true, eth: after - before + r.gasWei, hashes: r.hashes, gasWei: r.gasWei }
 }
 
-/** Buy RATCH with ETH and send it straight to the dead address in the same transaction. */
-export async function buyAndBurn(key: PoolKey, ratch: Address, ethIn: bigint, paperEth: bigint): Promise<{ ok: boolean; error?: string; burned: bigint; hashes: string[] }> {
-  const zeroForOne = key.currency1.toLowerCase() === ratch.toLowerCase()
+/** Buy BELLOWS with ETH and send it straight to the dead address in the same transaction. */
+export async function buyAndBurn(key: PoolKey, bellows: Address, ethIn: bigint, paperEth: bigint): Promise<{ ok: boolean; error?: string; burned: bigint; hashes: string[] }> {
+  const zeroForOne = key.currency1.toLowerCase() === bellows.toLowerCase()
   const wrapFirst = (zeroForOne ? key.currency0 : key.currency1).toLowerCase() === ADDR.weth.toLowerCase()
   const q = await quoteExactIn(key, zeroForOne, ethIn)
   const ex = new Exec(paperEth)
-  const before = await tokenBalance(ratch, DEAD)
-  const r = await ex.step([swapTx(key, zeroForOne, ethIn, slippageMin(q), { recipient: DEAD, wrapFirst })], [balanceOfCall(ratch, DEAD)])
+  const before = await tokenBalance(bellows, DEAD)
+  const r = await ex.step([swapTx(key, zeroForOne, ethIn, slippageMin(q), { recipient: DEAD, wrapFirst })], [balanceOfCall(bellows, DEAD)])
   if (!r.ok) return { ok: false, error: r.error, burned: 0n, hashes: r.hashes }
-  const after = ex.live ? await tokenBalance(ratch, DEAD) : big(r.reads[0])
+  const after = ex.live ? await tokenBalance(bellows, DEAD) : big(r.reads[0])
   return { ok: true, burned: after - before, hashes: r.hashes }
 }
 

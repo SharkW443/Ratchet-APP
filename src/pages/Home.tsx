@@ -59,7 +59,7 @@ export function Home() {
   const { w, v } = useWorld()
   const now = w.now
   const pending = pendingFees(w) + (w.live?.feeVaultUsd ?? 0)
-  const ratchLive = Boolean(w.live?.ratchAddress)
+  const bellowsLive = Boolean(w.live?.bellowsAddress)
   const nextBuyback = Math.max(0, w.lastCollect + POLICY.collectEveryHours * HOUR - now)
   const treasury = treasuryValue(w)
   const deployed = deployedUsd(w)
@@ -82,7 +82,7 @@ export function Home() {
         <Floor horizon={0.74} className="opacity-95" />
         <div className="relative mx-auto max-w-[1440px] px-4 pb-10 pt-14 sm:px-10 sm:pt-20">
           <p className="label">
-            Ratchet / <span className="text-accent">Agent</span> · {mode} · cycle {fmtNum(w.cycle, 0)}
+            Bellows / <span className="text-accent">Agent</span> · {mode} · cycle {fmtNum(w.cycle, 0)}
           </p>
           <h1 className="font-display mt-5 text-[64px] leading-[0.92] sm:text-[104px]">
             Fees in.
@@ -101,7 +101,7 @@ export function Home() {
           <div className="mt-16 grid grid-cols-2 gap-3 sm:mt-24 sm:flex sm:justify-end">
             <HorizonStat label="Treasury" value={fmtUsd(treasury)} />
             <HorizonStat label="Pools judged" value={fmtNum(w.candidates, 0)} />
-            <HorizonStat label={`$${TOKEN} burned`} value={fmtNum(w.ratch.burned, 0)} />
+            <HorizonStat label={`$${TOKEN} burned`} value={fmtNum(w.bellows.burned, 0)} />
             <HorizonStat label="Fees → burn" value={fmtUsd(feesAll + (w.live?.feeVaultUsd ?? 0))} accent />
           </div>
         </div>
@@ -166,10 +166,10 @@ export function Home() {
         </Card>
         <Card title={`$${TOKEN} burn`} right={<Link to="/burn" className="label !text-ink underline underline-offset-4 hover:!text-accent">Burn log</Link>}>
           <p className="num font-display text-[56px] leading-none text-accent" style={{ textShadow: '0 0 30px rgb(255 106 26 / 0.4)' }}>
-            {fmtNum(w.ratch.burned, 2)}
+            {fmtNum(w.bellows.burned, 2)}
           </p>
           <p className="mt-3 text-[13px] text-muted">
-            {ratchLive ? `$${TOKEN} burned so far.` : `$${TOKEN} launches on ${LAUNCH_VENUE}. Fees build up in the vault until its address is set; then every one of them buys and burns.`}
+            {bellowsLive ? `$${TOKEN} burned so far.` : `$${TOKEN} launches on ${LAUNCH_VENUE}. Fees build up in the vault until its address is set; then every one of them buys and burns.`}
           </p>
           <div className="mt-5 grid grid-cols-2 gap-4 border-t border-white/[0.06] pt-4">
             <div>
@@ -177,9 +177,9 @@ export function Home() {
               <p className="num mt-1.5 text-[22px]">{fmtUsd(boughtBackUsd(w))}</p>
             </div>
             <div>
-              <p className="label">{ratchLive ? 'Next buyback' : 'Waiting to burn'}</p>
+              <p className="label">{bellowsLive ? 'Next buyback' : 'Waiting to burn'}</p>
               <p className="num mt-1.5 text-[22px]">{fmtUsd(pending, { compact: false })}</p>
-              <p className="text-[12px] text-dim">{ratchLive ? `every ${POLICY.collectEveryHours}h, next in ${Math.max(1, Math.round(nextBuyback / 60_000))} min` : 'in the vault and open positions'}</p>
+              <p className="text-[12px] text-dim">{bellowsLive ? `every ${POLICY.collectEveryHours}h, next in ${Math.max(1, Math.round(nextBuyback / 60_000))} min` : 'in the vault and open positions'}</p>
             </div>
           </div>
           <ul className="mt-5 space-y-4 border-t border-white/[0.06] pt-4">

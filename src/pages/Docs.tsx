@@ -58,16 +58,16 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
           {APP_NAME} is an AI agent that provides liquidity to new tokens with treasury capital. It screens every new pool on {chainNames}, puts liquidity into the tokens that pass, manages the positions and pulls out of the ones that stop being worth it.
         </P>
         <P>
-          Every trading fee those positions earn is used to buy back <B>${TOKEN}</B> and burn it. Revenue comes from trading volume in the pools, not from launching tokens: {APP_NAME} is not a launchpad and never deploys tokens of its own besides {TOKEN}.
+          Every trading fee those positions earn is used to buy back <B>${TOKEN}</B> and burn it. Revenue comes from trading volume in the pools, not from launching tokens: {APP_NAME} is not a launchpad and never deploys tokens of its own besides ${TOKEN}.
         </P>
         <Facts
           rows={[
             ['Chains', chainNames],
             ['Pools', CHAINS.map((c) => c.dex).filter((x, i, a) => a.indexOf(x) === i).join(' and ')],
             ['Capital', 'Protocol treasury, never user deposits'],
-            ['Fees go to', `Buying back and burning ${TOKEN}`],
+            ['Fees go to', `Buying back and burning $${TOKEN}`],
             ['Fee tier', `${POLICY.feeTier * 100}% pools`],
-            [`${TOKEN} launch`, LAUNCH_VENUE],
+            [`$${TOKEN} launch`, LAUNCH_VENUE],
           ]}
         />
       </>
@@ -228,10 +228,10 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <P>
-          Every {POLICY.collectEveryHours} hours the agent collects the fees from its open positions; fees paid in the token are sold for ETH. The ETH buys {TOKEN} in its pool, and the router sends it straight to the burn address in the same transaction. Each buyback is in the burn log with its transaction. Until {TOKEN}’s address is configured, fees wait in a fee vault that is kept apart from the principal and shown on the dashboard; the first buyback spends all of it. {TOKEN} trades on Robinhood Chain, so fees earned on Elysium (in HYPE) wait in Elysium’s vault until they are bridged to Robinhood Chain; each transfer is logged, and they burn with the next buyback there.
+          Every {POLICY.collectEveryHours} hours the agent collects the fees from its open positions; fees paid in the token are sold for ETH. The ETH buys ${TOKEN} in its pool, and the router sends it straight to the burn address in the same transaction. Each buyback is in the burn log with its transaction. Until ${TOKEN}’s address is configured, fees wait in a fee vault that is kept apart from the principal and shown on the dashboard; the first buyback spends all of it. ${TOKEN} trades on Robinhood Chain, so fees earned on Elysium (in HYPE) wait in Elysium’s vault until they are bridged to Robinhood Chain; each transfer is logged, and they burn with the next buyback there.
         </P>
         <P>
-          Fees never go back into the treasury and none go to the team. The principal stays in the treasury and keeps working; what it earns is spent entirely on {TOKEN}.
+          Fees never go back into the treasury and none go to the team. The principal stays in the treasury and keeps working; what it earns is spent entirely on ${TOKEN}.
         </P>
       </>
     ),
@@ -242,10 +242,10 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <P>
-          {TOKEN} launches on <B>{LAUNCH_VENUE}</B>. The contract address will be posted on this site and on X at launch; anything before that is not ours.
+          ${TOKEN} launches on <B>{LAUNCH_VENUE}</B>. The contract address will be posted on this site and on X at launch; anything before that is not ours.
         </P>
         <P>
-          {TOKEN}’s supply only goes down. The buy pressure from buybacks follows the trading volume in the agent’s pools. More volume means more fees, and more fees mean more {TOKEN} burned. That is a mechanism, not a promise: volume can fall, and the price of {TOKEN} is set by the market.
+          ${TOKEN}’s supply only goes down. The buy pressure from buybacks follows the trading volume in the agent’s pools. More volume means more fees, and more fees mean more ${TOKEN} burned. That is a mechanism, not a promise: volume can fall, and the price of ${TOKEN} is set by the market.
         </P>
       </>
     ),
@@ -269,7 +269,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     title: 'Borrowing (later)',
     body: (
       <P>
-        A later addition, not part of the core: borrowing against {TOKEN} or against the agent’s LP positions, so the treasury can do more with the same capital. The design will be published before anything ships.
+        A later addition, not part of the core: borrowing against ${TOKEN} or against the agent’s LP positions, so the treasury can do more with the same capital. The design will be published before anything ships.
       </P>
     ),
   },

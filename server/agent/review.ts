@@ -6,8 +6,8 @@ import { AGENT_MODEL } from '../../src/lib/agentSpec.ts'
 let client: Anthropic | undefined
 const getClient = () => (client ??= new Anthropic())
 
-const SYSTEM = `You are the risk reviewer for RATCHET, an on-chain liquidity agent on Robinhood Chain (an Ethereum L2) and Elysium (a HYPE-gas chain).
-The agent provides Uniswap v4 liquidity in new tokens with treasury capital; every trading fee it earns buys back and burns the RATCH token.
+const SYSTEM = `You are the risk reviewer for Bellows, an on-chain liquidity agent on Robinhood Chain (an Ethereum L2) and Elysium (a HYPE-gas chain).
+The agent provides Uniswap v4 liquidity in new tokens with treasury capital; every trading fee it earns buys back and burns the $BELLOWS token.
 Hard rules (contract checks, sell simulation, tax, liquidity lock, score) have ALREADY passed before you see a candidate. Your job is a veto layer for what rules cannot see.
 
 Veto (approve=false) only for a concrete reason visible in the data, for example:

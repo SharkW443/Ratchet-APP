@@ -127,7 +127,7 @@ export interface PosRec {
   txs: string[]
 }
 
-export interface BuybackRec { id: string; t: number; eth: number; usd: number; ratch: number; price: number; positions: number; tx: string; paper: boolean }
+export interface BuybackRec { id: string; t: number; eth: number; usd: number; bellows: number; price: number; positions: number; tx: string; paper: boolean }
 export interface EventRec { id: string; t: number; kind: 'enter' | 'create' | 'launch' | 'fill' | 'rebalance' | 'exit' | 'buyback' | 'reject'; title: string; detail: string; tokenId?: string; positionId?: string; tx?: string }
 
 export interface AgentState {
@@ -149,13 +149,13 @@ export interface AgentState {
   rugList: string[]
   /** Paper ETH balance (dry mode) in wei; in live mode the wallet balance is read instead. */
   paperEth: string
-  /** Fee ETH (wei) waiting for a RATCH buyback. */
+  /** Fee ETH (wei) waiting for a BELLOWS buyback. */
   feeEth: string
   startUsd: number
   paused: boolean
   lastCollect: number
   lastBuyback: number
-  ratch?: { address: string; poolId?: Hex; c0: string; c1: string; fee: number; tickSpacing: number; hooks: string; decimals: number; supply: number; burned: number; price: number; history: { t: number; p: number; burned: number }[] }
+  bellows?: { address: string; poolId?: Hex; c0: string; c1: string; fee: number; tickSpacing: number; hooks: string; decimals: number; supply: number; burned: number; price: number; history: { t: number; p: number; burned: number }[] }
   seq: number
   cycle: number
   lastError?: string

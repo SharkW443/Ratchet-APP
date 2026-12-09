@@ -6,6 +6,7 @@ import { fmtNum, fmtUsd } from '../lib/format'
 import { FACTORS, GATES, POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
 import type { EventKind } from '../lib/world'
+import { TOKEN } from '../lib/config'
 
 const FILTERS: { key: string; label: string; kinds: EventKind[] | null }[] = [
   { key: 'all', label: 'All decisions', kinds: ['enter', 'create', 'launch', 'fill', 'rebalance', 'exit', 'buyback'] },
@@ -94,7 +95,7 @@ export function Agent() {
               </div>
               <div>
                 <dt className="label">Next buyback</dt>
-                <dd className="mt-1">{w.live?.ratchAddress ? `every ${POLICY.collectEveryHours}h` : `at launch · ${fmtUsd(w.live?.feeVaultUsd ?? 0)} waiting`}</dd>
+                <dd className="mt-1">{w.live?.bellowsAddress ? `every ${POLICY.collectEveryHours}h` : `at launch · ${fmtUsd(w.live?.feeVaultUsd ?? 0)} waiting`}</dd>
               </div>
             </dl>
           </Card>
@@ -165,7 +166,7 @@ export function Agent() {
                 <span className="font-medium">Exit.</span> <span className="text-muted">Rug signal (launch liquidity pulled, or {POLICY.rugDropPct}% under entry), stop loss at −{POLICY.stopLossPct}%, score under {POLICY.exitScore}, 24h volume under {fmtUsd(POLICY.minVolume24h)}, {POLICY.belowRangeExitHours}h below range, fee yield under {POLICY.minFeeAprPct}% a year after two days, or an up-only range with no fill in {POLICY.upOnlyTimeoutH}h.</span>
               </li>
               <li>
-                <span className="font-medium">Burn.</span> <span className="text-muted">Fees are collected every {POLICY.collectEveryHours}h, swapped for RATCH in its pool and sent to the burn address in the same transaction. Until RATCH’s address is set they wait in the fee vault.</span>
+                <span className="font-medium">Burn.</span> <span className="text-muted">Fees are collected every {POLICY.collectEveryHours}h, swapped for ${TOKEN} in its pool and sent to the burn address in the same transaction. Until ${TOKEN}’s address is set they wait in the fee vault.</span>
               </li>
             </ul>
           </Card>

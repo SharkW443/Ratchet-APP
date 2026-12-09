@@ -1,7 +1,9 @@
 // The index launchpad on one chain, read from the launcher contract's events: every index, the
 // assets the owner reviewed, the launch terms, the fees each index earned and who holds its token.
 // Runs inside that chain's pool finder (server/pools/worker.ts), which prices the assets.
-// Sends nothing and holds no keys. Without INDEX_LAUNCHER_<CHAIN> it answers "not deployed".
+// Sends nothing and holds no keys. The launcher is INDEX_LAUNCHER_<CHAIN> if set, else the one this
+// server deployed, else the treasury's planned launcher address once it has code. Until then it
+// answers "not deployed" and checks again every minute.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { decodeEventLog, isAddress, parseAbi, type Address, type Hex, type Log } from 'viem'
@@ -10,7 +12,8 @@ import { CONFIG } from '../agent/config.ts'
 import { INDEX_SUPPLY, poolHoldings, tokenInAsset, type IndexPoolState } from '../../src/lib/indexMath.ts'
 import type { PoolService } from '../pools/service.ts'
 import { clean, loadTokens, token, NATIVE } from '../pools/tokens.ts'
-import { indexPoolKey, launcherAbi } from './launcher.ts'
+import { readDeployed } from './deployed.ts'
+import { indexPoolKey, launcherAbi, plannedLauncher } from './launcher.ts'
 
 const DEAD = '0x000000000000000000000000000000000000dead'
 const ZERO = NATIVE
@@ -66,7 +69,7 @@ const big = (s: string | undefined) => BigInt(s ?? '0')
 const env = (k: string) => process.env[`${k}_${CONFIG.chain.toUpperCase()}`] || ''
 
 export class IndexService {
-  readonly launcher: Address | null
+  launcher: Address | null = null
   private block = 0n
   private indexes = new Map<number, IndexRec>()
   private assets = new Map<string, boolean>()
@@ -85,15 +88,19 @@ export class IndexService {
 
   constructor(pools: PoolService) {
     this.pools = pools
-    const a = env('INDEX_LAUNCHER').toLowerCase()
-    this.launcher = isAddress(a) ? (a as Address) : null
     const dir = join(CONFIG.dataDir, 'indexes')
     mkdirSync(dir, { recursive: true })
     this.file = join(dir, `${CONFIG.chain}.json`)
   }
 
   async start() {
-    if (!this.launcher) return
+    if (this.stopped) return
+    this.launcher = await this.find().catch(() => null)
+    if (!this.launcher) {
+      this.timer = setTimeout(() => void this.start(), 60_000)
+      return
+    }
+    console.log(`[indexes] ${CONFIG.chain}: reading the launcher at ${this.launcher}`)
     this.restore()
     // the block time, to date logs without asking for every block
     const head = await pub.getBlock()
@@ -109,12 +116,26 @@ export class IndexService {
     if (this.timer) clearTimeout(this.timer)
   }
 
+  /** Where the launcher is, if it is deployed. */
+  private async find(): Promise<Address | null> {
+    const set = env('INDEX_LAUNCHER').toLowerCase()
+    if (isAddress(set)) return set as Address
+    const d = readDeployed()
+    if (d && isAddress(d.launcher)) return d.launcher.toLowerCase() as Address
+    if (!CONFIG.treasuryAddress) return null
+    const planned = plannedLauncher(ADDR.poolManager, CONFIG.treasuryAddress as Address).address
+    const code = await pub.getCode({ address: planned })
+    return code && code !== '0x' ? (planned.toLowerCase() as Address) : null
+  }
+
   // ---------- reading the chain ----------
 
   /** The block the launcher was deployed in: INDEX_LAUNCHER_BLOCK_<CHAIN>, else a search on its code. */
   private async deployBlock(): Promise<bigint> {
     const set = env('INDEX_LAUNCHER_BLOCK')
     if (/^\d+$/.test(set)) return BigInt(set)
+    const d = readDeployed()
+    if (d && d.launcher.toLowerCase() === this.launcher && /^\d+$/.test(d.block)) return BigInt(d.block)
     const head = await pub.getBlockNumber()
     try {
       let lo = 0n

@@ -9,14 +9,15 @@
 //   POST /api/admin {"action":"indexPause","chain":"elysium","args":{"paused":true,"send":true}}
 //   POST /api/admin {"action":"indexClaimProtocol","chain":"elysium","args":{"send":true}}
 //
-// After a deploy, set INDEX_LAUNCHER_<CHAIN> (and INDEX_LAUNCHER_BLOCK_<CHAIN>) on the server so
-// the site reads it.
+// The site finds a launcher this treasury deployed by itself (its address follows from the
+// treasury); INDEX_LAUNCHER_<CHAIN> overrides it.
 import { encodeFunctionData, isAddress, parseAbi, type Address } from 'viem'
 import { ADDR, pub, treasury } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
 import type { Tx } from '../agent/v4.ts'
 import { run } from '../propamm/admin.ts'
-import { CREATE2_DEPLOYER, NATIVE, ZERO_SALT, deployCalldata, factoryAddress, factoryInitcode, launcherInitcode, mineLauncherSalt } from './launcher.ts'
+import { readDeployed, writeDeployed } from './deployed.ts'
+import { CREATE2_DEPLOYER, NATIVE, ZERO_SALT, deployCalldata, factoryInitcode, plannedLauncher } from './launcher.ts'
 
 const ownerAbi = parseAbi([
   'function setAsset(address asset, bool allowed)',
@@ -35,15 +36,15 @@ const call = (label: string, to: Address, fn: string, args: unknown[]): Tx => ({
 /** The launcher this server deploys (owner and fee treasury: the treasury wallet), and where. */
 function planned() {
   if (!treasury) throw new Error('no treasury key on this chain')
-  const factory = factoryAddress()
-  const initcode = launcherInitcode(ADDR.poolManager, factory, treasury.address, treasury.address)
-  return { factory, initcode, ...mineLauncherSalt(initcode) }
+  return plannedLauncher(ADDR.poolManager, treasury.address)
 }
 
-function configured(): Address {
-  const a = (process.env[`INDEX_LAUNCHER_${CONFIG.chain.toUpperCase()}`] || '').toLowerCase()
-  if (!isAddress(a)) throw new Error(`set INDEX_LAUNCHER_${CONFIG.chain.toUpperCase()} first`)
-  return a as Address
+async function configured(): Promise<Address> {
+  const a = (process.env[`INDEX_LAUNCHER_${CONFIG.chain.toUpperCase()}`] || readDeployed()?.launcher || '').toLowerCase()
+  if (isAddress(a)) return a as Address
+  const p = planned().address
+  if ((await pub.getCode({ address: p }))?.length) return p
+  throw new Error('the launcher is not deployed on this chain: run indexDeploy first')
 }
 
 export async function indexAdmin(action: string, a: Args) {
@@ -61,16 +62,18 @@ export async function indexAdmin(action: string, a: Args) {
     txs.push(call('allow the stablecoin in indexes', p.address, 'setAsset', [ADDR.stable, true]))
     const block = await pub.getBlockNumber()
     const r = await run(txs, send)
+    if (r.sent) writeDeployed({ launcher: p.address, factory: p.factory, block: String(block), txs: (r as { txs: string[] }).txs, at: Date.now() })
     return {
       ...r,
       launcher: p.address,
       factory: p.factory,
       owner: treasury.address,
-      next: r.sent ? `set INDEX_LAUNCHER_${CONFIG.chain.toUpperCase()}=${p.address} and INDEX_LAUNCHER_BLOCK_${CONFIG.chain.toUpperCase()}=${block} on the server` : undefined,
+      fromBlock: String(block),
+      next: r.sent ? `the site finds it within a minute; to keep the first read short after a redeploy, set INDEX_LAUNCHER_BLOCK_${CONFIG.chain.toUpperCase()}=${block}` : undefined,
     }
   }
 
-  const launcher = configured()
+  const launcher = await configured()
 
   if (action === 'indexAsset') {
     const asset = String(a.asset ?? '').toLowerCase()
@@ -94,7 +97,8 @@ export async function indexAdmin(action: string, a: Args) {
 
   if (action === 'indexClaimProtocol') {
     // every asset ever allowed, from the launcher's own log of reviews
-    const logs = await pub.getContractEvents({ address: launcher, abi: ownerAbi, eventName: 'AssetReviewed', fromBlock: BigInt(process.env[`INDEX_LAUNCHER_BLOCK_${CONFIG.chain.toUpperCase()}`] || '0') })
+    const from = process.env[`INDEX_LAUNCHER_BLOCK_${CONFIG.chain.toUpperCase()}`] || readDeployed()?.block || '0'
+    const logs = await pub.getContractEvents({ address: launcher, abi: ownerAbi, eventName: 'AssetReviewed', fromBlock: BigInt(from) })
     const assets = [...new Set(logs.map((l) => String((l.args as { asset: string }).asset).toLowerCase()))] as Address[]
     const owed = await Promise.all(assets.map((x) => pub.readContract({ address: launcher, abi: ownerAbi, functionName: 'protocolOwed', args: [x] })))
     const txs = assets.filter((_, i) => owed[i] > 0n).map((x) => call(`pay the protocol share in ${x} to the treasury`, launcher, 'claimProtocol', [x]))

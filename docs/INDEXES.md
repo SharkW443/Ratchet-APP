@@ -2,7 +2,7 @@
 
 The Indexes page (`/#/indexes`) lets anyone launch an **index token** from their own wallet, on Robinhood Chain or Elysium. An index token is one ERC20 that trades in one Uniswap v4 pool per asset of the index. Every trade in those pools pays a fee in the asset, and the fee is shared with the token's holders.
 
-**Status: written and tested, not deployed.** Until the launcher is deployed on a chain and `INDEX_LAUNCHER_<CHAIN>` is set, the pages say the launchpad opens soon there.
+**Status: written and tested, not deployed.** Until the launcher is deployed on a chain, the pages say the launchpad opens soon there. The server finds it by itself once it is: the launcher's address follows from the treasury address, so no variable has to be set.
 
 ## How an index works
 
@@ -88,7 +88,7 @@ The site's own transactions were also run end to end on a local Hardhat fork of 
 
 `server/indexes/service.ts` runs inside each chain's pool finder process. It holds no keys.
 
-- Reads the launcher's events (`Launched`, `LaunchTerms`, `Fees`, `AssetReviewed`) and every index token's transfers, every 15 seconds, from the block in `INDEX_LAUNCHER_BLOCK_<CHAIN>` (or the deploy block it finds).
+- Reads the launcher's events (`Launched`, `LaunchTerms`, `Fees`, `AssetReviewed`) and every index token's transfers, every 15 seconds, from the deploy block (the one the deploy recorded, `INDEX_LAUNCHER_BLOCK_<CHAIN>`, or the one it finds on chain). The launcher is `INDEX_LAUNCHER_<CHAIN>` if set, else the one recorded in `<DATA_DIR>/<chain>/indexes/deployed.json` by the deploy, else the treasury's planned launcher address once it has code. Until one is found it checks again every minute.
 - Keeps lifetime fees per pool, a week of hourly fees, and every balance. It saves them under `DATA_DIR/indexes/`.
 - Prices each pool from its live state and the asset's dollar price from the pool finder.
 
@@ -100,8 +100,8 @@ The site's own transactions were also run end to end on a local Hardhat fork of 
 
 | Variable | |
 |---|---|
-| `INDEX_LAUNCHER_ROBINHOOD`, `INDEX_LAUNCHER_ELYSIUM` | The launcher address per chain. Unset: "opens soon". |
-| `INDEX_LAUNCHER_BLOCK_ROBINHOOD`, `INDEX_LAUNCHER_BLOCK_ELYSIUM` | The block it was deployed in, so the first read starts there. |
+| `INDEX_LAUNCHER_ROBINHOOD`, `INDEX_LAUNCHER_ELYSIUM` | Optional. The launcher address per chain. Unset: the one the treasury deployed, found on chain; none yet: "opens soon". |
+| `INDEX_LAUNCHER_BLOCK_ROBINHOOD`, `INDEX_LAUNCHER_BLOCK_ELYSIUM` | Optional. The block it was deployed in, so the first read starts there. Unset: the recorded or searched deploy block. |
 
 ## Site
 
@@ -120,6 +120,6 @@ The chat agent reads the launchpad with `list_indexes` and `get_index`.
 The deploy runs from the treasury wallet, inside the chain's agent process. Nothing is sent without `send: true`, and the steps are simulated first. **It is only done with the project owner's explicit go-ahead.**
 
 1. `POST /api/admin {"action":"indexDeploy","chain":"elysium"}` returns the simulated plan: the factory (if missing), the launcher, and the gas coin and the stablecoin allowed as assets.
-2. With `"args":{"send":true}` it deploys. The answer gives the launcher address and the two variables to set.
-3. Set `INDEX_LAUNCHER_ELYSIUM` and `INDEX_LAUNCHER_BLOCK_ELYSIUM` on Railway. After the redeploy, the Indexes page goes live on that chain.
+2. With `"args":{"send":true}` it deploys. The answer gives the launcher address and its block, and the server records them.
+3. Within a minute the pool finder sees the launcher's code at the planned address and the Indexes page goes live on that chain. Nothing to set on Railway.
 4. More assets: `indexAsset` (`asset`, `allowed`). Terms: `indexTerms` (`feeBps`, `protocolBps`, `creationFeeWei`). `indexPause`. `indexClaimProtocol` pays the protocol share to the treasury.

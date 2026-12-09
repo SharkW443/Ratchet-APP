@@ -72,3 +72,19 @@ export const poolIdOf = (k: PoolKey) =>
       [k.currency0, k.currency1, k.fee, k.tickSpacing, k.hooks],
     ),
   )
+
+const planCache = new Map<string, { factory: Address; initcode: Hex; salt: Hex; address: Address }>()
+
+/** The launcher a treasury deploys on a chain (owner and fee treasury: the treasury wallet). Its
+ *  address follows from the chain's PoolManager and the treasury alone, so the site can find it. */
+export function plannedLauncher(poolManager: Address, treasury: Address) {
+  const k = `${poolManager}:${treasury}`.toLowerCase()
+  let p = planCache.get(k)
+  if (!p) {
+    const factory = factoryAddress()
+    const initcode = launcherInitcode(poolManager, factory, treasury, treasury)
+    p = { factory, initcode, ...mineLauncherSalt(initcode) }
+    planCache.set(k, p)
+  }
+  return p
+}

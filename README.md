@@ -94,7 +94,7 @@ A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIU
 | `AGENT_DISABLED` | | `false` | Serve the site without running the agents. |
 | `POOL_FINDER` | | on | `off` stops the Explore pool finder processes. They hold no keys. |
 | `POOLS_RPC_RPS` | | `2` | Requests per second each pool finder makes to its chain's RPC, on top of the agent's. |
-| `INDEX_LAUNCHER_<CHAIN>` | | unset | The index launcher on that chain. Unset: the Indexes page says it opens soon there. |
+| `INDEX_LAUNCHER_<CHAIN>` | | found on chain | The index launcher on that chain. Unset: the one the treasury deployed (its address follows from the treasury); none yet: the Indexes page says it opens soon there. |
 | `INDEX_LAUNCHER_BLOCK_<CHAIN>` | | found on chain | The block the launcher was deployed in. |
 
 ### Admin

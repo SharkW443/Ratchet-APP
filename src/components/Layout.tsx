@@ -1,60 +1,110 @@
-import { NavLink, Link, Outlet, useLocation } from 'react-router-dom'
-import { useEffect } from 'react'
-import { Flame } from 'lucide-react'
+import { BookOpen, Bot, Flame, LayoutGrid, Search } from 'lucide-react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { APP_NAME, LAUNCH_URL, LAUNCH_VENUE, TOKEN, X_URL } from '../lib/config'
-import { CHAINS } from '../lib/chains'
+import { CHAINS, getChain } from '../lib/chains'
 import { fmtUsd } from '../lib/format'
 import type { LiveInfo } from '../lib/world'
 import { useFeedStatus, useWorld } from '../lib/store'
+import { TokenArt } from './TokenArt'
 import { Toaster } from './ui'
 
 const NAV = [
-  { to: '/', label: 'Home', end: true },
-  { to: '/pools', label: 'Pools' },
-  { to: '/agent', label: 'Agent' },
-  { to: '/burn', label: 'Burn' },
-  { to: '/docs', label: 'Docs' },
+  { to: '/pools', label: 'Pools', icon: LayoutGrid },
+  { to: '/agent', label: 'Agent', icon: Bot },
+  { to: '/burn', label: `$${TOKEN}`, icon: Flame },
+  { to: '/docs', label: 'Docs', icon: BookOpen },
 ]
 
-function TokenButton() {
-  const inner = (
-    <>
-      <Flame size={16} />
-      <span>
-        ${TOKEN}
-        <span className="hidden sm:inline"> on {LAUNCH_VENUE}</span>
-      </span>
-    </>
-  )
-  return LAUNCH_URL ? (
-    <a href={LAUNCH_URL} target="_blank" rel="noreferrer" className="btn btn-accent !min-h-[40px] !px-4">
-      {inner}
-    </a>
-  ) : (
-    <Link to="/burn" className="btn btn-accent !min-h-[40px] !px-4" title={`$${TOKEN} launches on ${LAUNCH_VENUE} soon`}>
-      {inner}
-    </Link>
+/** The mark: a ratchet's teeth, stepping up and never back. */
+export function Mark({ className = 'h-6 w-6' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 32 32" className={className} aria-hidden="true">
+      <path d="M3 26 H11 V18 H19 V10 H29" fill="none" stroke="#ff6a1a" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M3 26 L11 18 M11 26 L19 18 M19 18 L29 10" fill="none" stroke="#ff6a1a" strokeOpacity="0.35" strokeWidth="1.4" strokeLinecap="round" />
+    </svg>
   )
 }
 
 export function Wordmark({ className = '' }: { className?: string }) {
-  return <span className={`font-serif leading-none tracking-[-0.01em] ${className}`}>{APP_NAME}</span>
+  return <span className={`font-slab leading-none text-accent ${className}`}>{APP_NAME}</span>
 }
 
-function Nav({ className = '' }: { className?: string }) {
+export function BuyButton({ big = false }: { big?: boolean }) {
+  const cls = big ? 'btn btn-accent' : 'btn btn-glow !min-h-[38px] !px-3.5 !text-[12px]'
+  return LAUNCH_URL ? (
+    <a href={LAUNCH_URL} target="_blank" rel="noreferrer" className={cls}>
+      Buy ${TOKEN} →
+    </a>
+  ) : (
+    <Link to="/burn" className={cls} title={`$${TOKEN} launches on ${LAUNCH_VENUE}`}>
+      ${TOKEN} on {LAUNCH_VENUE} →
+    </Link>
+  )
+}
+
+function NavItems({ className = '' }: { className?: string }) {
   return (
     <nav className={className} aria-label="Main">
       {NAV.map((n) => (
         <NavLink
           key={n.to}
           to={n.to}
-          end={n.end}
-          className={({ isActive }) => `inline-flex min-h-[40px] items-center rounded-full px-4 text-[15px] transition-colors ${isActive ? 'bg-card-2 font-semibold text-ink' : 'text-muted hover:text-ink'}`}
+          className={({ isActive }) => `relative inline-flex h-[40px] shrink-0 items-center gap-2 px-3 font-mono text-[12.5px] uppercase tracking-[0.12em] transition-colors ${isActive ? 'text-ink' : 'text-muted hover:text-ink'}`}
         >
-          {n.label}
+          {({ isActive }) => (
+            <>
+              <n.icon size={14} strokeWidth={1.75} />
+              {n.label}
+              {isActive && <span className="glow-line absolute inset-x-2 -bottom-[3px] h-[2px]" />}
+            </>
+          )}
         </NavLink>
       ))}
     </nav>
+  )
+}
+
+function SearchBox() {
+  const nav = useNavigate()
+  const [q, setQ] = useState('')
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    nav(`/pools${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''}`)
+  }
+  return (
+    <form onSubmit={submit} className="relative hidden max-w-[560px] flex-1 lg:block" role="search">
+      <label className="sr-only" htmlFor="site-search">
+        Search pools
+      </label>
+      <Search size={15} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-dim" />
+      <input
+        id="site-search"
+        className="h-[38px] w-full rounded-[10px] border border-white/10 bg-white/[0.05] pl-10 pr-3 font-mono text-[12px] uppercase tracking-[0.12em] text-ink outline-none placeholder:text-dim focus:border-accent/60"
+        placeholder="Search pools by $ticker…"
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+      />
+    </form>
+  )
+}
+
+/** Live or paper, in one dot in the header. */
+function ModeBadge() {
+  const { w } = useWorld()
+  const status = useFeedStatus()
+  const chains = w.live?.chains?.length ? w.live.chains : w.live ? [w.live] : []
+  const live = chains.some((c) => c.mode === 'live')
+  const off = status === 'offline'
+  const text = off ? 'Offline' : !chains.length ? 'Connecting' : live ? 'Live' : 'Paper'
+  return (
+    <Link to="/agent" className="hidden h-[38px] items-center gap-2 rounded-[10px] border border-white/10 bg-white/[0.04] px-3 font-mono text-[11.5px] uppercase tracking-[0.12em] text-ink sm:inline-flex" title="Agent status">
+      <span className="relative flex h-2 w-2">
+        {!off && <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${live ? 'bg-up' : 'bg-accent'}`} />}
+        <span className={`relative inline-flex h-2 w-2 rounded-full ${off ? 'bg-down' : live ? 'bg-up' : 'bg-accent'}`} />
+      </span>
+      {text}
+    </Link>
   )
 }
 
@@ -64,71 +114,155 @@ export function Layout() {
     window.scrollTo(0, 0)
   }, [pathname])
   return (
-    <div className="flex min-h-screen flex-col">
+    <div className="flex min-h-screen flex-col pb-[34px]">
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-ink focus:px-3 focus:py-2 focus:text-[#111]">
         Skip to content
       </a>
       <StatusBar />
-      <header className="mx-auto flex w-full max-w-[1240px] items-center justify-between gap-4 px-4 pb-2 pt-6 sm:px-8 md:pb-6">
-        <Link to="/" aria-label={`${APP_NAME} home`}>
-          <Wordmark className="text-[40px]" />
-        </Link>
-        <Nav className="hidden items-center gap-1 md:flex" />
-        <TokenButton />
+      <header className="sticky top-0 z-40 border-b border-white/[0.05] bg-black/80 backdrop-blur-md">
+        <div className="mx-auto flex h-[64px] w-full max-w-[1440px] items-center gap-3 px-4 sm:px-6">
+          <Link to="/" aria-label={`${APP_NAME} home`} className="mr-1 flex shrink-0 items-center gap-2.5">
+            <Mark className="h-7 w-7" />
+            <Wordmark className="text-[18px] sm:text-[20px]" />
+          </Link>
+          <NavItems className="hidden items-center md:flex" />
+          <div className="flex flex-1 items-center justify-end gap-2 lg:gap-4 lg:pl-4">
+            <SearchBox />
+            <div className="flex shrink-0 items-center gap-2">
+              <ModeBadge />
+              <BuyButton />
+            </div>
+          </div>
+        </div>
+        <NavItems className="scrollbar-none flex overflow-x-auto px-2 pb-1 md:hidden" />
       </header>
-      <Nav className="scrollbar-none mx-auto flex w-full max-w-[1240px] gap-1 overflow-x-auto px-3 pb-4 md:hidden" />
-      <main id="main" className="mx-auto w-full max-w-[1240px] flex-1 px-4 sm:px-8">
+      <main id="main" className="mx-auto w-full max-w-[1440px] flex-1 px-4 sm:px-6">
         <Outlet />
       </main>
       <Footer />
+      <Ticker />
       <Toaster />
     </div>
   )
 }
 
-/** One line on what the agent is doing with money right now. */
+/** What the agent is doing with money right now, one line per chain. */
 function StatusBar() {
   const status = useFeedStatus()
   const { w } = useWorld()
   const live = w.live
   let text: string
+  let short: string
   let tone = 'text-muted'
   if (status === 'offline') {
-    text = 'Agent offline: cannot reach the agent server. Figures below are from the last update.'
+    text = 'Agent offline: cannot reach the agent server. Figures are from the last update.'
+    short = 'Agent offline'
     tone = 'text-down'
-  } else if (!live) text = 'Connecting to the agent…'
+  } else if (!live) text = short = 'Connecting to the agent…'
   else {
     const chains = live.chains?.length ? live.chains : [live]
     const one = (c: LiveInfo) =>
       c.mode === 'live'
         ? `${c.chainName}: live, real funds, capped at ${fmtUsd(c.caps.totalUsd)} (${fmtUsd(c.caps.positionUsd)} a position)${c.paused ? ', new entries paused' : ''}`
-        : `${c.chainName}: paper mode${c.liveBlocked ? ` (live refused: ${c.liveBlocked})` : ''}, every trade simulated on current chain state, no funds move${c.paused ? ', new entries paused' : ''}`
-    text = chains.map(one).join(' · ')
+        : `${c.chainName}: paper mode${c.liveBlocked ? ` (live refused: ${c.liveBlocked})` : ''}, trades simulated on current chain state, no funds move${c.paused ? ', new entries paused' : ''}`
+    text = chains.map(one).join('  ·  ')
+    short = chains.map((c) => `${c.chainName.replace(' Chain', '')}: ${c.mode === 'live' ? 'live funds' : 'paper'}${c.paused ? ', paused' : ''}`).join(' · ')
     if (chains.some((c) => c.liveBlocked)) tone = 'text-down'
-    else if (chains.some((c) => c.mode === 'live')) tone = chains.some((c) => c.paused) ? 'text-accent' : 'text-ink'
+    else if (chains.some((c) => c.mode === 'live')) tone = chains.some((c) => c.paused) ? 'text-accent' : 'text-ink/80'
   }
-  return <div className={`border-b border-line bg-card px-4 py-2 text-center text-[12px] ${tone}`}>{text}</div>
+  return (
+    <div className={`border-b border-white/[0.05] bg-[#060607] px-4 py-1.5 text-center font-mono text-[10.5px] uppercase tracking-[0.1em] ${tone}`}>
+      <span className="hidden sm:inline">{text}</span>
+      <Link to="/agent" className="sm:hidden">
+        {short}
+      </Link>
+    </div>
+  )
+}
+
+/** Running strip along the bottom: the newest pools the agent has looked at. */
+function Ticker() {
+  const { w, v } = useWorld()
+  const items = useMemo(() => {
+    const ids = [...w.tokenOrder].reverse().slice(0, 24)
+    return ids.map((id) => w.tokens[id]).filter(Boolean)
+  }, [w, v])
+  if (!items.length) return null
+  const row = (dup: boolean) =>
+    items.map((t, k) => (
+      <Link key={`${dup ? 'b' : 'a'}${t.id}`} to={t.positionId ? `/pool/${t.positionId}` : '/agent#log'} className="flex shrink-0 items-center gap-2 px-5 font-mono text-[11px] uppercase tracking-[0.08em] text-muted hover:text-ink" tabIndex={dup ? -1 : 0}>
+        <span className="text-dim">{k + 1}</span>
+        <TokenArt seed={t.artSeed} ticker={t.symbol} className="h-4 w-4 rounded-full" />
+        <span className="text-ink">{t.symbol.slice(0, 12)}</span>
+        {t.signals.liquidityUsd >= 1 && <span>LIQ {fmtUsd(t.signals.liquidityUsd)}</span>}
+        {t.signals.volume24h >= 1 && <span>VOL {fmtUsd(t.signals.volume24h)}</span>}
+        <span className={t.verdict === 'entered' ? 'text-up' : t.rugged ? 'text-down' : 'text-dim'}>{t.verdict === 'entered' ? 'In' : t.rugged ? 'Rug' : 'Passed'}</span>
+        <span className="h-1.5 w-1.5 rounded-full" style={{ background: getChain(t.chain).color }} />
+      </Link>
+    ))
+  return (
+    <div className="fixed inset-x-0 bottom-0 z-30 h-[34px] overflow-hidden border-t border-white/[0.06] bg-black/90 backdrop-blur" aria-label="Pools the agent looked at most recently">
+      <div className="marquee flex h-full w-max items-center">
+        {row(false)}
+        <span aria-hidden="true" className="flex">
+          {row(true)}
+        </span>
+      </div>
+    </div>
+  )
 }
 
 function Footer() {
+  const cols: { title: string; links: { label: string; to?: string; href?: string }[] }[] = [
+    { title: 'Ratchet', links: [{ label: 'Home', to: '/' }, { label: 'Pools', to: '/pools' }, { label: 'Agent', to: '/agent' }, { label: 'Decision log', to: '/agent#log' }] },
+    { title: `$${TOKEN}`, links: [{ label: `Launch on ${LAUNCH_VENUE}`, ...(LAUNCH_URL ? { href: LAUNCH_URL } : { to: '/burn' }) }, { label: 'Burn log', to: '/burn' }] },
+    { title: 'Learn', links: [{ label: 'How it works', to: '/docs' }, { label: 'Ask the agent', to: '/agent' }] },
+    { title: 'Networks', links: CHAINS.map((c) => ({ label: c.name, href: c.explorer })) },
+  ]
   return (
-    <footer className="relative mt-32 overflow-hidden pb-0 pt-10 text-center">
-      <p className="label">
-        {CHAINS.map((c) => c.name).join(' · ')} ©{new Date().getFullYear()}
+    <footer className="mx-auto mt-28 w-full max-w-[1440px] px-4 pb-10 sm:px-6">
+      <div className="grid gap-10 border-t border-white/[0.06] pt-12 sm:grid-cols-2 md:grid-cols-[1.4fr_repeat(4,1fr)]">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <Mark className="h-8 w-8" />
+            <Wordmark className="text-[28px]" />
+          </div>
+          <p className="mt-4 max-w-[300px] text-[15px] leading-snug text-muted">An AI agent that provides liquidity to new tokens with its treasury and burns ${TOKEN} with every fee.</p>
+          <div className="mt-6 flex gap-5 text-[15px]">
+            <a href={X_URL} target="_blank" rel="noreferrer" className="text-muted hover:text-ink">
+              X
+            </a>
+            <Link to="/docs" className="text-muted hover:text-ink">
+              Docs
+            </Link>
+          </div>
+        </div>
+        {cols.map((c) => (
+          <div key={c.title}>
+            <p className="label">{c.title}</p>
+            <ul className="mt-4 space-y-3 text-[15px]">
+              {c.links.map((l) =>
+                l.href ? (
+                  <li key={l.label}>
+                    <a href={l.href} target="_blank" rel="noreferrer" className="text-ink/80 hover:text-ink">
+                      {l.label}
+                    </a>
+                  </li>
+                ) : (
+                  <li key={l.label}>
+                    <Link to={l.to!} className="text-ink/80 hover:text-ink">
+                      {l.label}
+                    </Link>
+                  </li>
+                ),
+              )}
+            </ul>
+          </div>
+        ))}
+      </div>
+      <p className="label mt-12 !text-dim">
+        © {new Date().getFullYear()} {APP_NAME} · Not financial advice
       </p>
-      <Wordmark className="mt-4 block text-[72px] sm:text-[96px]" />
-      <p className="mx-auto mt-4 max-w-[300px] text-[15px] leading-snug text-muted">An AI agent that provides liquidity to new tokens and burns ${TOKEN} with every fee.</p>
-      <div className="mt-8 flex flex-col items-center gap-2">
-        <a href={X_URL} target="_blank" rel="noreferrer" className="label !text-ink underline underline-offset-4 hover:!text-accent">
-          Follow us on X
-        </a>
-        <Link to="/docs" className="label !text-ink underline underline-offset-4 hover:!text-accent">
-          View our docs
-        </Link>
-      </div>
-      <div aria-hidden="true" className="pointer-events-none mt-10 select-none font-serif text-[clamp(120px,30vw,420px)] leading-[0.72] text-card-3">
-        {APP_NAME}
-      </div>
     </footer>
   )
 }

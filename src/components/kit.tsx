@@ -30,7 +30,7 @@ export const copy = (text: string, what = 'Address') =>
 export function Card({ title, right, children, className = '', pad = true, collapsible = false, defaultOpen = true, id }: { title?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; pad?: boolean; collapsible?: boolean; defaultOpen?: boolean; id?: string }) {
   const [open, setOpen] = useState(defaultOpen)
   return (
-    <section id={id} className={`rounded-2xl border border-line bg-card ${className}`}>
+    <section id={id} className={`panel ${className}`}>
       {title && (
         <header className="flex min-h-[56px] items-center justify-between gap-3 px-5 pt-1">
           {collapsible ? (
@@ -51,9 +51,9 @@ export function Card({ title, right, children, className = '', pad = true, colla
 
 export function Stat({ label, value, sub, accent = false, hint }: { label: string; value: ReactNode; sub?: ReactNode; accent?: boolean; hint?: string }) {
   return (
-    <div className="rounded-2xl border border-line bg-card px-5 py-4" title={hint}>
+    <div className="panel px-5 py-4" title={hint}>
       <p className="label">{label}</p>
-      <p className={`num mt-2 font-serif text-[34px] leading-none sm:text-[40px] ${accent ? 'text-accent' : ''}`}>{value}</p>
+      <p className={`num mt-3 font-display text-[34px] leading-none sm:text-[40px] ${accent ? 'text-accent' : ''}`} style={accent ? { textShadow: '0 0 28px rgb(255 106 26 / 0.35)' } : undefined}>{value}</p>
       {sub && <p className="mt-2 text-[13px] text-muted">{sub}</p>}
     </div>
   )
@@ -61,10 +61,12 @@ export function Stat({ label, value, sub, accent = false, hint }: { label: strin
 
 export function PageHead({ eyebrow, title, children }: { eyebrow: string; title: ReactNode; children?: ReactNode }) {
   return (
-    <div className="pb-8 pt-6 sm:pt-10">
-      <p className="label">{eyebrow}</p>
-      <h1 className="mt-3 max-w-[900px] font-serif text-[44px] leading-[0.98] tracking-[-0.01em] sm:text-[64px]">{title}</h1>
-      {children && <div className="mt-4 max-w-[680px] text-[16px] leading-relaxed text-muted">{children}</div>}
+    <div className="pb-8 pt-8 sm:pt-12">
+      <p className="label">
+        Ratchet / <span className="text-accent">{eyebrow}</span>
+      </p>
+      <h1 className="mt-4 max-w-[980px] font-display text-[44px] leading-[0.96] sm:text-[68px]">{title}</h1>
+      {children && <div className="mt-5 max-w-[680px] text-[16px] leading-relaxed text-muted">{children}</div>}
     </div>
   )
 }
@@ -127,7 +129,7 @@ export function TokenCell({ pos, w, sub = true }: { pos: Position; w: World; sub
   )
 }
 
-export const signed = (n: number, f: (x: number) => string = fmtUsd) => (n > 0 ? '+' : n < 0 ? '−' : '') + f(Math.abs(n))
+export const signed = (n: number, f: (x: number) => string = fmtUsd) => (Math.abs(n) < 0.005 ? f(0) : (n > 0 ? '+' : '−') + f(Math.abs(n)))
 
 export function Signed({ value, f = fmtUsd, className = '' }: { value: number; f?: (x: number) => string; className?: string }) {
   const cls = value > 0.005 ? 'text-up' : value < -0.005 ? 'text-down' : 'text-muted'

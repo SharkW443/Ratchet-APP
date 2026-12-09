@@ -29,7 +29,7 @@ export function Burn() {
         <div className="flex flex-col justify-between rounded-2xl border border-accent/40 bg-card p-6">
           <div>
             <p className="label !text-accent">Token launch</p>
-            <p className="mt-3 font-serif text-[40px] leading-none">
+            <p className="mt-3 font-display text-[40px] leading-none">
               ${TOKEN} launches on {LAUNCH_VENUE}
             </p>
             <p className="mt-3 text-[14px] leading-relaxed text-muted">

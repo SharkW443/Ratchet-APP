@@ -114,7 +114,7 @@ export function Pool() {
         <div className="flex items-center gap-4">
           <TokenArt seed={tok.artSeed} ticker={tok.symbol} className="h-16 w-16 shrink-0 rounded-2xl" />
           <div>
-            <h1 className="font-serif text-[44px] leading-none sm:text-[56px]">
+            <h1 className="font-display text-[44px] leading-none sm:text-[56px]">
               ${tok.symbol}
               <span className="text-dim">/{pos.pair}</span>
             </h1>
@@ -148,9 +148,9 @@ export function Pool() {
           { k: 'Fee APR', v: aprText(feeApr(pos, now)), s: `over ${held < DAY ? `${Math.max(1, Math.round(held / HOUR))}h` : `${(held / DAY).toFixed(1)} days`}` },
           { k: 'vs holding', v: <Signed value={vsHodl} />, s: pos.strategy === 'upOnly' ? 'against keeping the bought supply' : 'impermanent loss, fees excluded' },
         ].map((x) => (
-          <div key={x.k} className="rounded-2xl border border-line bg-card px-4 py-3.5">
+          <div key={x.k} className="panel px-4 py-3.5">
             <p className="label">{x.k}</p>
-            <p className="num mt-2 font-serif text-[28px] leading-none">{x.v}</p>
+            <p className="num mt-2 font-display text-[28px] leading-none">{x.v}</p>
             <p className="mt-1.5 text-[12px] text-dim">{x.s}</p>
           </div>
         ))}

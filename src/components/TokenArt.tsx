@@ -47,7 +47,7 @@ function Generated({ seed, ticker }: { seed: number; ticker: string }) {
       {kind === 2 &&
         Array.from({ length: 9 }, (_, i) => <rect key={i} x={-20 + i * 16} y="-20" width="6" height="150" fill={fg} opacity="0.12" transform="rotate(35 50 50)" />)}
       {kind === 3 && <circle cx="50" cy="50" r="30" fill={fg} opacity="0.14" />}
-      <text x="50" y="50" dy="0.35em" textAnchor="middle" fill={fg} fontFamily="Instrument Serif, Georgia, serif" fontSize={kind === 0 ? 30 : 46}>
+      <text x="50" y="50" dy="0.35em" textAnchor="middle" fill={fg} fontFamily="Archivo Variable, Arial Black, sans-serif" fontStyle="italic" fontWeight="900" fontSize={kind === 0 ? 30 : 46}>
         {letter}
       </text>
     </svg>

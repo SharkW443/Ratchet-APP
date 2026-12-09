@@ -1,7 +1,9 @@
-import { ArrowRight, Flame, Radar, ScanSearch, Droplets } from 'lucide-react'
 import { useMemo } from 'react'
 import { Link } from 'react-router-dom'
-import { BarChart, Card, FeedItem, PositionsTable, Signed, Stat, aprText } from '../components/kit'
+import { Floor } from '../components/Floor'
+import { BarChart, Card, FeedItem, Signed, Stat, aprText } from '../components/kit'
+import { BuyButton } from '../components/Layout'
+import { PoolCard } from '../components/PoolCard'
 import { LAUNCH_VENUE, TOKEN } from '../lib/config'
 import { fmtNum, fmtPct, fmtUsd, timeAgo } from '../lib/format'
 import { POLICY } from '../lib/policy'
@@ -9,10 +11,10 @@ import { useWorld } from '../lib/store'
 import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, pendingFees, totalFees, treasuryValue, type Position, type World } from '../lib/world'
 
 const STEPS = [
-  { icon: Radar, title: 'Watch', text: 'Every new Uniswap v4 pool on Robinhood Chain and Elysium, read straight from each chain as it is created.' },
-  { icon: ScanSearch, title: 'Screen', text: 'Six safety gates, including a real buy-and-sell simulation, then a 0–100 score from volume, holders, buyer flow, liquidity and fee yield. Claude reviews every entry.' },
-  { icon: Droplets, title: 'Provide', text: 'At launch it buys some supply and lays it out in up-only rungs that sell into ETH as the price climbs; older pools get a two-sided range.' },
-  { icon: Flame, title: 'Burn', text: `Every few hours it collects the trading fees, buys ${TOKEN} and sends it to the burn address.` },
+  { title: 'Watch', text: 'Every new Uniswap v4 pool on Robinhood Chain and Elysium, read straight from each chain in the block it is created.' },
+  { title: 'Screen', text: 'Six safety gates, including a real buy-and-sell simulation, then a 0–100 score from volume, holders, buyer flow, liquidity and fee yield. Claude reviews every entry.' },
+  { title: 'Provide', text: 'At launch it buys some supply and lays it out in up-only rungs that sell as the price climbs; older pools get a two-sided range.' },
+  { title: 'Burn', text: `Every few hours it collects the trading fees, buys $${TOKEN} and sends it to the burn address in the same transaction.` },
 ]
 
 function strategyMix(w: World) {
@@ -29,10 +31,33 @@ function strategyMix(w: World) {
   })
 }
 
+/** A figure sitting on the horizon line. */
+function HorizonStat({ label, value, accent = false }: { label: string; value: string; accent?: boolean }) {
+  return (
+    <div className="rounded-[12px] border border-white/10 bg-black/75 px-4 py-3 backdrop-blur-sm">
+      <p className={`num font-display text-[30px] leading-none sm:text-[40px] ${accent ? 'text-accent' : ''}`} style={accent ? { textShadow: '0 0 24px rgb(255 106 26 / 0.5)' } : undefined}>
+        {value}
+      </p>
+      <p className="label mt-2 text-right !text-[10px]">{label}</p>
+    </div>
+  )
+}
+
+function SectionTitle({ kicker, title, right }: { kicker: string; title: string; right?: React.ReactNode }) {
+  return (
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
+      <div>
+        <p className="label">{kicker}</p>
+        <h2 className="font-slab mt-2 text-[34px] leading-none sm:text-[44px]">{title}</h2>
+      </div>
+      {right}
+    </div>
+  )
+}
+
 export function Home() {
   const { w, v } = useWorld()
   const now = w.now
-  const burnedPct = w.ratch.supply0 ? w.ratch.burned / w.ratch.supply0 : 0
   const pending = pendingFees(w) + (w.live?.feeVaultUsd ?? 0)
   const ratchLive = Boolean(w.live?.ratchAddress)
   const nextBuyback = Math.max(0, w.lastCollect + POLICY.collectEveryHours * HOUR - now)
@@ -43,69 +68,85 @@ export function Home() {
   const feesAll = totalFees(w)
   const days = useMemo(() => dailyFees(w, HISTORY_DAYS).map((d) => ({ t: d.t, v: d.usd })), [w, v])
   const mix = useMemo(() => strategyMix(w), [w, v])
-  const top = [...active].sort((a, b) => b.feesUsd - a.feesUsd).slice(0, 8)
-  const feed = w.events.filter((e) => e.kind !== 'reject').slice(0, 8)
+  const cards = [...active].sort((a, b) => b.feesUsd - a.feesUsd).slice(0, 6)
+  const recent = cards.length ? cards : w.positionOrder.map((id) => w.positions[id]).slice(-3).reverse()
+  const feed = w.events.filter((e) => e.kind !== 'reject').slice(0, 7)
+  const lastDecision = w.events[0]
   const entered = w.positionOrder.length
+  const mode = !w.live ? 'Connecting' : w.live.mode === 'live' ? 'Live funds' : 'Paper mode'
 
   return (
     <div>
-      <section className="grid gap-6 pb-10 pt-6 sm:pt-10 lg:grid-cols-[1.25fr_1fr] lg:items-end">
-        <div>
-          <p className="label flex items-center gap-2">
-            <span className="relative flex h-2 w-2">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-up opacity-60" />
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-up" />
-            </span>
-            {!w.live ? 'Connecting' : w.live.mode === 'live' ? 'Agent live' : 'Agent live · paper mode'} · cycle {fmtNum(w.cycle, 0)}
+      {/* ---- hero ---- */}
+      <section className="relative -mx-4 overflow-hidden sm:-mx-6">
+        <Floor horizon={0.74} className="opacity-95" />
+        <div className="relative mx-auto max-w-[1440px] px-4 pb-10 pt-14 sm:px-10 sm:pt-20">
+          <p className="label">
+            Ratchet / <span className="text-accent">Agent</span> · {mode} · cycle {fmtNum(w.cycle, 0)}
           </p>
-          <h1 className="mt-4 font-serif text-[52px] leading-[0.95] tracking-[-0.01em] sm:text-[80px]">
-            Liquidity for new tokens. Every fee burns <span className="text-accent">${TOKEN}</span>.
+          <h1 className="font-display mt-5 text-[64px] leading-[0.92] sm:text-[104px]">
+            Fees in.
+            <br />
+            Supply out.
           </h1>
-          <p className="mt-5 max-w-[580px] text-[17px] leading-relaxed text-muted">
-            An AI agent screens every new pool, puts treasury capital into the ones worth it and pulls out of the ones that are not. The trading fees those pools earn all go to buying back and burning {TOKEN}. Revenue comes from volume, not from launching tokens.
-          </p>
-          <div className="mt-7 flex flex-wrap gap-3">
-            <Link to="/pools" className="btn btn-primary">
-              See the pools <ArrowRight size={16} />
-            </Link>
-            <Link to="/agent" className="btn btn-ghost">
-              How the agent decides
+          <Link to="/docs" className="mt-7 inline-block font-mono text-[12.5px] uppercase tracking-[0.14em] text-ink hover:text-accent">
+            An AI agent that LPs new tokens and burns ${TOKEN} with every fee →
+          </Link>
+          <div className="mt-8 flex flex-wrap gap-3">
+            <BuyButton big />
+            <Link to="/pools" className="btn btn-ghost">
+              See the pools
             </Link>
           </div>
-        </div>
-
-        <div className="rounded-2xl border border-line bg-card p-5 sm:p-6">
-          <div className="flex items-center justify-between">
-            <p className="label">{TOKEN} burned</p>
-            <Link to="/burn" className="label !text-ink underline underline-offset-4 hover:!text-accent">
-              Burn log
-            </Link>
-          </div>
-          <p className="num mt-3 font-serif text-[64px] leading-none text-accent sm:text-[76px]">{fmtNum(w.ratch.burned, 2)}</p>
-          <div className="mt-4 h-2 overflow-hidden rounded-full bg-card-3" role="img" aria-label={`${(burnedPct * 100).toFixed(2)}% of supply burned`}>
-            <div className="h-full rounded-full bg-accent" style={{ width: `${Math.max(1, Math.min(100, burnedPct * 100 * 5))}%` }} />
-          </div>
-          <p className="mt-2 text-[13px] text-muted">
-            {ratchLive ? `${(burnedPct * 100).toFixed(2)}% of the ${fmtNum(w.ratch.supply0, 0)} supply · bar scaled to 20%` : `${TOKEN} launches on ${LAUNCH_VENUE}; fees build up in the vault until its address is set, then every one of them buys and burns.`}
-          </p>
-          <div className="mt-5 grid grid-cols-2 gap-4 border-t border-line pt-4">
-            <div>
-              <p className="label">Bought back</p>
-              <p className="num mt-1.5 text-[22px]">{fmtUsd(boughtBackUsd(w))}</p>
-            </div>
-            <div>
-              <p className="label">{ratchLive ? 'Next buyback' : 'Fees waiting to burn'}</p>
-              <p className="num mt-1.5 text-[22px]">{fmtUsd(pending, { compact: false })}</p>
-              <p className="text-[12px] text-dim">
-                {ratchLive ? `collected every ${POLICY.collectEveryHours}h, next in ${Math.max(1, Math.round(nextBuyback / 60_000))} min` : 'in the fee vault and in open positions'}
-              </p>
-            </div>
+          <div className="mt-16 grid grid-cols-2 gap-3 sm:mt-24 sm:flex sm:justify-end">
+            <HorizonStat label="Treasury" value={fmtUsd(treasury)} />
+            <HorizonStat label="Pools judged" value={fmtNum(w.candidates, 0)} />
+            <HorizonStat label={`$${TOKEN} burned`} value={fmtNum(w.ratch.burned, 0)} />
+            <HorizonStat label="Fees → burn" value={fmtUsd(feesAll + (w.live?.feeVaultUsd ?? 0))} accent />
           </div>
         </div>
       </section>
 
-      <section className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Fees, last 24h" value={fmtUsd(fees24)} sub={`${fmtUsd(feesAll)} since launch, all burned`} accent />
+      {/* ---- positions ---- */}
+      <section className="mt-14">
+        <SectionTitle
+          kicker={cards.length ? 'Live positions' : 'Positions'}
+          title="In the pools"
+          right={
+            <Link to="/pools" className="btn btn-ghost !min-h-[40px]">
+              All pools →
+            </Link>
+          }
+        />
+        {recent.length ? (
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {recent.map((p) => (
+              <PoolCard key={p.id} pos={p} w={w} />
+            ))}
+          </div>
+        ) : (
+          <div className="relative overflow-hidden rounded-[16px] border border-white/[0.07] bg-[#050506]">
+            <Floor horizon={0.62} intensity={0.8} />
+            <div className="relative flex min-h-[300px] flex-col items-center justify-center px-6 py-14 text-center">
+              <p className="font-slab text-[40px] leading-none text-transparent sm:text-[64px]" style={{ WebkitTextStroke: '1.5px #ff6a1a', textShadow: '0 0 30px rgb(255 106 26 / 0.4)' }}>
+                Screening
+              </p>
+              <p className="mt-6 max-w-[560px] text-[15px] text-muted">
+                No open positions yet. The agent has judged {fmtNum(w.candidates, 0)} new pools and enters only the ones that pass every safety gate and score {POLICY.enterScore}+.
+              </p>
+              {lastDecision && (
+                <p className="label mt-4 max-w-[640px] !normal-case !tracking-[0.04em]">
+                  Last decision {timeAgo(lastDecision.t, now)}: {lastDecision.title}. {lastDecision.detail}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ---- figures ---- */}
+      <section className="mt-12 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat label="Fees, last 24h" value={fmtUsd(fees24)} sub={`${fmtUsd(feesAll)} since launch, all to the burn`} accent />
         <Stat
           label="Treasury"
           value={fmtUsd(treasury)}
@@ -115,23 +156,40 @@ export function Home() {
             </>
           }
         />
-        <Stat label="Deployed" value={fmtUsd(deployed)} sub={`${active.length} of ${POLICY.maxPositions} positions · ${fmtPct(deployed / treasury, 0).replace('+', '')} of treasury`} />
-        <Stat label="Pools screened" value={fmtNum(w.candidates, 0)} sub={`${entered} entered (${((entered / Math.max(1, w.candidates)) * 100).toFixed(1)}%) · ${fmtNum(w.scanned, 0)} new pools seen`} />
+        <Stat label="Deployed" value={fmtUsd(deployed)} sub={`${active.length} of ${POLICY.maxPositions} positions · ${fmtPct(deployed / Math.max(1e-9, treasury), 0).replace('+', '')} of treasury`} />
+        <Stat label="Pools judged" value={fmtNum(w.candidates, 0)} sub={`${entered} entered · ${fmtNum(w.scanned, 0)} new pools seen`} />
       </section>
 
       <section className="mt-3 grid gap-3 lg:grid-cols-[1.6fr_1fr]">
         <Card title="Trading fees per day" right={<span className="label">UTC · all sent to the burn</span>}>
           <BarChart data={days} label="Fees" />
         </Card>
-        <Card title="Where the fees come from">
-          <ul className="space-y-5">
+        <Card title={`$${TOKEN} burn`} right={<Link to="/burn" className="label !text-ink underline underline-offset-4 hover:!text-accent">Burn log</Link>}>
+          <p className="num font-display text-[56px] leading-none text-accent" style={{ textShadow: '0 0 30px rgb(255 106 26 / 0.4)' }}>
+            {fmtNum(w.ratch.burned, 2)}
+          </p>
+          <p className="mt-3 text-[13px] text-muted">
+            {ratchLive ? `$${TOKEN} burned so far.` : `$${TOKEN} launches on ${LAUNCH_VENUE}. Fees build up in the vault until its address is set; then every one of them buys and burns.`}
+          </p>
+          <div className="mt-5 grid grid-cols-2 gap-4 border-t border-white/[0.06] pt-4">
+            <div>
+              <p className="label">Bought back</p>
+              <p className="num mt-1.5 text-[22px]">{fmtUsd(boughtBackUsd(w))}</p>
+            </div>
+            <div>
+              <p className="label">{ratchLive ? 'Next buyback' : 'Waiting to burn'}</p>
+              <p className="num mt-1.5 text-[22px]">{fmtUsd(pending, { compact: false })}</p>
+              <p className="text-[12px] text-dim">{ratchLive ? `every ${POLICY.collectEveryHours}h, next in ${Math.max(1, Math.round(nextBuyback / 60_000))} min` : 'in the vault and open positions'}</p>
+            </div>
+          </div>
+          <ul className="mt-5 space-y-4 border-t border-white/[0.06] pt-4">
             {mix.map((m) => (
               <li key={m.key}>
-                <div className="flex items-baseline justify-between gap-3">
-                  <span className="font-medium">{m.label}</span>
-                  <span className="num font-mono text-[13px]">{fmtUsd(m.fees)}</span>
+                <div className="flex items-baseline justify-between gap-3 text-[14px]">
+                  <span>{m.label}</span>
+                  <span className="num font-mono text-[12px]">{fmtUsd(m.fees)}</span>
                 </div>
-                <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-card-3">
+                <div className="mt-2 h-1 overflow-hidden rounded-full bg-card-3">
                   <div className="h-full rounded-full bg-accent" style={{ width: `${Math.max(1, m.share * 100)}%` }} />
                 </div>
                 <p className="mt-1.5 text-[12px] text-dim">
@@ -143,60 +201,68 @@ export function Home() {
         </Card>
       </section>
 
-      <section className="mt-10">
-        <div className="mb-4 flex items-end justify-between gap-4">
-          <div>
-            <p className="label">Live positions</p>
-            <h2 className="mt-2 font-serif text-[36px] leading-none">Pools the agent is in</h2>
-          </div>
-          <Link to="/pools" className="btn btn-ghost !min-h-[40px]">
-            All pools <ArrowRight size={15} />
-          </Link>
-        </div>
-        <Card pad={false}>
-          <PositionsTable list={top} w={w} compact />
-        </Card>
-      </section>
-
-      <section className="mt-10 grid gap-3 lg:grid-cols-[1fr_1.4fr]">
+      {/* ---- how it works ---- */}
+      <section className="mt-16 grid gap-3 lg:grid-cols-[1fr_1.3fr]">
         <div>
-          <p className="label">How it works</p>
-          <h2 className="mt-2 font-serif text-[36px] leading-none">Four steps, every cycle</h2>
-          <ol className="mt-6 space-y-3">
+          <SectionTitle kicker="How it works" title="Every cycle" />
+          <ol className="grid gap-3">
             {STEPS.map((s, k) => (
-              <li key={s.title} className="flex gap-4 rounded-2xl border border-line bg-card p-4">
-                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-card-2 text-accent">
-                  <s.icon size={18} />
+              <li key={s.title} className="panel flex gap-5 p-5">
+                <span className="font-slab w-14 shrink-0 text-[40px] leading-none text-accent" style={{ textShadow: '0 0 20px rgb(255 106 26 / 0.4)' }}>
+                  0{k + 1}
                 </span>
                 <div>
-                  <p className="font-medium">
-                    <span className="font-mono text-[12px] text-dim">0{k + 1}</span> {s.title}
-                  </p>
-                  <p className="mt-1 text-[14px] leading-relaxed text-muted">{s.text}</p>
+                  <p className="font-display text-[20px] leading-tight">{s.title}</p>
+                  <p className="mt-1.5 text-[14px] leading-relaxed text-muted">{s.text}</p>
                 </div>
               </li>
             ))}
           </ol>
           <p className="mt-4 text-[13px] text-muted">
-            Typical fee APR on an active position right now:{' '}
-            <span className="text-ink">{aprText(active.reduce((s, p) => s + p.feesUsd, 0) / Math.max(1, active.reduce((s, p) => s + p.depositedUsd * ((now - p.openedAt) / (365 * DAY)), 0)))}</span>.
+            Fee APR on active positions right now:{' '}
+            <span className="text-ink">{aprText(active.reduce((s, p) => s + p.feesUsd, 0) / Math.max(1, active.reduce((s, p) => s + p.depositedUsd * ((now - p.openedAt) / (365 * DAY)), 0)))}</span>
           </p>
         </div>
-        <Card
-          title="Agent decisions"
-          right={
-            <Link to="/agent#log" className="label !text-ink underline underline-offset-4 hover:!text-accent">
-              Full log
-            </Link>
-          }
-        >
-          <ul aria-live="polite">
-            {feed.map((e) => (
-              <FeedItem key={e.id} e={e} now={now} />
-            ))}
-          </ul>
-          <p className="mt-2 text-[12px] text-dim">Last scan {timeAgo(now, now)} · {fmtNum(w.scanned, 0)} contracts seen</p>
-        </Card>
+        <div>
+          <SectionTitle
+            kicker="Decision log"
+            title="Agent decisions"
+            right={
+              <Link to="/agent#log" className="btn btn-ghost !min-h-[40px]">
+                Full log →
+              </Link>
+            }
+          />
+          <Card>
+            <ul aria-live="polite" className="pt-1">
+              {(feed.length ? feed : w.events.slice(0, 7)).map((e) => (
+                <FeedItem key={e.id} e={e} now={now} />
+              ))}
+            </ul>
+            <p className="label mt-2 !text-dim">
+              {fmtNum(w.scanned, 0)} new pools seen · {fmtNum(w.candidates, 0)} judged
+            </p>
+          </Card>
+        </div>
+      </section>
+
+      {/* ---- call to action ---- */}
+      <section className="relative mt-20 overflow-hidden rounded-[20px] bg-accent px-6 py-14 text-[#0b0b0c] sm:px-14 sm:py-20">
+        <svg viewBox="0 0 400 300" className="pointer-events-none absolute -right-10 bottom-0 hidden h-full md:block" aria-hidden="true">
+          <path d="M0 290 H120 V200 H240 V110 H400" fill="none" stroke="#0b0b0c" strokeWidth="34" strokeLinejoin="round" />
+          <path d="M60 300 V250 H170 V160 H290 V70 H400" fill="none" stroke="#0b0b0c" strokeWidth="10" strokeOpacity="0.25" strokeLinejoin="round" />
+        </svg>
+        <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#0b0b0c]/70">${TOKEN}</p>
+        <h2 className="font-display relative mt-3 max-w-[640px] text-[48px] leading-[0.95] sm:text-[72px]">Every fee burns ${TOKEN}.</h2>
+        <p className="relative mt-5 max-w-[520px] text-[17px] text-[#0b0b0c]/80">The agent earns trading fees on new tokens and spends every one of them buying ${TOKEN} back and sending it to the burn address.</p>
+        <div className="relative mt-8 flex flex-wrap gap-3">
+          <Link to="/burn" className="btn border-black bg-[#0b0b0c] text-ink shadow-[0_3px_0_#000,0_10px_24px_-10px_rgb(0_0_0/0.8)] hover:bg-[#1a1b1e]">
+            See the burn log →
+          </Link>
+          <Link to="/docs" className="btn border-black/30 text-[#0b0b0c] hover:bg-black/10">
+            Read the docs
+          </Link>
+        </div>
       </section>
     </div>
   )

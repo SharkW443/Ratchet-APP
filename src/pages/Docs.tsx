@@ -27,7 +27,7 @@ function Facts({ rows }: { rows: [string, string][] }) {
       {rows.map(([k, v]) => (
         <div key={k} className="bg-bg px-4 py-3.5">
           <dt className="label">{k}</dt>
-          <dd className="mt-1.5 font-serif text-[22px] leading-tight">{v}</dd>
+          <dd className="mt-1.5 font-display text-[22px] leading-tight">{v}</dd>
         </div>
       ))}
     </dl>
@@ -348,7 +348,7 @@ export function Docs() {
               {s.body}
             </section>
           ))}
-          <div className="rounded-2xl border border-line bg-card p-6 text-center">
+          <div className="panel p-6 text-center">
             <p className="text-[20px] font-semibold">See it work</p>
             <Link to="/agent" className="btn btn-primary mt-4">
               Open the agent

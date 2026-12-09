@@ -115,7 +115,7 @@ export function Agent() {
 
       <section className="mt-10" id="rules">
         <p className="label">Rulebook</p>
-        <h2 className="mt-2 font-serif text-[40px] leading-none">What it checks, and when it acts</h2>
+        <h2 className="mt-2 font-display text-[40px] leading-none">What it checks, and when it acts</h2>
         <div className="mt-6 grid gap-3 lg:grid-cols-3">
           <Card title="1 · Safety gates">
             <p className="mb-3 text-[13px] text-muted">All six must pass. One failure and the token is skipped, whatever its numbers.</p>
@@ -176,7 +176,7 @@ export function Agent() {
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <p className="label">Decision log</p>
-            <h2 className="mt-2 font-serif text-[40px] leading-none">Every call, with its reasoning</h2>
+            <h2 className="mt-2 font-display text-[40px] leading-none">Every call, with its reasoning</h2>
           </div>
           <div className="flex flex-wrap gap-2" role="group" aria-label="Filter decisions">
             {FILTERS.map((f) => (

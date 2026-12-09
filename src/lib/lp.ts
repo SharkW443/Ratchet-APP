@@ -147,10 +147,13 @@ export function closeTx(chain: ChainId, key: Key, tokenId: bigint, min0: bigint,
   return { to: getChain(chain).v4.positionManager as Address, data: modify([A.BURN_POSITION, A.TAKE_PAIR], params), value: 0n, label: 'Withdraw and close' }
 }
 
-/** Approvals the deposit needs: the token to Permit2, and Permit2 to the PositionManager. */
-export async function approvals(chain: ChainId, token: Address, symbol: string, owner: Address, amount: bigint): Promise<Tx[]> {
+/** Approvals a deposit (or, with the Universal Router as `spender`, a trade) needs: the token to
+ *  Permit2, and Permit2 to the contract that takes it. */
+export async function approvals(chain: ChainId, token: Address, symbol: string, owner: Address, amount: bigint, spender?: Address): Promise<Tx[]> {
   if (token === NATIVE || amount === 0n) return []
-  const c = getChain(chain).v4
+  const v4 = getChain(chain).v4
+  const c = { permit2: v4.permit2, positionManager: spender ?? v4.positionManager }
+  const who = spender ? 'Uniswap' : 'the position manager'
   const out: Tx[] = []
   const erc = await read(token, encodeFunctionData({ abi: erc20, functionName: 'allowance', args: [owner, c.permit2 as Address] }), (r) => decodeFunctionResult({ abi: erc20, functionName: 'allowance', data: r }))
   // exact amounts, never unlimited: nothing stays approved beyond this deposit
@@ -159,9 +162,17 @@ export async function approvals(chain: ChainId, token: Address, symbol: string, 
   const now = Math.floor(Date.now() / 1000)
   if (p2[0] < amount || p2[1] < now + 3600) {
     // this amount, for 30 days
-    out.push({ to: c.permit2 as Address, value: 0n, label: `Let the position manager take ${symbol}`, data: encodeFunctionData({ abi: permit2, functionName: 'approve', args: [token, c.positionManager as Address, amount > maxUint160 ? maxUint160 : amount, now + 30 * 86_400] }) })
+    out.push({ to: c.permit2 as Address, value: 0n, label: `Let ${who} take ${symbol}`, data: encodeFunctionData({ abi: permit2, functionName: 'approve', args: [token, c.positionManager as Address, amount > maxUint160 ? maxUint160 : amount, now + 30 * 86_400] }) })
   }
   return out
+}
+
+/** A plain ERC20 approval of exactly `amount`, when `spender` may not already take that much. */
+export async function directApproval(token: Address, symbol: string, owner: Address, spender: Address, amount: bigint, who: string): Promise<Tx[]> {
+  if (token === NATIVE || amount === 0n) return []
+  const now = await read(token, encodeFunctionData({ abi: erc20, functionName: 'allowance', args: [owner, spender] }), (r) => decodeFunctionResult({ abi: erc20, functionName: 'allowance', data: r }))
+  if (now >= amount) return []
+  return [{ to: token, value: 0n, label: `Allow ${who} to take ${symbol}`, data: encodeFunctionData({ abi: erc20, functionName: 'approve', args: [spender, amount] }) }]
 }
 
 // ---------- simulation and sending ----------

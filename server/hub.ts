@@ -148,6 +148,7 @@ export async function adminAction(action: string, chain?: string, args: Record<s
   if (!targets.length) throw new Error(`unknown chain ${chain}; running: ${CHAINS.join(', ')}`)
   if ((action === 'feesSent' || action === 'feesArrived') && !chain) throw new Error('name the chain for fee transfers')
   if (action.startsWith('propamm') && action !== 'propammStatus' && !chain) throw new Error('name the chain for prop AMM actions')
+  if (action.startsWith('index') && !chain) throw new Error('name the chain for index launchpad actions')
   const out: Obj = {}
   for (const w of targets as Worker[]) {
     if (!w.proc) {
@@ -156,7 +157,7 @@ export async function adminAction(action: string, chain?: string, args: Record<s
     }
     const id = ++seq
     // exitAll may close several positions, one transaction each; prop AMM actions wait for a tick
-    const ms = action === 'exitAll' ? 15 * 60_000 : action.startsWith('propamm') ? 6 * 60_000 : 60_000
+    const ms = action === 'exitAll' ? 15 * 60_000 : action.startsWith('propamm') || action.startsWith('index') ? 6 * 60_000 : 60_000
     out[w.chain] = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         w.pending.delete(id)

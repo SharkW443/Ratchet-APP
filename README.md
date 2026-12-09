@@ -1,6 +1,6 @@
 # Bellows
 
-An AI agent that provides liquidity to new tokens on **Robinhood Chain** and **Elysium** with treasury capital. Every trading fee its positions earn buys back **$BELLOWS** and sends it to the burn address. Revenue comes from trading volume. Bellows is not a launchpad.
+An AI agent that provides liquidity to new tokens on **Robinhood Chain** and **Elysium** with treasury capital. Every trading fee its positions earn buys back **$BELLOWS** and sends it to the burn address. Revenue comes from trading volume. The agent does not launch tokens; the index launchpad (below) lets visitors launch index tokens.
 
 - **The agent** (`server/agent/`) runs one process per chain (`server/worker.ts`).
   - It reads that chain's Uniswap v4 PoolManager block by block and screens every new pool.
@@ -9,6 +9,7 @@ An AI agent that provides liquidity to new tokens on **Robinhood Chain** and **E
 - **The server** (`server/index.ts`, `server/hub.ts`) starts the chain processes and merges their state into `/api/state`. It also serves the dashboard and relays the chat.
 - **The dashboard** (`src/`) shows that state. It has an "Ask the agent" chat that answers from it with read-only tools.
 - **Explore** (`server/pools/`, `/#/explore`) is a pool finder for both chains. It lists every pool that traded in the last 24 hours, replays liquidity ranges over each pool's real swaps, and shows the Bellows Picks. Visitors can deposit and withdraw from their own wallet. See [docs/POOLS.md](docs/POOLS.md).
+- **Indexes** (`contracts/BellowsIndex.sol`, `server/indexes/`, `/#/indexes`) is a launchpad for index tokens: one token, one Uniswap v4 pool per asset, locked liquidity, and a 1% fee shared with holders. Written and tested; not deployed yet. See [docs/INDEXES.md](docs/INDEXES.md).
 
 ## Modes
 
@@ -93,6 +94,8 @@ A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIU
 | `AGENT_DISABLED` | | `false` | Serve the site without running the agents. |
 | `POOL_FINDER` | | on | `off` stops the Explore pool finder processes. They hold no keys. |
 | `POOLS_RPC_RPS` | | `2` | Requests per second each pool finder makes to its chain's RPC, on top of the agent's. |
+| `INDEX_LAUNCHER_<CHAIN>` | | unset | The index launcher on that chain. Unset: the Indexes page says it opens soon there. |
+| `INDEX_LAUNCHER_BLOCK_<CHAIN>` | | found on chain | The block the launcher was deployed in. |
 
 ### Admin
 
@@ -153,6 +156,17 @@ The Explore page finds pools worth providing liquidity to on Robinhood Chain and
 
 The details are in [docs/POOLS.md](docs/POOLS.md).
 
+## Indexes
+
+Anyone can launch an index token from their wallet: 2 to 5 reviewed assets with weights, and a starting dollar value for the fixed supply of 1 billion tokens.
+
+- **Pools.** Each asset gets a Uniswap v4 pool. The pool holds that asset's share of the tokens, single-sided from the launch price up. The liquidity is locked forever.
+- **Fees.** The launcher is the hook of every index pool. It takes 1% of every trade in the asset. 30% goes to the treasury for $BELLOWS buybacks. The creator sets at launch how the rest splits between holders and the creator. Holders claim their part on the index page.
+- **Trading.** Visitors buy and sell from their wallet through the Universal Router, with an exact quote and a simulation first.
+- **Chat.** The agent can list indexes and read one.
+
+**Status: not deployed.** The contracts pass 118 simulated checks against the real PoolManager on both chains, plus an end-to-end run of the site's own transactions on a local fork. Deploying is an admin action from the treasury (`indexDeploy`, simulated unless `send: true`). It is done only with the owner's go-ahead. Details, tests and the deploy steps are in [docs/INDEXES.md](docs/INDEXES.md).
+
 ## Develop
 
 Node 22.18 or newer.
@@ -181,9 +195,14 @@ npm run typecheck
 npm run pools-test
 ```
 
+```bash
+CHAIN=elysium npm run index-test
+```
+
 - `npm run server` starts both chain agents and the API on port 8787, in paper mode unless `AGENT_MODE=live`. It serves `dist/` after `npm run build`.
 - `npm run dev` runs the dashboard with Vite and proxies `/api` to the server.
 - `npm run pools-test` checks the range replay against made-up swaps with known answers.
+- `npm run index-test` runs the index launchpad contracts against the chain's real Uniswap v4 in `eth_simulateV1` (no signing): launch, trades in all directions, fee shares, claims and guards. `npm run index-compile` rebuilds them.
 - `npm run selftest` finds an active pool on mainnet and simulates the full cycle on current state, without signing anything: buy, approvals, rungs and a range, collect, close and sell. Use `CHAIN=robinhood` or `CHAIN=elysium` to pick the chain. Both passed on mainnet state before this release.
 
 | File | Role |
@@ -209,6 +228,14 @@ npm run pools-test
 | `server/pools/picks.ts` | The Bellows Picks pairs |
 | `src/pages/Explore.tsx`, `src/pages/PoolReport.tsx` | The Explore pages |
 | `src/lib/lp.ts`, `src/components/AddLiquidity.tsx` | Deposits and withdrawals with the visitor's wallet |
+| `contracts/BellowsIndex.sol` | The index launchpad: launcher (Uniswap v4 hook), token factory, index token |
+| `server/indexes/launcher.ts` | Their ABIs, CREATE2 addresses and pool keys |
+| `server/indexes/service.ts` | Reads every index, its fees and its holders (in the pool finder process) |
+| `server/indexes/admin.ts` | Owner actions from the treasury: deploy, assets, terms, pause, protocol payout |
+| `server/indexes/test.ts` | The launchpad's simulation tests |
+| `src/lib/indexMath.ts`, `src/lib/indexTx.ts` | Launch prices, exact trade quotes, and the launch, trade and claim calldata |
+| `src/pages/Indexes.tsx`, `src/pages/IndexBuild.tsx`, `src/pages/IndexPage.tsx` | The Indexes pages |
+| `src/components/TxFlow.tsx` | Simulate, then sign in the wallet |
 | `src/lib/policy.ts` | The rulebook, shared by the agent and the dashboard |
 | `src/lib/agentSpec.ts` | The chat agent's prompt and read-only tools |
 

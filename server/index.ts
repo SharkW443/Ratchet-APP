@@ -146,6 +146,27 @@ async function admin(req: IncomingMessage, res: ServerResponse) {
   }
 }
 
+/** The index launchpad: /api/indexes for every chain, /api/indexes/{index,account}?chain=…&id=… for one index. */
+async function indexes(req: IncomingMessage, res: ServerResponse, url: URL) {
+  if (req.method !== 'GET') return send(res, 405, { error: 'GET only' })
+  if (limited(req, 300, 60_000, 'pools')) return send(res, 429, { error: 'rate_limited', detail: 'Too many requests; wait a minute.' })
+  const op = url.pathname.replace(/^\/api\/indexes\/?/, '')
+  try {
+    if (op === '') {
+      const chains = poolChains()
+      const out = await Promise.all(chains.map((c) => poolsQuery(c, 'indexes').catch((e: Error) => ({ chain: c, deployed: false, error: e.message, indexes: [] }))))
+      return send(res, chains.length ? 200 : 503, { chains: out })
+    }
+    if (op !== 'index' && op !== 'account') return send(res, 404, { error: 'unknown index request' })
+    const chain = url.searchParams.get('chain') ?? ''
+    if (!poolChains().includes(chain as never)) return send(res, 400, { error: `chain must be one of: ${poolChains().join(', ')}` })
+    const args = { id: (url.searchParams.get('id') ?? '').slice(0, 12), account: (url.searchParams.get('account') ?? '').slice(0, 42) }
+    send(res, 200, await poolsQuery(chain, op === 'index' ? 'index' : 'index-account', args))
+  } catch (e) {
+    send(res, 404, { error: (e as Error).message })
+  }
+}
+
 /** The pool finder: /api/pools/{status,picks} for every chain, {tokens,search,pool,strategy}?chain=… for one. */
 async function pools(req: IncomingMessage, res: ServerResponse, url: URL) {
   const op = url.pathname.slice('/api/pools/'.length)
@@ -191,6 +212,7 @@ createServer((req, res) => {
   }
   if (url.pathname === '/api/state') return state(req, res)
   if (url.pathname.startsWith('/api/pools/')) return void pools(req, res, url)
+  if (url.pathname === '/api/indexes' || url.pathname.startsWith('/api/indexes/')) return void indexes(req, res, url)
   if (url.pathname === '/api/health') return send(res, ready() ? 200 : 503, { ready: ready(), ...health() })
   if (url.pathname === '/api/propamm') {
     const chains = propammViews()

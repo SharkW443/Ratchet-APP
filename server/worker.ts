@@ -3,6 +3,7 @@
 import { adminAction, agent, startAgent } from './agent/agent.ts'
 import { buildWorld } from './agent/view.ts'
 import { propammAdmin } from './propamm/admin.ts'
+import { indexAdmin } from './indexes/admin.ts'
 import { PropAmm } from './propamm/quoter.ts'
 import { Taker } from './propamm/taker.ts'
 
@@ -46,7 +47,8 @@ setInterval(() => {
 process.on('message', (m: Msg) => {
   if (m?.type === 'shutdown') return shutdown()
   if (m?.type !== 'admin') return
-  const run = m.action.startsWith('propamm') ? propammAdmin(amm, m.action, m.args ?? {}) : adminAction(m.action, (m.args ?? {}) as { amount?: number })
+  const args = m.args ?? {}
+  const run = m.action.startsWith('propamm') ? propammAdmin(amm, m.action, args) : m.action.startsWith('index') ? indexAdmin(m.action, args) : adminAction(m.action, args as { amount?: number })
   run.then(
     (value) => process.send?.({ type: 'result', id: m.id, ok: true, value }),
     (e: Error) => process.send?.({ type: 'result', id: m.id, ok: false, error: e.message }),

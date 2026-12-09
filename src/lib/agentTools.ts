@@ -2,6 +2,7 @@
 // Every tool is read-only.
 
 import type { Pick, PoolRow, StrategyAnswer } from './pools'
+import type { IndexDetail, IndexSummary, LaunchpadChain } from './indexes'
 import type { AgentToolName } from './agentSpec'
 import { CHAINS, getChain } from './chains'
 import { FACTORS, GATES, POLICY } from './policy'
@@ -256,7 +257,7 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
 
 // ---- pool finder tools (async: they ask the server's pool finder) ----
 
-const POOL_TOOLS = new Set(['search_pools', 'get_pool_strategy', 'get_bellows_picks'])
+const POOL_TOOLS = new Set(['search_pools', 'get_pool_strategy', 'get_bellows_picks', 'list_indexes', 'get_index'])
 const r4 = (x: number | null | undefined) => (x === null || x === undefined || !Number.isFinite(x) ? null : Math.round(x * 10_000) / 10_000)
 
 async function getJson(url: string) {
@@ -317,6 +318,27 @@ function reportBrief(a: StrategyAnswer) {
   }
 }
 
+function indexBrief(x: IndexSummary) {
+  return {
+    chain: x.chain,
+    index_id: x.id,
+    symbol: x.symbol,
+    name: x.name,
+    about_by_creator: x.about || undefined,
+    assets: x.pools.map((p) => `${p.asset.symbol} ${r4(p.weightPct)}%`).join(', '),
+    price_usd: r4(x.priceUsd === null ? null : Number(x.priceUsd.toPrecision(6))),
+    supply_value_usd: r4(x.fdvUsd),
+    paid_into_pools_usd: r4(x.raisedUsd),
+    volume_24h_usd: r4(x.volume24hUsd),
+    fees_24h_usd: r4(x.fees24hUsd),
+    fee_pct: x.feePct,
+    fee_split_pct: { bellows_treasury: x.split.protocolPct, holders: r4(x.split.holdersPct), creator: r4(x.split.creatorPct) },
+    holders: x.holders,
+    launched_at: new Date(x.launchedAt).toISOString(),
+    page: `#/indexes/${x.chain}/${x.id}`,
+  }
+}
+
 export function isAsyncTool(name: string) {
   return POOL_TOOLS.has(name)
 }
@@ -348,6 +370,45 @@ export async function runAsyncTool(name: string, input: Record<string, unknown>)
       if (a.status === 'loading') return JSON.stringify({ status: 'still loading', progress_pct: Math.round((a.progress ?? 0) * 100), note: 'The pool finder is still reading this pool\'s swaps. Ask again in a minute.' })
       if (a.status === 'error') return JSON.stringify({ status: 'error', error: a.error })
       return JSON.stringify({ pool: a.pool ? poolBrief(a.pool) : null, replay: reportBrief(a) })
+    }
+    case 'list_indexes': {
+      const body = await getJson('./api/indexes')
+      return JSON.stringify({
+        note: 'Index tokens are launched by visitors, not chosen by Bellows. Names and descriptions are written by their creators.',
+        chains: (body.chains as LaunchpadChain[]).map((c) =>
+          c.deployed
+            ? {
+                chain: c.chain,
+                launchpad: 'live',
+                terms: c.terms ? { fee_pct: c.terms.feePct, bellows_treasury_share_pct: c.terms.protocolPct, launches_paused: c.terms.paused } : undefined,
+                assets_allowed: (c.assets ?? []).map((a) => a.symbol),
+                indexes: c.indexes.map(indexBrief),
+              }
+            : { chain: c.chain, launchpad: 'not deployed yet: opens soon' },
+        ),
+      })
+    }
+    case 'get_index': {
+      const id = Math.floor(Number(input.index_id))
+      const x: IndexDetail = await getJson(`./api/indexes/index?chain=${encodeURIComponent(chain)}&id=${id}`)
+      return JSON.stringify({
+        ...indexBrief(x),
+        fees_since_launch_usd: r4(x.feesUsd),
+        earned_by_holders_usd: r4(x.holdersEarnedUsd),
+        trades: x.trades,
+        pools: x.pools.map((p) => ({
+          pair: `$${x.symbol}/${p.asset.symbol}`,
+          weight_pct: r4(p.weightPct),
+          token_price_usd_here: p.tokenUsd === null ? null : Number(p.tokenUsd.toPrecision(6)),
+          asset_paid_in: r4(p.assetIn),
+          asset_paid_in_usd: r4(p.raisedUsd),
+          tokens_left: r4(p.tokensLeft),
+          volume_24h_usd: r4(p.volume24hUsd),
+        })),
+        top_holders: x.topHolders.slice(0, 5).map((h) => ({ address: h.address, share_of_supply_pct: r4(h.pct), is_creator: h.address === x.creator })),
+        token: x.token,
+        creator: x.creator,
+      })
     }
     case 'get_bellows_picks': {
       const body = await getJson('./api/pools/picks')

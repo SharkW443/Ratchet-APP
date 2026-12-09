@@ -1,11 +1,13 @@
 // The pool finder for one chain (CHAIN), run by the web server (server/hub.ts) beside that chain's
 // agent but in its own process: it reads a lot of swap logs and replays strategies, and neither
 // should slow the agents' trading. It holds no keys and sends no transactions.
+import { IndexService } from '../indexes/service.ts'
 import { PoolService } from './service.ts'
 
 type Msg = { type: 'query'; id: number; op: string; args?: Record<string, unknown> } | { type: 'shutdown' }
 
 const svc = new PoolService()
+const idx = new IndexService(svc)
 const str = (v: unknown, max = 80) => (typeof v === 'string' ? v.slice(0, max) : '')
 const num = (v: unknown, d: number) => (Number.isFinite(Number(v)) && v !== '' && v !== undefined && v !== null ? Number(v) : d)
 
@@ -25,6 +27,12 @@ async function answer(op: string, a: Record<string, unknown>): Promise<unknown> 
       return svc.listPicks()
     case 'simulate':
       return svc.simulate(a.from, a.txs)
+    case 'indexes':
+      return idx.list()
+    case 'index':
+      return idx.get(Math.floor(num(a.id, -1)))
+    case 'index-account':
+      return idx.account(Math.floor(num(a.id, -1)), str(a.account, 42))
     default:
       throw new Error(`unknown query ${op}`)
   }
@@ -41,6 +49,7 @@ process.on('message', (m: Msg) => {
 
 function shutdown() {
   try {
+    idx.stop()
     svc.stop()
   } finally {
     process.exit(0)
@@ -53,3 +62,4 @@ svc.start().catch((e: Error) => {
   console.error('[pools] did not start:', e.message)
   process.exit(1)
 })
+idx.start().catch((e: Error) => console.error('[indexes] did not start:', e.message))

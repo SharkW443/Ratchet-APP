@@ -1,4 +1,4 @@
-import { Activity, BookOpen, Bot, Compass, Flame, LayoutGrid, Search } from 'lucide-react'
+import { Activity, BookOpen, Bot, Compass, Flame, Layers, LayoutGrid, Search } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { APP_NAME, LAUNCH_URL, LAUNCH_VENUE, TOKEN, X_URL } from '../lib/config'
@@ -12,6 +12,7 @@ import { Toaster } from './ui'
 
 const NAV = [
   { to: '/explore', label: 'Explore', icon: Compass },
+  { to: '/indexes', label: 'Indexes', icon: Layers },
   { to: '/pools', label: 'Pools', icon: LayoutGrid },
   { to: '/agent', label: 'Agent', icon: Bot },
   { to: '/propamm', label: 'Prop AMM', icon: Activity },
@@ -62,7 +63,7 @@ function NavItems({ className = '' }: { className?: string }) {
         >
           {({ isActive }) => (
             <>
-              <n.icon size={14} strokeWidth={1.75} />
+              <n.icon size={14} strokeWidth={1.75} className="hidden min-[1500px]:block" />
               {n.label}
               {isActive && <span className="glow-line absolute inset-x-2 -bottom-[3px] h-[2px]" />}
             </>
@@ -81,7 +82,7 @@ function SearchBox() {
     nav(`/pools${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''}`)
   }
   return (
-    <form onSubmit={submit} className="relative hidden max-w-[560px] flex-1 xl:block" role="search">
+    <form onSubmit={submit} className="relative hidden max-w-[560px] flex-1 min-[1400px]:block" role="search">
       <label className="sr-only" htmlFor="site-search">
         Search pools
       </label>
@@ -134,7 +135,7 @@ export function Layout() {
             <Mark className="h-7 w-7" />
             <Wordmark className="text-[18px] sm:text-[20px]" />
           </Link>
-          <NavItems className="hidden items-center md:flex" />
+          <NavItems className="hidden items-center xl:flex" />
           <div className="flex flex-1 items-center justify-end gap-2 lg:gap-4 lg:pl-4">
             <SearchBox />
             <div className="flex shrink-0 items-center gap-2">
@@ -146,7 +147,7 @@ export function Layout() {
             </div>
           </div>
         </div>
-        <NavItems className="scrollbar-none flex overflow-x-auto px-2 pb-1 md:hidden" />
+        <NavItems className="scrollbar-none flex overflow-x-auto px-2 pb-1 xl:hidden" />
       </header>
       <main id="main" className="mx-auto w-full max-w-[1440px] flex-1 px-4 sm:px-6">
         <Outlet />
@@ -232,7 +233,7 @@ function Ticker() {
 
 function Footer() {
   const cols: { title: string; links: { label: string; to?: string; href?: string }[] }[] = [
-    { title: 'Bellows', links: [{ label: 'Home', to: '/' }, { label: 'Explore pools', to: '/explore' }, { label: 'Bellows Picks', to: '/explore' }, { label: 'Agent positions', to: '/pools' }, { label: 'Agent', to: '/agent' }, { label: 'Decision log', to: '/agent#log' }] },
+    { title: 'Bellows', links: [{ label: 'Home', to: '/' }, { label: 'Explore pools', to: '/explore' }, { label: 'Bellows Picks', to: '/explore' }, { label: 'Indexes', to: '/indexes' }, { label: 'Agent positions', to: '/pools' }, { label: 'Agent', to: '/agent' }, { label: 'Decision log', to: '/agent#log' }] },
     { title: `$${TOKEN}`, links: [{ label: `Launch on ${LAUNCH_VENUE}`, ...(LAUNCH_URL ? { href: LAUNCH_URL } : { to: '/burn' }) }, { label: 'Burn log', to: '/burn' }] },
     { title: 'Learn', links: [{ label: 'How it works', to: '/docs' }, { label: 'Ask the agent', to: '/agent' }] },
     { title: 'Networks', links: CHAINS.map((c) => ({ label: c.name, href: c.explorer })) },

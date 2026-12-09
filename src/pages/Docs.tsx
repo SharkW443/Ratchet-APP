@@ -58,7 +58,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
           {APP_NAME} is an AI agent that provides liquidity to new tokens with treasury capital. It screens every new pool on {chainNames}, puts liquidity into the tokens that pass, manages the positions and pulls out of the ones that stop being worth it.
         </P>
         <P>
-          Every trading fee those positions earn is used to buy back <B>${TOKEN}</B> and burn it. Revenue comes from trading volume in the pools, not from launching tokens: {APP_NAME} is not a launchpad and never deploys tokens of its own besides ${TOKEN}.
+          Every trading fee those positions earn is used to buy back <B>${TOKEN}</B> and burn it. Revenue comes from trading volume in the pools, not from launching tokens: the agent never deploys tokens of its own besides ${TOKEN}. Visitors can launch index tokens on the index launchpad, below.
         </P>
         <Facts
           rows={[
@@ -246,6 +246,23 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
         </P>
         <P>
           ${TOKEN}’s supply only goes down. The buy pressure from buybacks follows the trading volume in the agent’s pools. More volume means more fees, and more fees mean more ${TOKEN} burned. That is a mechanism, not a promise: volume can fall, and the price of ${TOKEN} is set by the market.
+        </P>
+      </>
+    ),
+  },
+  {
+    id: 'indexes',
+    title: 'Index launchpad',
+    body: (
+      <>
+        <P>
+          On the Indexes page anyone can launch an index token from their own wallet: 2 to 5 reviewed assets, each at least 5% of the index, and a starting dollar value for the fixed supply of 1 billion tokens. Each asset gets its own Uniswap v4 pool. The pool holds that asset’s share of the tokens, from the launch price up. That liquidity is locked forever, and the token has no owner and no mint.
+        </P>
+        <P>
+          The launchpad is the hook of every index pool. It takes 1% of every trade, in the asset. 30% goes to the Bellows treasury for ${TOKEN} buybacks; the creator chose at launch how the rest splits between holders and themselves. Holders earn in proportion to what they hold and claim on the index page.
+        </P>
+        <P>
+          An index token is not a fund. Nobody rebalances it, and it gives no claim on the assets in its pools. Each pool prices it on its own, and a pool pays out only the assets buyers paid into it. The launchpad is tested against the real Uniswap v4 on both chains and opens on each chain once it is deployed there.
         </P>
       </>
     ),

@@ -10,6 +10,9 @@ import { Burn } from './pages/Burn'
 import { Docs } from './pages/Docs'
 import { Explore } from './pages/Explore'
 import { Home } from './pages/Home'
+import { IndexBuild } from './pages/IndexBuild'
+import { IndexPage } from './pages/IndexPage'
+import { Indexes } from './pages/Indexes'
 import { Pool } from './pages/Pool'
 import { PoolReport } from './pages/PoolReport'
 import { Pools } from './pages/Pools'
@@ -23,6 +26,9 @@ const router = createHashRouter([
       { path: '/', element: <Home /> },
       { path: '/explore', element: <Explore /> },
       { path: '/explore/:chain/:id', element: <PoolReport /> },
+      { path: '/indexes', element: <Indexes /> },
+      { path: '/indexes/new', element: <IndexBuild /> },
+      { path: '/indexes/:chain/:id', element: <IndexPage /> },
       { path: '/pools', element: <Pools /> },
       { path: '/pool/:id', element: <Pool /> },
       { path: '/agent', element: <Agent /> },

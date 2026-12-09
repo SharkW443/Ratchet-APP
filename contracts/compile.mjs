@@ -1,7 +1,8 @@
-// Compiles contracts/BellowsPropAMM.sol with solc-js and writes contracts/out/BellowsPropAMM.json
-// (ABI + creation bytecode). With --test it also builds the v4-core test routers used by
-// server/propamm/hooktest.ts into contracts/out/test/ (not committed).
-//   node contracts/compile.mjs [--test]
+// Compiles contracts/BellowsPropAMM.sol and contracts/BellowsIndex.sol with solc-js and writes their
+// artifacts (ABI + bytecode) to contracts/out/; --index or --propamm builds one of the two. With
+// --test it also builds the v4-core test routers the simulation tests use into contracts/out/test/
+// (not committed).
+//   node contracts/compile.mjs [--index|--propamm] [--test]
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
@@ -21,6 +22,9 @@ const SETTINGS = {
   outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object', 'evm.deployedBytecode.object'] } },
 }
 
+// fewer optimizer runs keep the index launcher under the 24 KB contract limit
+const INDEX_SETTINGS = { ...SETTINGS, optimizer: { enabled: true, runs: 200 } }
+
 function findImport(path) {
   const candidates = path.startsWith('@uniswap/v4-core/')
     ? [join(root, 'node_modules', path)]
@@ -29,8 +33,8 @@ function findImport(path) {
   return { error: `not found: ${path}` }
 }
 
-function build(sources) {
-  const input = { language: 'Solidity', sources, settings: SETTINGS }
+function build(sources, settings = SETTINGS) {
+  const input = { language: 'Solidity', sources, settings }
   const out = JSON.parse(solc.compile(JSON.stringify(input), { import: findImport }))
   const errors = (out.errors || []).filter((e) => e.severity === 'error')
   for (const w of (out.errors || []).filter((e) => e.severity !== 'error')) {
@@ -43,11 +47,11 @@ function build(sources) {
   return out.contracts
 }
 
-function save(file, name, c) {
+function save(file, name, c, settings = SETTINGS) {
   const art = {
     contractName: name,
     compiler: `solc ${solc.version()}`,
-    settings: { optimizer: SETTINGS.optimizer, evmVersion: SETTINGS.evmVersion },
+    settings: { optimizer: settings.optimizer, evmVersion: settings.evmVersion },
     abi: c.abi,
     bytecode: '0x' + c.evm.bytecode.object,
     deployedBytecode: '0x' + c.evm.deployedBytecode.object,
@@ -57,8 +61,17 @@ function save(file, name, c) {
   console.log(`${name}: ${(c.evm.deployedBytecode.object.length / 2).toLocaleString()} bytes runtime → ${file.replace(root + '/', '')}`)
 }
 
-const main = build({ 'BellowsPropAMM.sol': { content: readFileSync(join(here, 'BellowsPropAMM.sol'), 'utf8') } })
-save(join(here, 'out/BellowsPropAMM.json'), 'BellowsPropAMM', main['BellowsPropAMM.sol'].BellowsPropAMM)
+const only = process.argv.includes('--index') ? 'index' : process.argv.includes('--propamm') ? 'propamm' : null
+if (only !== 'index') {
+  const main = build({ 'BellowsPropAMM.sol': { content: readFileSync(join(here, 'BellowsPropAMM.sol'), 'utf8') } })
+  save(join(here, 'out/BellowsPropAMM.json'), 'BellowsPropAMM', main['BellowsPropAMM.sol'].BellowsPropAMM)
+}
+if (only !== 'propamm') {
+  const idx = build({ 'BellowsIndex.sol': { content: readFileSync(join(here, 'BellowsIndex.sol'), 'utf8') } }, INDEX_SETTINGS)
+  for (const name of ['BellowsIndexLauncher', 'BellowsIndexToken', 'BellowsIndexTokenFactory']) {
+    save(join(here, `out/${name}.json`), name, idx['BellowsIndex.sol'][name], INDEX_SETTINGS)
+  }
+}
 
 if (process.argv.includes('--test')) {
   const tests = build({

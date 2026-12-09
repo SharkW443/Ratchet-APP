@@ -8,16 +8,21 @@
 //   POST /api/admin {"action":"indexTerms","chain":"elysium","args":{"feeBps":100,"protocolBps":3000,"creationFeeWei":"0","send":true}}
 //   POST /api/admin {"action":"indexPause","chain":"elysium","args":{"paused":true,"send":true}}
 //   POST /api/admin {"action":"indexClaimProtocol","chain":"elysium","args":{"send":true}}
+//   POST /api/admin {"action":"indexLaunch","chain":"robinhood","args":{"name":"…","symbol":"…","about":"…",
+//        "assets":[{"asset":"native","pct":50},{"asset":"stable","pct":50}],"fdvUsd":25000,"holdersPct":100,"buyUsd":0,"send":true}}
+//     an index launched by the treasury (its creator), priced the way the site prices one
 //
 // The site finds a launcher this treasury deployed by itself (its address follows from the
 // treasury); INDEX_LAUNCHER_<CHAIN> overrides it.
 import { encodeFunctionData, isAddress, parseAbi, type Address } from 'viem'
-import { ADDR, adminPub as pub, treasury } from '../agent/chain.ts'
+import { INDEX_SUPPLY, MAX_ASSETS, MIN_WEIGHT_PCT, launchState, launchUsd, quoteTrade, startTick, weightsBps } from '../../src/lib/indexMath.ts'
+import { agent } from '../agent/agent.ts'
+import { ADDR, NET, adminPub as pub, erc20Abi, treasury } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
 import type { Tx } from '../agent/v4.ts'
 import { run } from '../propamm/admin.ts'
 import { readDeployed, writeDeployed } from './deployed.ts'
-import { CREATE2_DEPLOYER, NATIVE, ZERO_SALT, deployCalldata, factoryInitcode, plannedLauncher } from './launcher.ts'
+import { CREATE2_DEPLOYER, NATIVE, ZERO_SALT, deployCalldata, factoryInitcode, launcherAbi, plannedLauncher } from './launcher.ts'
 
 const ownerAbi = parseAbi([
   'function setAsset(address asset, bool allowed)',
@@ -106,6 +111,79 @@ export async function indexAdmin(action: string, a: Args) {
     return { owed: Object.fromEntries(assets.map((x, i) => [x, String(owed[i])])), ...(await run(txs, send)) }
   }
 
-  throw new Error(`unknown index action ${action}; try indexDeploy, indexAsset, indexTerms, indexPause or indexClaimProtocol`)
+  if (action === 'indexLaunch') return launchIndex(launcher, a, send)
+
+  throw new Error(`unknown index action ${action}; try indexDeploy, indexAsset, indexTerms, indexPause, indexClaimProtocol or indexLaunch`)
 }
 
+
+/** An index launched by the treasury, which becomes its creator. Same checks and prices as the site. */
+async function launchIndex(launcher: Address, a: Args, send: boolean) {
+  const name = String(a.name ?? '').trim()
+  const symbol = String(a.symbol ?? '').trim()
+  const about = String(a.about ?? '').trim()
+  const fdv = Number(a.fdvUsd)
+  const holdersPct = a.holdersPct === undefined ? 50 : Number(a.holdersPct)
+  const buyUsd = Number(a.buyUsd ?? 0)
+  const legs = Array.isArray(a.assets) ? (a.assets as { asset?: unknown; pct?: unknown }[]) : []
+  if (!name || name.length > 40) throw new Error('name: 1 to 40 characters')
+  if (!/^[A-Z0-9]{1,12}$/.test(symbol)) throw new Error('symbol: 1 to 12 capital letters or digits')
+  if (about.length > 280) throw new Error('about: up to 280 characters')
+  if (!(fdv >= 1000 && fdv <= 1e12)) throw new Error('fdvUsd: the starting value of the whole supply, $1,000 to $1 trillion')
+  if (!(holdersPct >= 0 && holdersPct <= 100)) throw new Error('holdersPct: 0 to 100')
+  if (!(buyUsd >= 0 && buyUsd <= fdv / 2)) throw new Error('buyUsd: 0 to half the starting value')
+  if (legs.length < 2 || legs.length > MAX_ASSETS) throw new Error(`assets: 2 to ${MAX_ASSETS}`)
+  const pcts = legs.map((l) => Number(l.pct))
+  if (pcts.some((x) => !(x >= MIN_WEIGHT_PCT)) || Math.abs(pcts.reduce((x, y) => x + y, 0) - 100) > 1e-9) throw new Error(`weights: each at least ${MIN_WEIGHT_PCT}%, adding to 100%`)
+
+  const ethUsd = agent.s.ethUsd
+  if (!ethUsd) throw new Error(`waiting for the ${NET.native}/USD price`)
+  const priced = legs.map((l) => {
+    const k = String(l.asset ?? '').toLowerCase()
+    if (k === 'native' || k === NATIVE) return { address: NATIVE, symbol: NET.native, usd: ethUsd, decimals: 18 }
+    if (k === 'stable' || k === ADDR.stable.toLowerCase()) return { address: ADDR.stable as Address, symbol: 'stable', usd: 1, decimals: NET.usd.stableDecimals }
+    throw new Error(`${String(l.asset)}: launches from here take "native" (the gas coin) and "stable" (the chain's stablecoin)`)
+  })
+  if (new Set(priced.map((p) => p.address)).size !== priced.length) throw new Error('each asset can be in the index once')
+
+  const [feeBps, creationFee] = await Promise.all([
+    pub.readContract({ address: launcher, abi: launcherAbi, functionName: 'feeBps' }) as Promise<number>,
+    pub.readContract({ address: launcher, abi: launcherAbi, functionName: 'creationFee' }) as Promise<bigint>,
+  ])
+  const bps = weightsBps(pcts)
+  const plan = priced.map((p, k) => {
+    const tick = startTick(fdv / INDEX_SUPPLY, p.usd, p.decimals)
+    const usd = (buyUsd * bps[k]) / 10_000
+    const raw = BigInt(Math.floor((usd / p.usd) * 10 ** p.decimals))
+    const out = raw > 0n ? quoteTrade(launchState(tick, (INDEX_SUPPLY * bps[k]) / 10_000, p.decimals), 'buy', Number(raw), Number(feeBps)).out : 0
+    return { ...p, tick, bps: bps[k], raw, out, launchUsd: launchUsd(tick, p.usd, p.decimals) }
+  })
+  const nativeBuy = plan.reduce((x, p) => (p.address === NATIVE ? x + p.raw : x), 0n)
+  const txs: Tx[] = plan
+    .filter((p) => p.address !== NATIVE && p.raw > 0n)
+    .map((p) => ({ label: `let the launchpad take the ${p.symbol} first buy`, to: p.address, value: 0n, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [launcher, p.raw] }) }))
+  const buys = plan.some((p) => p.raw > 0n)
+  txs.push({
+    label: `launch $${symbol}`,
+    to: launcher,
+    value: creationFee + nativeBuy,
+    data: encodeFunctionData({
+      abi: launcherAbi,
+      functionName: 'launch',
+      args: [{
+        name, symbol, meta: about, creator: treasury!.address, holdersBps: Math.round(holdersPct * 100),
+        assets: plan.map((p) => p.address), weightsBps: plan.map((p) => p.bps), startTicks: plan.map((p) => p.tick),
+        buyAmounts: buys ? plan.map((p) => p.raw) : [], minTokensOut: buys ? plan.map((p) => BigInt(Math.floor(p.out * 0.99))) : [],
+      }],
+    }),
+  })
+  const before = (await pub.readContract({ address: launcher, abi: launcherAbi, functionName: 'indexCount' })) as bigint
+  const r = await run(txs, send)
+  const id = r.sent ? Number((await pub.readContract({ address: launcher, abi: launcherAbi, functionName: 'indexCount' })) as bigint) - 1 : Number(before)
+  return {
+    ...r,
+    index: { id, name, symbol, creator: treasury!.address, holdersPct, fdvUsd: fdv, priceUsd: fdv / INDEX_SUPPLY, page: `/#/indexes/${CONFIG.chain}/${id}` },
+    pools: plan.map((p) => ({ asset: p.symbol, weightPct: p.bps / 100, startTick: p.tick, launchPriceUsd: p.launchUsd, firstBuyUsd: (buyUsd * p.bps) / 10_000, tokensOut: p.out / 1e18 })),
+    nativeUsd: ethUsd,
+  }
+}

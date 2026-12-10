@@ -7,7 +7,7 @@ export { RATCHET_ADDRESS } from './token'
 export const LAUNCH_VENUE = 'QHooks'
 export const LAUNCH_URL = RATCHET_CHART_URL
 /** The project's X profile. The footer link shows once this is set. */
-export const X_URL = ''
+export const X_URL = 'https://x.com/ratchet_On'
 /** Inboxes shown on the home page and in the footer. */
 export const CONTACTS: { label: string; note: string; email: string }[] = [
   { label: 'Contact', note: 'Partnerships, press and anything else', email: 'contact@ratchet.lat' },

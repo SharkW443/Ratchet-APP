@@ -106,6 +106,9 @@ async function roundTrip(key: PoolKey, fee: number) {
  * Who can pull the pool's liquidity. Liquidity added through the PositionManager is an NFT:
  * burned or held by a contract counts as locked, held by a plain wallet counts as pullable.
  */
+/** Most of a pool's launch liquidity that a wallet may be able to pull before the pool fails the check. */
+const LP_PULLABLE_MAX = 0.25
+
 async function lpLock(p: PoolRec, treasury?: Address): Promise<{ safe: boolean; note: string }> {
   try {
     const logs = await pub.getLogs({ address: ADDR.poolManager, event: poolManagerEvents[2], args: { id: p.id }, fromBlock: BigInt(p.createdBlock), toBlock: 'latest' })
@@ -114,7 +117,14 @@ async function lpLock(p: PoolRec, treasury?: Address): Promise<{ safe: boolean; 
     let total = 0n
     let pullable = 0n
     const notes: string[] = []
-    for (const l of adds.sort((a, b) => Number((b.args.liquidityDelta ?? 0n) - (a.args.liquidityDelta ?? 0n))).slice(0, 4)) {
+    const sorted = adds.sort((a, b) => Number((b.args.liquidityDelta ?? 0n) - (a.args.liquidityDelta ?? 0n)))
+    // only the four largest adds are traced; every smaller one counts as pullable
+    for (const l of sorted.slice(4)) {
+      total += l.args.liquidityDelta ?? 0n
+      pullable += l.args.liquidityDelta ?? 0n
+    }
+    if (sorted.length > 4) notes.push(`${sorted.length - 4} smaller adds not traced, counted as pullable`)
+    for (const l of sorted.slice(0, 4)) {
       const L = l.args.liquidityDelta ?? 0n
       total += L
       if (l.args.sender?.toLowerCase() !== ADDR.positionManager) {
@@ -134,7 +144,7 @@ async function lpLock(p: PoolRec, treasury?: Address): Promise<{ safe: boolean; 
       else { pullable += L; notes.push(`NFT #${id} held by wallet ${holder.slice(0, 10)}`) }
     }
     const share = total > 0n ? Number(pullable) / Number(total) : 1
-    return { safe: share < 0.5, note: `${Math.round(share * 100)}% of launch liquidity pullable by a wallet · ${notes.join(' · ')}` }
+    return { safe: share < LP_PULLABLE_MAX, note: `${Math.round(share * 100)}% of launch liquidity pullable by a wallet · ${notes.join(' · ')}` }
   } catch (e) {
     return { safe: false, note: 'liquidity check failed: ' + (e as Error).message.split('\n')[0].slice(0, 80) }
   }

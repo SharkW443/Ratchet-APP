@@ -41,7 +41,7 @@ A redeploy sends SIGTERM. Each agent then starts no new tick, lets the step it i
    - Contract checks: no proxy, no mint, no owner powers.
    - No transfer tax.
    - A real buy and then sell, simulated through the Universal Router.
-   - Launch liquidity locked or burned.
+   - Launch liquidity locked or burned: at most 25% of it may sit in NFTs held by plain wallets. The four largest adds are traced to their NFT; smaller adds count as pullable. Liquidity added by a contract, or held by one, counts as locked, so a launchpad that locks through its own contract passes; a wallet that adds through a contract it controls is not caught.
    - The creator has never pulled a pool.
    - Enough exit liquidity.
    Survivors get a 0–100 score from volume, holders, buyer flow, depth and projected fee yield.

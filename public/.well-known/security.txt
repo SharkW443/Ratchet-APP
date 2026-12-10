@@ -1,0 +1,4 @@
+Contact: mailto:security@ratchet.lat
+Expires: 2027-12-10T00:00:00.000Z
+Preferred-Languages: en
+Canonical: https://ratchet-app-production-6caa80d9.up.railway.app/.well-known/security.txt

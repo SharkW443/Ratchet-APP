@@ -4,7 +4,7 @@ import { Floor } from '../components/Floor'
 import { BarChart, Card, FeedItem, Signed, Stat, aprText } from '../components/kit'
 import { BuyButton } from '../components/Layout'
 import { PoolCard } from '../components/PoolCard'
-import { APP_NAME, LAUNCH_VENUE, TOKEN } from '../lib/config'
+import { APP_NAME, CONTACTS, LAUNCH_VENUE, TOKEN } from '../lib/config'
 import { fmtNum, fmtPct, fmtUsd, timeAgo } from '../lib/format'
 import { POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
@@ -272,6 +272,20 @@ export function Home() {
           <Link to="/docs" className="btn border-black/30 text-[#0b0b0c] hover:bg-black/10">
             Read the docs
           </Link>
+        </div>
+      </section>
+
+      {/* ---- contact ---- */}
+      <section className="mt-16">
+        <SectionTitle kicker="Contact" title="Talk to the team" />
+        <div className="grid gap-3 md:grid-cols-3">
+          {CONTACTS.map((c) => (
+            <a key={c.email} href={`mailto:${c.email}`} className="panel block p-5 transition-colors hover:border-accent/40">
+              <p className="label">{c.label}</p>
+              <p className="mt-2 break-all font-mono text-[15px] text-ink">{c.email}</p>
+              <p className="mt-1.5 text-[14px] leading-relaxed text-muted">{c.note}</p>
+            </a>
+          ))}
         </div>
       </section>
     </div>

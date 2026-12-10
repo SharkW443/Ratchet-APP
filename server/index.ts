@@ -36,6 +36,7 @@ const TYPES: Record<string, string> = {
   '.woff': 'font/woff',
   '.png': 'image/png',
   '.json': 'application/json',
+  '.txt': 'text/plain; charset=utf-8',
 }
 
 function send(res: ServerResponse, status: number, body: unknown) {

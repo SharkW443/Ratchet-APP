@@ -1,7 +1,7 @@
 import { BookOpen, Bot, Compass, Flame, Layers, LayoutGrid, Search } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { APP_NAME, LAUNCH_URL, LAUNCH_VENUE, TOKEN, X_URL } from '../lib/config'
+import { APP_NAME, CONTACTS, LAUNCH_URL, LAUNCH_VENUE, TOKEN, X_URL } from '../lib/config'
 import { CHAINS, getChain } from '../lib/chains'
 import { fmtUsd } from '../lib/format'
 import type { LiveInfo } from '../lib/world'
@@ -233,10 +233,11 @@ function Footer() {
     { title: `$${TOKEN}`, links: [{ label: `Launch on ${LAUNCH_VENUE}`, ...(LAUNCH_URL ? { href: LAUNCH_URL } : { to: '/burn' }) }, { label: 'Burn log', to: '/burn' }] },
     { title: 'Learn', links: [{ label: 'How it works', to: '/docs' }, { label: 'Ask the agent', to: '/agent' }] },
     { title: 'Networks', links: CHAINS.map((c) => ({ label: c.name, href: c.explorer })) },
+    { title: 'Contact', links: CONTACTS.map((c) => ({ label: c.email, href: `mailto:${c.email}` })) },
   ]
   return (
     <footer className="mx-auto mt-28 w-full max-w-[1440px] px-4 pb-10 sm:px-6">
-      <div className="grid gap-10 border-t border-white/[0.06] pt-12 sm:grid-cols-2 md:grid-cols-[1.4fr_repeat(4,1fr)]">
+      <div className="grid gap-10 border-t border-white/[0.06] pt-12 sm:grid-cols-2 md:grid-cols-[1.4fr_repeat(5,1fr)]">
         <div>
           <div className="flex items-center gap-2.5">
             <Mark className="h-8 w-8" />
@@ -261,7 +262,7 @@ function Footer() {
               {c.links.map((l) =>
                 l.href ? (
                   <li key={l.label}>
-                    <a href={l.href} target="_blank" rel="noreferrer" className="text-ink/80 hover:text-ink">
+                    <a href={l.href} {...(l.href.startsWith('mailto:') ? {} : { target: '_blank', rel: 'noreferrer' })} className="break-all text-ink/80 hover:text-ink">
                       {l.label}
                     </a>
                   </li>

@@ -6,9 +6,10 @@ import { getChain } from '../lib/chains'
 import { fmtPrice, fmtUsd, timeAgo } from '../lib/format'
 import { indexKey, type IndexSummary, type LaunchpadChain } from '../lib/indexes'
 import { signedPct, usePoolsApi } from '../lib/pools'
+import { API } from '../lib/api'
 
 export function Indexes() {
-  const { data, error } = usePoolsApi<{ chains: LaunchpadChain[] }>('./api/indexes', 20_000)
+  const { data, error } = usePoolsApi<{ chains: LaunchpadChain[] }>(`${API}/api/indexes`, 20_000)
   const chains = data?.chains ?? []
   const live = chains.filter((c) => c.deployed)
   const list = live.flatMap((c) => c.indexes).sort((a, b) => b.volume24hUsd - a.volume24hUsd || b.raisedUsd - a.raisedUsd)

@@ -12,6 +12,7 @@ import type { IndexAsset, LaunchpadChain } from '../lib/indexes'
 import { NATIVE, launchTx } from '../lib/indexTx'
 import { balance, directApproval } from '../lib/lp'
 import { usePoolsApi } from '../lib/pools'
+import { API } from '../lib/api'
 
 const LAUNCHED = keccak256(toHex('Launched(uint256,address,address,string,string,address[],uint16[],bytes32[])'))
 const num = (s: string) => Number(s.replace(/[$,\s%]/g, ''))
@@ -24,7 +25,7 @@ interface Row {
 }
 
 export function IndexBuild() {
-  const { data, error } = usePoolsApi<{ chains: LaunchpadChain[] }>('./api/indexes', 30_000)
+  const { data, error } = usePoolsApi<{ chains: LaunchpadChain[] }>(`${API}/api/indexes`, 30_000)
   const [params] = useSearchParams()
   const live = (data?.chains ?? []).filter((c) => c.deployed)
   const [chainId, setChainId] = useState<ChainId | null>(null)

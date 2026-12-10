@@ -6,9 +6,10 @@
 
 import { create } from 'zustand'
 import type { World } from './world'
+import { API } from './api'
 
 const POLL_MS = 8_000
-const STATE_URL = './api/state'
+const STATE_URL = `${API}/api/state`
 
 function emptyWorld(): World {
   const now = Date.now()

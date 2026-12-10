@@ -6,6 +6,7 @@ import { decodeFunctionResult, encodeAbiParameters, encodeFunctionData, maxUint1
 import { getChain, type ChainId } from './chains'
 import type { PoolRow } from './pools'
 import { walletCall } from './wallet'
+import { API } from './api'
 
 export const NATIVE: Address = '0x0000000000000000000000000000000000000000'
 
@@ -185,7 +186,7 @@ export interface SimResult {
 
 /** Runs the transactions in order on current chain state, as `from`, on the server. Nothing is sent. */
 export async function simulateOnServer(chain: ChainId, from: Address, txs: Tx[]): Promise<SimResult> {
-  const res = await fetch('./api/pools/simulate', {
+  const res = await fetch(`${API}/api/pools/simulate`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ chain, from, txs: txs.map((t) => ({ to: t.to, data: t.data, value: toHex(t.value), label: t.label })) }),

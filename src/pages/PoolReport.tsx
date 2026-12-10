@@ -7,6 +7,7 @@ import { getChain, type ChainId } from '../lib/chains'
 import { fmtNum, fmtUsd, shortAddr } from '../lib/format'
 import { feeLabel, pct, poolName, signedPct, usePoolsApi, type PoolRow, type StrategyAnswer, type Summary } from '../lib/pools'
 import { AddLiquidity, MyPositions } from '../components/AddLiquidity'
+import { API } from '../lib/api'
 
 const DAYS = [3, 7] as const
 
@@ -15,8 +16,8 @@ export function PoolReport() {
   const [days, setDays] = useState<number>(7)
   const [usd, setUsd] = useState(1000)
   const [usdText, setUsdText] = useState('1000')
-  const pool = usePoolsApi<PoolRow | null>(`./api/pools/pool?chain=${chain}&id=${id}`, 30_000)
-  const strat = usePoolsApi<StrategyAnswer>(`./api/pools/strategy?chain=${chain}&id=${id}&days=${days}&usd=${usd}`, 2_500, (a) => a.status === 'loading')
+  const pool = usePoolsApi<PoolRow | null>(`${API}/api/pools/pool?chain=${chain}&id=${id}`, 30_000)
+  const strat = usePoolsApi<StrategyAnswer>(`${API}/api/pools/strategy?chain=${chain}&id=${id}&days=${days}&usd=${usd}`, 2_500, (a) => a.status === 'loading')
   const p = pool.data ?? strat.data?.pool ?? null
   const c = (['robinhood', 'elysium'] as string[]).includes(chain) ? getChain(chain as ChainId) : null
 

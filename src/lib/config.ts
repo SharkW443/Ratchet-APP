@@ -2,6 +2,7 @@
 export const APP_NAME = 'Ratchet'
 export const TOKEN = 'RATCHET'
 import { RATCHET_CHART_URL } from './token'
+import { API } from './api'
 export { RATCHET_ADDRESS } from './token'
 /** Where $RATCHET launched, and where the site sends buyers. */
 export const LAUNCH_VENUE = 'QHooks'
@@ -15,7 +16,7 @@ export const CONTACTS: { label: string; note: string; email: string }[] = [
   { label: 'Security', note: 'Report a vulnerability privately', email: 'security@ratchet.lat' },
 ]
 /** Endpoint of the server that relays agent chat to the Claude API (see server/). */
-export const AGENT_API = "./api/agent"
+export const AGENT_API = `${API}/api/agent`
 /** When the app opens to the public; until then the app's pages wait (home and docs stay open).
  *  It opened with the $RATCHET launch. VITE_OPENS_AT sets another date at build. */
 const OPENS = import.meta.env.VITE_OPENS_AT || '2026-12-10T00:00:00Z'

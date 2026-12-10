@@ -5,6 +5,7 @@ import { Card, ChainBadge, PageHead, Signed, Tag, useSize } from '../components/
 import { Empty } from '../components/ui'
 import type { ChainId } from '../lib/chains'
 import { fmtAmount, fmtPrice, fmtUsd, shortAddr, timeAgo } from '../lib/format'
+import { API } from '../lib/api'
 
 interface Fill {
   t: number
@@ -115,7 +116,7 @@ function usePropAmm() {
     let savedAt = 0
     const load = async () => {
       try {
-        const res = await fetch('./api/propamm', { cache: 'no-store' })
+        const res = await fetch(`${API}/api/propamm`, { cache: 'no-store' })
         if (!res.ok) throw new Error(String(res.status))
         const j = (await res.json()) as PropAmmData
         if (!j.chains?.length) throw new Error('starting')

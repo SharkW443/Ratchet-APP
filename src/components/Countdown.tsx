@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, Outlet } from 'react-router-dom'
 import { APP_NAME, OPENS_AT, TOKEN } from '../lib/config'
 import { Floor } from './Floor'
+import { API } from '../lib/api'
 
 // Before OPENS_AT the home page and the docs are open to everyone; the app's own pages
 // (Explore, Indexes, Pools, Agent, Fleet, Burn, Prop AMM) and the wallet show a countdown instead,
@@ -26,7 +27,7 @@ function askOffset(done: () => void) {
   if (offsetAsked) return
   offsetAsked = true
   const sent = Date.now()
-  fetch('./api/health', { cache: 'no-store' })
+  fetch(`${API}/api/health`, { cache: 'no-store' })
     .then((r) => {
       const server = Date.parse(r.headers.get('date') ?? '')
       if (Number.isFinite(server)) offset = server - (sent + Date.now()) / 2

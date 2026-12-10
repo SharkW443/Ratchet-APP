@@ -10,6 +10,7 @@ import { CHAINS, type ChainId } from '../lib/chains'
 import { fmtDateTime, shortAddr } from '../lib/format'
 import { safeTypedData, type SafeProposal } from '../lib/safe'
 import { switchTo, useWallet, walletCall } from '../lib/wallet'
+import { API } from '../lib/api'
 
 interface Contract {
   name: string
@@ -44,7 +45,7 @@ export function Safe() {
   const [error, setError] = useState<string | null>(null)
   const load = useCallback(async () => {
     try {
-      const res = await fetch('./api/safe', { cache: 'no-store' })
+      const res = await fetch(`${API}/api/safe`, { cache: 'no-store' })
       const body = await res.json()
       if (!res.ok) throw new Error(body?.error ?? `The server answered ${res.status}`)
       setData(body as SafeView)
@@ -215,7 +216,7 @@ function Proposal({ p, threshold, owners, onSigned }: { p: SafeProposal; thresho
       if (!(await switchTo(chain.id))) throw new Error(useWallet.getState().error ?? `Switch your wallet to ${chain.name}.`)
       const typed = safeTypedData(p.chainId, p.safe, p.tx)
       const signature = (await walletCall('eth_signTypedData_v4', [w.address, JSON.stringify(typed)])) as string
-      const res = await fetch('./api/safe/sign', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: p.id, signature }) })
+      const res = await fetch(`${API}/api/safe/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: p.id, signature }) })
       const body = await res.json()
       if (!res.ok) throw new Error(body?.error ?? `The server answered ${res.status}`)
       toast('Approved', `${Object.keys(body.proposal.signatures).length} of ${threshold} owners have approved.`)

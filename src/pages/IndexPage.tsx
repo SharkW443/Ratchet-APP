@@ -13,6 +13,7 @@ import { claimCreatorTx, claimTx, tradeTx, type PoolKey } from '../lib/indexTx'
 import { approvals, balance } from '../lib/lp'
 import { signedPct, usePoolsApi } from '../lib/pools'
 import { Weights } from './Indexes'
+import { API } from '../lib/api'
 
 const SLIPPAGE_PCT = 1
 const num = (s: string) => Number(s.replace(/[$,\s]/g, ''))
@@ -21,7 +22,7 @@ const human = (raw: bigint | string, decimals: number) => Number(BigInt(raw)) / 
 
 export function IndexPage() {
   const { chain, id } = useParams()
-  const url = chain && id && INDEX_KEY.test(id) ? `./api/indexes/index?chain=${chain}&id=${id}` : null
+  const url = chain && id && INDEX_KEY.test(id) ? `${API}/api/indexes/index?chain=${chain}&id=${id}` : null
   const { data: x, error } = usePoolsApi<IndexDetail>(url, 15_000)
   if (!url) return <Empty title="No such index" />
   if (!x) return error ? <Empty title="This index is not available">{error}</Empty> : <Empty title="Loading the index…" />
@@ -292,7 +293,7 @@ function Rewards({ x }: { x: IndexDetail }) {
   const load = useCallback(async () => {
     if (!owner) return
     try {
-      const res = await fetch(`./api/indexes/account?chain=${x.chain}&id=${indexKey(x)}&account=${owner}`, { cache: 'no-store' })
+      const res = await fetch(`${API}/api/indexes/account?chain=${x.chain}&id=${indexKey(x)}&account=${owner}`, { cache: 'no-store' })
       const body = await res.json()
       if (!res.ok) throw new Error(body?.error ?? `The server answered ${res.status}`)
       setAcct(body as IndexAccount)

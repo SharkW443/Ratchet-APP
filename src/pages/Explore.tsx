@@ -6,6 +6,7 @@ import { Empty, Select } from '../components/ui'
 import { CHAINS, type ChainId } from '../lib/chains'
 import { fmtNum, fmtUsd, timeAgo } from '../lib/format'
 import { feeLabel, pct, poolName, signedPct, usePoolsApi, type FinderStatus, type Pick, type PoolRow, type SearchAnswer, type TokenHit } from '../lib/pools'
+import { API } from '../lib/api'
 
 type Tab = 'picks' | 'search'
 type Sort = 'fees' | 'volume' | 'depth' | 'apr'
@@ -113,7 +114,7 @@ function Mini({ label, value, tone, hint }: { label: string; value: string; tone
 }
 
 function Picks() {
-  const { data, error } = usePoolsApi<{ picks: Pick[] }>('./api/pools/picks', 20_000)
+  const { data, error } = usePoolsApi<{ picks: Pick[] }>(`${API}/api/pools/picks`, 20_000)
   const picks = data?.picks ?? []
   if (!picks.length) return error ? <Empty title="Ratchet Picks are not available">{error}</Empty> : <Empty title="Loading Ratchet Picks…" />
   const groups: { key: Pick['group']; title: string; text: string }[] = [
@@ -167,12 +168,12 @@ function Finder() {
       p.set('tab', 'search')
       return p
     })
-  const search = usePoolsApi<SearchAnswer>(`./api/pools/search?chain=${chain}&a=${encodeURIComponent(query.a)}&b=${encodeURIComponent(query.b)}&limit=100${query.risky ? '&risky=1' : ''}`, 60_000)
+  const search = usePoolsApi<SearchAnswer>(`${API}/api/pools/search?chain=${chain}&a=${encodeURIComponent(query.a)}&b=${encodeURIComponent(query.b)}&limit=100${query.risky ? '&risky=1' : ''}`, 60_000)
   const hidden = search.data?.hidden ?? 0
-  const tokens = usePoolsApi<TokenHit[]>(`./api/pools/tokens?chain=${chain}&limit=120`)
-  const status = usePoolsApi<{ chains: FinderStatus[] }>('./api/pools/status', 30_000)
+  const tokens = usePoolsApi<TokenHit[]>(`${API}/api/pools/tokens?chain=${chain}&limit=120`)
+  const status = usePoolsApi<{ chains: FinderStatus[] }>(`${API}/api/pools/status`, 30_000)
   const st = status.data?.chains.find((c) => c.chain === chain)
-  const picks = usePoolsApi<{ picks: Pick[] }>('./api/pools/picks')
+  const picks = usePoolsApi<{ picks: Pick[] }>(`${API}/api/pools/picks`)
   const presets = (picks.data?.picks ?? []).filter((p) => p.chain === chain && p.status !== 'soon').map((p) => p.pair)
 
   const rows = useMemo(() => {

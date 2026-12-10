@@ -5,12 +5,13 @@ import { Card, ChainBadge, PageHead, Stat, Tag } from '../components/kit'
 import { Empty } from '../components/ui'
 import { fmtDateTime, fmtUsd, timeAgo } from '../lib/format'
 import { signedPct, usePoolsApi, type FleetAgent, type FleetAnswer } from '../lib/pools'
+import { API } from '../lib/api'
 
 const signedUsd = (n: number) => (Math.abs(n) < 0.005 ? '$0.00' : `${n > 0 ? '+' : '−'}${fmtUsd(Math.abs(n), { compact: false })}`)
 const tone = (n: number) => (n > 0.005 ? 'text-up' : n < -0.005 ? 'text-down' : '')
 
 export function Fleet() {
-  const { data, error } = usePoolsApi<FleetAnswer>('./api/pools/fleet', 30_000)
+  const { data, error } = usePoolsApi<FleetAnswer>(`${API}/api/pools/fleet`, 30_000)
   const [open, setOpen] = useState<string | null>(null)
   const agents = useMemo(() => (data?.fleets ?? []).flatMap((f) => f.agents ?? []).sort((a, b) => b.equityUsd - a.equityUsd || b.vsHoldUsd - a.vsHoldUsd), [data])
   const down = (data?.fleets ?? []).filter((f) => 'error' in f)

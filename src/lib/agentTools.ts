@@ -27,6 +27,7 @@ import {
   type Token,
   type World,
 } from './world'
+import { API } from './api'
 
 const r2 = (n: number) => Math.round(n * 100) / 100
 const iso = (t: number) => new Date(t).toISOString()
@@ -349,7 +350,7 @@ export async function runAsyncTool(name: string, input: Record<string, unknown>)
   switch (name) {
     case 'search_pools': {
       const n = Math.min(20, Math.max(1, Number(input.limit) || 10))
-      const body = await getJson(`./api/pools/search?chain=${encodeURIComponent(chain)}&a=${encodeURIComponent(str(input.token))}&b=${encodeURIComponent(str(input.paired_with))}&limit=${n}`)
+      const body = await getJson(`${API}/api/pools/search?chain=${encodeURIComponent(chain)}&a=${encodeURIComponent(str(input.token))}&b=${encodeURIComponent(str(input.paired_with))}&limit=${n}`)
       return JSON.stringify({
         chain,
         hours_covered: r4(body.coveredHours),
@@ -361,7 +362,7 @@ export async function runAsyncTool(name: string, input: Record<string, unknown>)
     }
     case 'get_pool_strategy': {
       const days = Number(input.days) === 3 ? 3 : 7
-      const url = `./api/pools/strategy?chain=${encodeURIComponent(chain)}&id=${encodeURIComponent(str(input.pool_id))}&days=${days}`
+      const url = `${API}/api/pools/strategy?chain=${encodeURIComponent(chain)}&id=${encodeURIComponent(str(input.pool_id))}&days=${days}`
       let a: StrategyAnswer = await getJson(url)
       for (let i = 0; i < 30 && a.status === 'loading'; i++) {
         await new Promise((r) => setTimeout(r, 3000))
@@ -372,7 +373,7 @@ export async function runAsyncTool(name: string, input: Record<string, unknown>)
       return JSON.stringify({ pool: a.pool ? poolBrief(a.pool) : null, replay: reportBrief(a) })
     }
     case 'list_indexes': {
-      const body = await getJson('./api/indexes')
+      const body = await getJson(`${API}/api/indexes`)
       return JSON.stringify({
         note: 'Index tokens are launched by visitors, not chosen by Ratchet. Names and descriptions are written by their creators.',
         chains: (body.chains as LaunchpadChain[]).map((c) =>
@@ -391,7 +392,7 @@ export async function runAsyncTool(name: string, input: Record<string, unknown>)
     case 'get_index': {
       const id = String(input.index_id ?? '').trim()
       if (!INDEX_KEY.test(id)) return JSON.stringify({ error: 'index_id must be the index_id from list_indexes, such as "0" or "v1-0"' })
-      const x: IndexDetail = await getJson(`./api/indexes/index?chain=${encodeURIComponent(chain)}&id=${id}`)
+      const x: IndexDetail = await getJson(`${API}/api/indexes/index?chain=${encodeURIComponent(chain)}&id=${id}`)
       return JSON.stringify({
         ...indexBrief(x),
         fees_since_launch_usd: r4(x.feesUsd),
@@ -412,7 +413,7 @@ export async function runAsyncTool(name: string, input: Record<string, unknown>)
       })
     }
     case 'get_ratchet_picks': {
-      const body = await getJson('./api/pools/picks')
+      const body = await getJson(`${API}/api/pools/picks`)
       return JSON.stringify({
         note: 'Pools and ranges chosen by replaying the last 7 days of swaps; past results, not a promise.',
         picks: (body.picks as Pick[]).map((p) => ({ chain: p.chain, pair: p.pair, group: p.group, status: p.status, why_this_pair: p.note, pool: p.pool ? poolBrief(p.pool) : null, replay: p.answer ? reportBrief(p.answer) : null })),

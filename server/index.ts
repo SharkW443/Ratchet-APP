@@ -294,8 +294,27 @@ createServer((req, res) => {
 process.on('unhandledRejection', (e) => console.error('[unhandled rejection]', publicError(e)))
 process.on('uncaughtException', (e) => console.error('[uncaught exception]', publicError(e)))
 
+/** The site is also served by a static host on the project's domain (Vercel) with no server
+ *  behind it; its pages call this server directly (src/lib/api.ts). Only those origins, and never
+ *  for the admin API. SITE_ORIGINS adds more, comma-separated. */
+const SITE_ORIGINS = new Set(['https://www.ratchet.lat', 'https://ratchet.lat', ...(process.env.SITE_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean)])
+
+/** CORS for the site's own origins; answers a preflight itself (true when it did). */
+function cors(req: IncomingMessage, res: ServerResponse, path: string) {
+  if (!path.startsWith('/api/') || path === '/api/admin') return false
+  res.setHeader('Vary', 'Origin')
+  const origin = req.headers.origin
+  if (!origin || !SITE_ORIGINS.has(origin)) return false
+  res.setHeader('Access-Control-Allow-Origin', origin)
+  if (req.method !== 'OPTIONS') return false
+  res.writeHead(204, { 'Access-Control-Allow-Methods': 'GET, POST', 'Access-Control-Allow-Headers': 'content-type', 'Access-Control-Max-Age': '86400' })
+  res.end()
+  return true
+}
+
 function route(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? '/', 'http://x')
+  if (cors(req, res, url.pathname)) return
   if (url.pathname === '/api/agent') {
     if (req.method !== 'POST') return send(res, 405, { error: 'POST only' })
     return guard(res, chat(req, res))

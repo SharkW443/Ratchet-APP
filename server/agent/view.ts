@@ -75,7 +75,7 @@ function tokenOf(p: PoolRec, E: number, full: boolean): Token {
     launchedAt: p.createdAt, discoveredAt: p.createdAt, artSeed: hash(p.token), price: p.price * E, history,
     signals: sig, gates: p.gates ?? NO_GATES,
     factors: p.factors ?? { volume: 0, holders: 0, flow: 0, liquidity: 0, attention: 0, yield: 0 },
-    score: p.score ?? 0, verdict: p.verdict === 'entered' ? 'entered' : 'rejected', reason: p.reason ?? '',
+    score: p.score ?? 0, verdict: p.verdict === 'entered' ? 'entered' : 'rejected', reason: (p.reason ?? '').replace(/\bBellows Pick/g, 'Ratchet Pick'),
     positionId: p.positionId ? pid(p.positionId) : undefined, rugged: p.rugged, checks: p.checks, review: p.review,
   }
 }

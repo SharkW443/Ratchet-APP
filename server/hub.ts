@@ -1,6 +1,9 @@
 // Runs one agent process per chain (server/worker.ts) and merges their state into the
 // single view the dashboard reads. Chains: AGENT_CHAINS (default robinhood,elysium).
 import { fork, type ChildProcess } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { toFeed } from './agent/pickFeed.ts'
 import { adminRefusal } from './adminpolicy.ts'
@@ -302,6 +305,24 @@ function checkAlerts() {
   }
 }
 setInterval(checkAlerts, 60_000).unref()
+
+/** The first start with a new webhook says so in the channel, so whoever set it up sees it work.
+ *  Only a hash of the address is kept, in the data folder. */
+function greetWebhook() {
+  if (!ALERT_URL) return
+  const file = join(process.env.DATA_DIR || './data', 'alert-webhook.sha256')
+  const hash = createHash('sha256').update(ALERT_URL).digest('hex')
+  try {
+    if (existsSync(file) && readFileSync(file, 'utf8').trim() === hash) return
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, hash)
+  } catch (e) {
+    console.error('[alert] could not record the webhook:', (e as Error).message)
+    return
+  }
+  void postAlert('Ratchet ✅ Alerts are connected. This channel gets a message when an agent stops, errors or refuses live mode, and another when it clears.')
+}
+greetWebhook()
 
 /** Which code is running and since when: a deploy changes both, while the saved state carries over. */
 const build = {

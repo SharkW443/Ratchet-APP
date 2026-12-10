@@ -121,7 +121,7 @@ Stopping:
 - **Withdraw:** `propammWithdraw` with `"via":"safe"` proposes to return everything to the treasury (or pass `nativeUsd` / `stableUsd` for part); it runs once two owners approve.
 - **Unwrap:** `propammUnwrap` with `native` (an amount of wrapped HYPE) turns it back into HYPE in the treasury, for the LP agent.
 - **Limits:** `propammLimits` with `maxSizeUsd`, `bandLow`, `bandHigh`, `minSpreadBps`, `maxJumpBps` or `maxAge`, and `"via":"safe"`, proposes new ones.
-- **More inventory:** deposits are the owner's too. Send the coins to the multisig first, then `propammFund` with `"via":"safe"` proposes the deposit from it.
+- **More inventory:** deposits are the owner's too. Send the coins to the multisig first (on Robinhood Chain: ETH and USDG `0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168`, about half each so it can quote both sides), then `propammFund` with `"via":"safe"` and `nativeUsd` / `stableUsd` proposes the deposit from the multisig's own coins; it checks the multisig holds them. The quotes' gas and the profit set aside for the burn come from the treasury, so keep some ETH there too.
 
 ## Settings
 

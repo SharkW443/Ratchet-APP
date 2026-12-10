@@ -13,6 +13,7 @@ import { PROP } from './config.ts'
 import { CREATE2_DEPLOYER, NATIVE, deployCalldata, hookAbi, hookInitcode, mineSalt, poolIdOf, poolKey, sqrtPriceX96Of, usdToPriceX96 } from './hook.ts'
 import { findHook, operatorAccount, operatorSource, rememberHook } from './operator.ts'
 import { propose } from '../safe/propose.ts'
+import { SAFE_ADDRESS } from '../../src/lib/safe.ts'
 import type { PropAmm } from './quoter.ts'
 
 const managerAbi = parseAbi(['function initialize((address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks) key, uint160 sqrtPriceX96) returns (int24)'])
@@ -213,19 +214,29 @@ export async function propammAdmin(amm: PropAmm, action: string, a: Args) {
     const nativeUsd = num(a.nativeUsd ?? 0, 'nativeUsd')
     const stableUsd = num(a.stableUsd ?? 0, 'stableUsd')
     const gasUsd = num(a.gasUsd ?? 0, 'gasUsd')
+    // Once the multisig owns the hook, the deposit comes from the multisig's own coins; before, from the treasury.
+    const viaSafe = send === 'safe'
+    const payer = viaSafe ? SAFE_ADDRESS : treasury!.address
+    const who = viaSafe ? 'the multisig' : 'the treasury'
     const txs: Tx[] = []
     if (nativeUsd > 0) txs.push(call(`deposit $${nativeUsd} of ${NET.native}`, hook, 'deposit', [NATIVE, toWei(nativeUsd / fair)], toWei(nativeUsd / fair)))
     if (stableUsd > 0) {
       const amount = toStable(stableUsd)
-      const allowance = await pub.readContract({ address: ADDR.stable, abi: erc20Abi, functionName: 'allowance', args: [treasury!.address, hook] })
+      const [allowance, held] = await Promise.all([
+        pub.readContract({ address: ADDR.stable, abi: erc20Abi, functionName: 'allowance', args: [payer, hook] }),
+        pub.readContract({ address: ADDR.stable, abi: erc20Abi, functionName: 'balanceOf', args: [payer] }),
+      ])
+      if (held < amount) throw new Error(`${who} holds $${(Number(held) / 10 ** D1).toFixed(2)} of stablecoin; send it the coins first`)
       if (allowance < amount) txs.push({ label: 'approve stablecoin', to: ADDR.stable, value: 0n, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [hook, amount] }) })
       txs.push(call(`deposit $${stableUsd} of stablecoin`, hook, 'deposit', [ADDR.stable, amount]))
     }
     if (gasUsd > 0) txs.push({ label: `send $${gasUsd} of gas to the operator`, to: operator, value: toWei(gasUsd / fair), data: '0x' })
     if (!txs.length) throw new Error('nothing to do: give nativeUsd, stableUsd and/or gasUsd')
     const spend = toWei((nativeUsd + gasUsd) / fair)
-    const bal = await pub.getBalance({ address: treasury!.address })
-    if (bal < spend + toWei(CONFIG.gasReserveEth)) throw new Error(`the treasury holds ${Number(bal) / 1e18} ${NET.native}; that leaves less than the gas reserve`)
+    const bal = await pub.getBalance({ address: payer })
+    // the multisig pays no gas of its own (safeExec is sent by the treasury), so it keeps no reserve
+    const reserve = viaSafe ? 0n : toWei(CONFIG.gasReserveEth)
+    if (bal < spend + reserve) throw new Error(`${who} holds ${Number(bal) / 1e18} ${NET.native}; ${viaSafe ? 'send it the coins first' : 'that leaves less than the gas reserve'}`)
     return run(txs, send)
   }
 

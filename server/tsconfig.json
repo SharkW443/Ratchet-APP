@@ -16,6 +16,7 @@
     "index.ts",
     "worker.ts",
     "buybacktest.ts",
+    "selftest.ts",
     "propammtest.ts",
     "propamm/hooktest.ts",
     "propamm/shadow.ts",

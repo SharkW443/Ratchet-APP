@@ -35,7 +35,22 @@ async function findActivePool(): Promise<PoolKey> {
     console.log(`pool ${id} (${count} swaps in the last 30k blocks)`)
     return key
   }
+  // Launches come in waves; between them, run the same lifecycle on an established hookless pool.
+  const fallback = ESTABLISHED[NET.name]
+  if (fallback) {
+    const key: PoolKey = { currency0: ETH, currency1: fallback.token, fee: fallback.fee, tickSpacing: fallback.tickSpacing, hooks: ETH }
+    const s0 = await slot0(poolId(key))
+    if (s0.liquidity > 0n) {
+      console.log(`no recent launch pool; using the established ${fallback.label} pool ${poolId(key)}`)
+      return key
+    }
+  }
   throw new Error(`no active hookless ${NET.native} launch pool found on ${NET.name} recently`)
+}
+
+/** Hookless pools against the gas coin that trade every day (the Ratchet Picks), by chain name. */
+const ESTABLISHED: Record<string, { label: string; token: Address; fee: number; tickSpacing: number }> = {
+  Elysium: { label: 'HYPE/KNTQ', token: '0xe45a355d9e9cad2ad85f2d03e3ee3102a036acf0', fee: 3000, tickSpacing: 60 },
 }
 
 function check(label: string, r: { status: boolean; error?: string; gasUsed: bigint }) {

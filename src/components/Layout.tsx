@@ -8,6 +8,7 @@ import type { LiveInfo } from '../lib/world'
 import { useDataTime, useFeedStatus, useWorld } from '../lib/store'
 import { TokenArt } from './TokenArt'
 import { WalletButton } from './WalletButton'
+import { useOpening } from './Countdown'
 import { Toaster } from './ui'
 
 const NAV = [
@@ -113,6 +114,7 @@ function ModeBadge() {
 }
 
 export function Layout() {
+  const { open } = useOpening()
   const { pathname } = useLocation()
   useEffect(() => {
     window.scrollTo(0, 0)
@@ -131,10 +133,10 @@ export function Layout() {
           </Link>
           <NavItems className="hidden items-center xl:flex" />
           <div className="flex flex-1 items-center justify-end gap-2 lg:gap-4 lg:pl-4">
-            <SearchBox />
+            {open && <SearchBox />}
             <div className="flex shrink-0 items-center gap-2">
               <ModeBadge />
-              <WalletButton />
+              {open && <WalletButton />}
               <div className="hidden lg:block">
                 <BuyButton />
               </div>

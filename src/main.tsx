@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { createHashRouter, RouterProvider } from 'react-router-dom'
 import './index.css'
 import { Crash } from './components/Crash'
-import { OpeningGate } from './components/Countdown'
+import { AppGate } from './components/Countdown'
 import { Layout } from './components/Layout'
 import { Empty } from './components/ui'
 import { startLiveMarket } from './lib/store'
@@ -24,6 +24,11 @@ const router = createHashRouter([
         errorElement: <Crash />,
         children: [
           { path: '/', element: <Home /> },
+          { path: '/docs', lazy: page(() => import('./pages/Docs'), 'Docs') },
+          {
+            // the app's own pages show a countdown until it opens; the home page and the docs never do
+            element: <AppGate />,
+            children: [
           { path: '/explore', lazy: page(() => import('./pages/Explore'), 'Explore') },
           { path: '/explore/:chain/:id', lazy: page(() => import('./pages/PoolReport'), 'PoolReport') },
           { path: '/indexes', lazy: page(() => import('./pages/Indexes'), 'Indexes') },
@@ -34,7 +39,8 @@ const router = createHashRouter([
           { path: '/agent', lazy: page(() => import('./pages/Agent'), 'Agent') },
           { path: '/propamm', lazy: page(() => import('./pages/PropAmm'), 'PropAmm') },
           { path: '/burn', lazy: page(() => import('./pages/Burn'), 'Burn') },
-          { path: '/docs', lazy: page(() => import('./pages/Docs'), 'Docs') },
+            ],
+          },
           { path: '*', element: <div className="pt-10"><Empty title="Page not found" /></div> },
         ],
       },
@@ -50,9 +56,7 @@ requestAnimationFrame(() =>
     if (import.meta.env.PROD && 'serviceWorker' in navigator) void navigator.serviceWorker.register('./sw.js').catch(() => undefined)
     createRoot(document.getElementById('root')!).render(
       <StrictMode>
-        <OpeningGate>
-          <RouterProvider router={router} />
-        </OpeningGate>
+        <RouterProvider router={router} />
       </StrictMode>,
     )
   }),

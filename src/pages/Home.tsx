@@ -8,6 +8,7 @@ import { APP_NAME, LAUNCH_VENUE, TOKEN } from '../lib/config'
 import { fmtNum, fmtPct, fmtUsd, timeAgo } from '../lib/format'
 import { POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
+import { OpensIn } from '../components/Countdown'
 import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, pendingFees, totalFees, treasuryValue, type Position, type World } from '../lib/world'
 
 const STEPS = [
@@ -101,6 +102,7 @@ export function Home() {
               See the pools
             </Link>
           </div>
+          <OpensIn />
           <div className="mt-16 grid grid-cols-2 gap-3 sm:mt-24 sm:flex sm:justify-end">
             <HorizonStat label="Treasury" value={fmtUsd(treasury)} />
             <HorizonStat label="Pools judged" value={fmtNum(w.candidates, 0)} />

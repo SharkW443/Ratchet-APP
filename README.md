@@ -11,6 +11,7 @@ Today: an AI agent that provides liquidity to new tokens on **Robinhood Chain** 
 - **The server** (`server/index.ts`, `server/hub.ts`) starts the chain processes and merges their state into `/api/state`. It also serves the dashboard and relays the chat.
 - **The dashboard** (`src/`) shows that state. It has an "Ask the agent" chat that answers from it with read-only tools.
 - **Explore** (`server/pools/`, `/#/explore`) is a pool finder for both chains. It lists every pool that traded in the last 24 hours, replays liquidity ranges over each pool's real swaps, and shows the Ratchet Picks. Visitors can deposit and withdraw from their own wallet. See [docs/POOLS.md](docs/POOLS.md).
+- **The fleet** (`server/pools/fleet.ts`, `/#/fleet`) runs six paper agents per chain, each with its own mandate for which pools to provide to, how wide to go and when to leave. Each position is measured forward on the pool's real swaps. It sends nothing. See [docs/POOLS.md](docs/POOLS.md#the-agent-fleet-serverpoolsfleetts-fleet).
 - **Indexes** (`contracts/BellowsIndex.sol`, `server/indexes/`, `/#/indexes`) is a launchpad for index tokens: one token, one Uniswap v4 pool per asset, locked liquidity, and a 1% fee shared with holders. Live on Robinhood Chain and Elysium. See [docs/INDEXES.md](docs/INDEXES.md).
 
 The project was called Bellows for a while. Contracts deployed under that name keep it (`BellowsPropAMM`, `BellowsIndex*`): renaming them would change their bytecode and so their CREATE2 addresses. The same goes for the first index, Bellows Core, and the tag the prop AMM operator key is derived from.
@@ -263,6 +264,7 @@ CHAIN=elysium npm run index-test
 | `server/pools/history.ts` | A pool's swaps over the last days, for the replay |
 | `server/pools/service.ts` | Search, warning signs, replays and picks |
 | `server/pools/picks.ts` | The Ratchet Picks pairs |
+| `server/pools/fleet.ts`, `src/pages/Fleet.tsx` | The paper agent fleet and its leaderboard |
 | `src/pages/Explore.tsx`, `src/pages/PoolReport.tsx` | The Explore pages |
 | `src/lib/lp.ts`, `src/components/AddLiquidity.tsx` | Deposits and withdrawals with the visitor's wallet |
 | `contracts/BellowsIndex.sol` | The index launchpad: launcher (Uniswap v4 hook), token factory, index token |

@@ -37,6 +37,7 @@ const router = createHashRouter([
           { path: '/pools', lazy: page(() => import('./pages/Pools'), 'Pools') },
           { path: '/pool/:id', lazy: page(() => import('./pages/Pool'), 'Pool') },
           { path: '/agent', lazy: page(() => import('./pages/Agent'), 'Agent') },
+          { path: '/fleet', lazy: page(() => import('./pages/Fleet'), 'Fleet') },
           { path: '/propamm', lazy: page(() => import('./pages/PropAmm'), 'PropAmm') },
           { path: '/burn', lazy: page(() => import('./pages/Burn'), 'Burn') },
             ],

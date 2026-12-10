@@ -36,6 +36,9 @@ export class Histories {
 
   /** The pool's swaps over the last `days`, from cache when fresh enough. Loads run one at a time. */
   get(meta: PoolMeta, days: number, maxAgeMs = 5 * 60_000): Promise<Loaded> {
+    // never shrink a cached window: a short read (a fleet mark, a 3-day search) topping up a pool
+    // the picks read over 7 days would otherwise drop the older swaps and force a full reload
+    days = Math.max(days, this.cache.get(meta.id)?.days ?? 0)
     const hit = this.cached(meta.id, days, maxAgeMs)
     if (hit) return Promise.resolve(hit)
     const job = this.chain.then(() => this.cached(meta.id, days, maxAgeMs) ?? this.load(meta, days))

@@ -105,12 +105,36 @@ A deposit goes like this:
 
 The position NFT is the visitor's. This browser remembers its id, and any v4 app can manage it. "Withdraw and close" burns the position and takes both tokens and the fees in one transaction (`BURN_POSITION` + `TAKE_PAIR`). That transaction is simulated first, with a minimum of 99% of what the position holds at the live price.
 
+### The agent fleet (`server/pools/fleet.ts`, `/#/fleet`)
+
+Six paper agents per chain, each with its own mandate, run in the pool finder's process. They hold no keys and send nothing.
+
+| Agent | Pools it looks at | Range it takes | It leaves when |
+|---|---|---|---|
+| Anchor | Ratchet Picks the replay rates `provide` with high confidence | the replay's best | it trails holding by 3% of its deposit |
+| Sniper | Ratchet Picks | the tightest range that beat holding in at least half of the day-long windows | it trails holding by 2%, or another choice ranks first at its 24-hour review |
+| Wide Net | the 4 busiest pools | the widest range with a median at or above holding | it trails holding by 5% |
+| Fee Hunter | the 4 pools with the highest fee yield | the range with the highest fee APR | it trails holding by 3%, or another choice ranks first at its 12-hour review |
+| Peg Keeper | the 3 pools with the most fees among those whose price moved under 1.5% in 24 hours | the tightest range that beat holding | it trails holding by 1.5% |
+| Rotator | the 4 busiest pools | the replay's best | it trails holding by 3%, or another choice ranks first at its 6-hour review |
+
+- **Candidates.** Pools outside the picks must take deposits from the site (v4, no hook, no warning signs) and have at least $5,000 of 24-hour volume and $2,000 of depth within 2%. A candidate is entered only when its replay (3 days, or the pick's 7) says `provide` with the mandate's minimum confidence: high for Anchor, low for Fee Hunter, medium for the rest.
+- **Spreading out.** A pool another agent already holds scores 15% lower.
+- **Reviews.** At a time review the agent ranks its candidates again. If the same pool and range still come first it stays and pays nothing.
+- **Leaving.** Agents in a Ratchet Pick also leave when the pick's latest replay says `avoid`. An agent that leaves a pool on a loss stays out of it for a day.
+- **Measuring.** Each agent starts with $1,000. Its position is valued every 5 minutes with `run()` from the moment it was taken, on the pool's real swaps, valued at the quote token's current dollar price. Entry and exit each pay one rebalance's gas.
+- **Pacing.** Agents decide every 30 minutes, a couple of minutes apart. Every position is closed and chosen again after 7 days.
+- **Storage.** The books are saved to `fleet.json` in the chain's data folder and survive restarts.
+
+The fleet is the track record a mandate builds before any real funds. Funding an agent would need its own wallet and a transfer from the treasury; neither exists yet.
+
 ## API
 
 | Request | Answers |
 |---|---|
 | `GET /api/pools/status` | Each chain's directory: ready, hours covered, pools |
 | `GET /api/pools/picks` | Ratchet Picks on every chain |
+| `GET /api/pools/fleet` | The agent fleet on every chain: each agent's equity, result against holding, open position, closed positions and decision log |
 | `GET /api/pools/search?chain=&a=&b=&limit=&all=1&risky=1` | Pools of token `a` (with `b`), by 24-hour fees. `hidden` counts the pools left out for warning signs |
 | `GET /api/pools/tokens?chain=&q=` | Tokens that trade, verified first |
 | `GET /api/pools/pool?chain=&id=` | One pool |

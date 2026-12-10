@@ -169,3 +169,39 @@ export function usePoolsApi<T>(url: string | null, everyMs = 0, keepPolling?: (d
 
 export const pct = (x: number | null | undefined, digits = 1) => (x === null || x === undefined || !Number.isFinite(x) ? '–' : `${Math.abs(x) >= 1000 ? Math.round(x).toLocaleString('en-US') : x.toFixed(digits)}%`)
 export const signedPct = (x: number | null | undefined, digits = 2) => (x === null || x === undefined || !Number.isFinite(x) ? '–' : `${x > 0 ? '+' : x < 0 ? '−' : ''}${Math.abs(x).toFixed(digits)}%`)
+
+// ---------- the agent fleet (server/pools/fleet.ts) ----------
+
+export interface FleetTrade {
+  pair: string
+  label: string
+  openedAt: number
+  closedAt: number
+  depositUsd: number
+  exitUsd: number
+  feesUsd: number
+  vsHoldUsd: number
+  why: string
+}
+
+export interface FleetAgent {
+  id: string
+  chain: ChainId
+  name: string
+  style: string
+  equityUsd: number
+  startUsd: number
+  returnPct: number
+  feesUsd: number
+  vsHoldUsd: number
+  trades: number
+  wins: number
+  status: string
+  position: null | { pair: string; poolId: string; range: string; since: number; depositUsd: number; valueUsd: number; feesUsd: number; vsHoldUsd: number; inRangePct: number; rebalances: number; why: string }
+  history: FleetTrade[]
+  log: { t: number; text: string }[]
+}
+
+export interface FleetAnswer {
+  fleets: ({ chain: ChainId; agents: FleetAgent[]; updatedAt: number } | { chain: ChainId; error: string; agents?: undefined })[]
+}

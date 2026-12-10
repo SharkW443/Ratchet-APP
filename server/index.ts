@@ -197,7 +197,7 @@ async function indexes(req: IncomingMessage, res: ServerResponse, url: URL) {
   }
 }
 
-/** The pool finder: /api/pools/{status,picks} for every chain, {tokens,search,pool,strategy}?chain=… for one. */
+/** The pool finder: /api/pools/{status,picks,fleet} for every chain, {tokens,search,pool,strategy}?chain=… for one. */
 async function pools(req: IncomingMessage, res: ServerResponse, url: URL) {
   const op = url.pathname.slice('/api/pools/'.length)
   if (op === 'simulate') {
@@ -220,10 +220,10 @@ async function pools(req: IncomingMessage, res: ServerResponse, url: URL) {
     if (v !== null) args[k] = v.slice(0, 80)
   }
   try {
-    if (op === 'status' || op === 'picks') {
+    if (op === 'status' || op === 'picks' || op === 'fleet') {
       const chains = poolChains()
       const out = await Promise.all(chains.map((c) => poolsQuery(c, op).catch((e: Error) => (op === 'picks' ? [{ chain: c, status: 'error', error: publicError(e) }] : { chain: c, error: publicError(e) }))))
-      return send(res, chains.length ? 200 : 503, op === 'picks' ? { picks: out.flat() } : { chains: out })
+      return send(res, chains.length ? 200 : 503, op === 'picks' ? { picks: out.flat() } : op === 'fleet' ? { fleets: out } : { chains: out })
     }
     if (!['tokens', 'search', 'pool', 'strategy'].includes(op)) return send(res, 404, { error: 'unknown pool finder request' })
     const chain = url.searchParams.get('chain') ?? ''

@@ -1,4 +1,4 @@
-import { BookOpen, Bot, Compass, Flame, Layers, LayoutGrid, Search } from 'lucide-react'
+import { BookOpen, Bot, Compass, Flame, Layers, LayoutGrid, Search, Users } from 'lucide-react'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { APP_NAME, CONTACTS, LAUNCH_URL, LAUNCH_VENUE, TOKEN, X_URL } from '../lib/config'
@@ -16,6 +16,7 @@ const NAV = [
   { to: '/indexes', label: 'Indexes', icon: Layers },
   { to: '/pools', label: 'Pools', icon: LayoutGrid },
   { to: '/agent', label: 'Agent', icon: Bot },
+  { to: '/fleet', label: 'Fleet', icon: Users },
   { to: '/burn', label: `$${TOKEN}`, icon: Flame },
   { to: '/docs', label: 'Docs', icon: BookOpen },
 ]
@@ -229,7 +230,7 @@ function Ticker() {
 
 function Footer() {
   const cols: { title: string; links: { label: string; to?: string; href?: string }[] }[] = [
-    { title: 'Ratchet', links: [{ label: 'Home', to: '/' }, { label: 'Explore pools', to: '/explore' }, { label: 'Ratchet Picks', to: '/explore' }, { label: 'Indexes', to: '/indexes' }, { label: 'Agent positions', to: '/pools' }, { label: 'Agent', to: '/agent' }, { label: 'Decision log', to: '/agent#log' }] },
+    { title: 'Ratchet', links: [{ label: 'Home', to: '/' }, { label: 'Explore pools', to: '/explore' }, { label: 'Ratchet Picks', to: '/explore' }, { label: 'Indexes', to: '/indexes' }, { label: 'Agent positions', to: '/pools' }, { label: 'Agent', to: '/agent' }, { label: 'Agent fleet', to: '/fleet' }, { label: 'Decision log', to: '/agent#log' }] },
     { title: `$${TOKEN}`, links: [{ label: `Launch on ${LAUNCH_VENUE}`, ...(LAUNCH_URL ? { href: LAUNCH_URL } : { to: '/burn' }) }, { label: 'Burn log', to: '/burn' }] },
     { title: 'Learn', links: [{ label: 'How it works', to: '/docs' }, { label: 'Ask the agent', to: '/agent' }] },
     { title: 'Networks', links: CHAINS.map((c) => ({ label: c.name, href: c.explorer })) },

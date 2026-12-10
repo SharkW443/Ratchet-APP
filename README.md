@@ -1,6 +1,6 @@
 # Ratchet
 
-**Agentic Market-Making at its finest.** Ratchet is an agentic market-making solution that simultaneously manages multiple LP positions across EVM chains and Solana. Generated fees are used to buy back and burn **$RATCHET** while rewarding holders.
+**Agentic Market-Making at its finest.** Ratchet is an agentic market-making solution that simultaneously manages multiple LP positions across Robinhood Chain and Elysium. Generated fees are used to buy back and burn **$RATCHET** while rewarding holders.
 
 Today: an AI agent that provides liquidity to new tokens on **Robinhood Chain** and **Elysium** with treasury capital. Every trading fee its positions earn buys back **$RATCHET** and sends it to the burn address. Revenue comes from trading volume. The agent does not launch tokens; the index launchpad (below) lets visitors launch index tokens.
 

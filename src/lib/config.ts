@@ -14,5 +14,7 @@ export const CONTACTS: { label: string; note: string; email: string }[] = [
 ]
 /** Endpoint of the server that relays agent chat to the Claude API (see server/). */
 export const AGENT_API = "./api/agent"
-/** When the app opens to the public; until then the app's pages wait (home and docs stay open). VITE_OPENS_AT overrides it at build. */
-export const OPENS_AT = Date.parse(import.meta.env.VITE_OPENS_AT || '2026-12-10T14:00:00Z')
+/** When the app opens to the public; until then the app's pages wait (home and docs stay open).
+ *  null: "coming soon" with no date, until the $RATCHET contract is out. VITE_OPENS_AT sets a date at build. */
+const OPENS = import.meta.env.VITE_OPENS_AT || ''
+export const OPENS_AT: number | null = OPENS ? Date.parse(OPENS) : null

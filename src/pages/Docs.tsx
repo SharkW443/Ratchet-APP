@@ -55,7 +55,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <P>
-          {APP_NAME} is an agentic market-making solution that simultaneously manages multiple LP positions across EVM chains and Solana. Generated fees are used to buy back and burn ${TOKEN} while rewarding holders. Today it runs on {chainNames}, with Solana next: it screens every new pool, puts liquidity into the tokens that pass and into the established pools whose replayed swaps beat holding, manages the positions and pulls out of the ones that stop being worth it.
+          {APP_NAME} is an agentic market-making solution that simultaneously manages multiple LP positions across {chainNames}. Generated fees are used to buy back and burn ${TOKEN} while rewarding holders. It screens every new pool, puts liquidity into the tokens that pass and into the established pools whose replayed swaps beat holding, manages the positions and pulls out of the ones that stop being worth it.
         </P>
         <P>
           Every trading fee those positions earn is used to buy back <B>${TOKEN}</B> and burn it. Revenue comes from trading volume in the pools, not from launching tokens: the agent never deploys tokens of its own besides ${TOKEN}. Visitors can launch index tokens on the index launchpad, below.

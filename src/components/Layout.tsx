@@ -21,12 +21,17 @@ const NAV = [
   { to: '/docs', label: 'Docs', icon: BookOpen },
 ]
 
-/** The mark: a ratchet's teeth, stepping up and never back. */
+/** The mark: three chevrons stepping up, fading as they go down, under a beacon. */
 export function Mark({ className = 'h-6 w-6' }: { className?: string }) {
   return (
-    <svg viewBox="0 0 32 32" className={`text-accent ${className}`} aria-hidden="true">
-      <path d="M3 26 H11 V18 H19 V10 H29" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M3 26 L11 18 M11 26 L19 18 M19 18 L29 10" fill="none" stroke="currentColor" strokeOpacity="0.35" strokeWidth="1.4" strokeLinecap="round" />
+    <svg viewBox="104 94 192 200" className={className} style={{ filter: 'drop-shadow(0 0 5px rgb(57 255 106 / 0.55))' }} aria-hidden="true">
+      <g fill="none" stroke="#39ff6a" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M200 128 V171" strokeWidth="10" />
+        <path d="M139 207 L200 171 L261 207" strokeWidth="22" />
+        <path d="M139 243 L200 207 L261 243" strokeWidth="22" strokeOpacity="0.75" />
+        <path d="M139 279 L200 243 L261 279" strokeWidth="22" strokeOpacity="0.5" />
+      </g>
+      <circle cx="200" cy="114" r="15.5" fill="#39ff6a" />
     </svg>
   )
 }

@@ -94,7 +94,7 @@ export function Home() {
             Agentic Market-Making at its finest →
           </Link>
           <p className="mt-4 max-w-[620px] text-[16px] leading-relaxed text-muted">
-            {APP_NAME} is an agentic market-making solution that simultaneously manages multiple LP positions across EVM chains and Solana. Generated fees are used to buy back and burn ${TOKEN} while rewarding holders.
+            {APP_NAME} is an agentic market-making solution that simultaneously manages multiple LP positions across Robinhood Chain and Elysium. Generated fees are used to buy back and burn ${TOKEN} while rewarding holders.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <BuyButton big />

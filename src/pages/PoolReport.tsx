@@ -60,7 +60,7 @@ export function PoolReport() {
       ) : null}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Price" value={fmtNum(p.price, 4)} sub={`${p.token1.symbol} per ${p.token0.symbol}`} />
+        <Stat label="Price" value={fmtNum(p.price, p.price >= 1000 ? 2 : 4)} sub={`${p.token1.symbol} per ${p.token0.symbol}`} />
         <Stat label="Volume 24h" value={p.volume24hUsd === null ? '–' : fmtUsd(p.volume24hUsd)} sub={`${fmtNum(p.swaps24h, 0)} swaps`} />
         <Stat label="Fees 24h" value={p.fees24hUsd === null ? '–' : fmtUsd(p.fees24hUsd)} sub="paid to liquidity providers" accent />
         <Stat label="Depth ±2%" value={p.depth2pctUsd === null ? '–' : fmtUsd(p.depth2pctUsd)} sub={`price moved ${pct(p.range24hPct, 1)} high to low today`} />

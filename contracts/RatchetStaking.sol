@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
-// DRAFT: not compiled, not tested and not audited yet. Do not deploy. It is not part of the build
-// (contracts/compile.mjs) until its simulation tests pass.
+// Tested by simulation only (server/staking/test.ts: eth_simulateV1 on Robinhood Chain, nothing sent).
+// Not externally audited and not deployed. Built with `node contracts/compile.mjs --staking`.
 
 interface IERC20Like {
     function balanceOf(address) external view returns (uint256);
@@ -68,6 +68,7 @@ contract RatchetStaking {
     error BadDuration();
     error NotListed();
     error AlreadyListed();
+    error NotAContract();
     error TooManyRewards();
     error StakingTokenCannotBeReward();
     error InsufficientStake();
@@ -123,18 +124,19 @@ contract RatchetStaking {
     function claim() public nonReentrant {
         _update(msg.sender);
         uint256 n = rewardList.length;
-        for (uint256 i; i < n; ++i) {
-            address token = rewardList[i];
-            uint256 amount = owed[msg.sender][token];
-            if (amount == 0) continue;
-            owed[msg.sender][token] = 0;
-            rewardData[token].claimed += amount;
-            _push(token, msg.sender, amount);
-            emit RewardPaid(msg.sender, token, amount);
-        }
+        for (uint256 i; i < n; ++i) _pay(rewardList[i]);
     }
 
-    /// @notice Withdraws the whole stake and claims every reward.
+    /// @notice Pays out one reward asset. Rewards cannot be delisted, so if one asset ever stops
+    /// transferring (paused, frozen), `claim` reverts and this still pays the others.
+    function claimReward(address token) external nonReentrant {
+        if (!isReward[token]) revert NotListed();
+        _update(msg.sender);
+        _pay(token);
+    }
+
+    /// @notice Withdraws the whole stake and claims every reward. If a reward asset cannot be sent,
+    /// `withdraw` and `claimReward` still work one by one.
     function exit() external {
         uint256 bal = balanceOf[msg.sender];
         if (bal > 0) withdraw(bal);
@@ -143,28 +145,39 @@ contract RatchetStaking {
 
     // ------------------------------------------------------------------ treasury
 
-    /// @notice Streams `amount` of a listed reward to stakers over `duration`, together with whatever
-    /// is left of the current stream.
+    /// @notice Streams `amount` of a listed reward to stakers, together with what is left of the
+    /// current stream. A deposit at least as large as that leftover starts a fresh stream of
+    /// `duration`; a smaller one moves the end out only in proportion, by (duration - remaining) ×
+    /// amount / leftover, and so at most doubles the rate. Regular deposits settle into a steady
+    /// stream that pays what comes in, and a dust deposit moves the end by next to nothing instead
+    /// of stretching the rest of the stream over a new `duration`.
     function deposit(address token, uint256 amount) external nonReentrant {
         if (!isDistributor[msg.sender]) revert NotDistributor();
         if (!isReward[token]) revert NotListed();
         if (amount == 0) revert ZeroAmount();
-        _update(address(0));
+        _update(address(0)); // also moves a paused stream's end, so `remaining` counts only time with stakers
         uint256 got = _pull(token, msg.sender, amount);
         Reward storage r = rewardData[token];
         uint256 nowTs = block.timestamp;
-        uint256 left = r.periodFinish > nowTs ? (r.periodFinish - nowTs) * r.rate : 0;
-        r.rate = (got * ONE + left) / duration;
+        uint256 remaining = r.periodFinish > nowTs ? r.periodFinish - nowTs : 0; // never above duration
+        uint256 left = remaining * r.rate; // not streamed yet, × ONE
+        uint256 added = got * ONE;
+        // added < left means a live stream (remaining > 0), so `span` is never 0
+        uint256 span = added >= left ? duration : remaining + ((duration - remaining) * added) / left;
+        r.rate = (added + left) / span;
+        r.periodFinish = uint64(nowTs + span);
         r.lastUpdate = uint64(nowTs);
-        r.periodFinish = uint64(nowTs + duration);
         r.deposited += got;
-        emit RewardDeposited(token, got, (r.rate * 1 days) / ONE, nowTs + duration);
+        emit RewardDeposited(token, got, (r.rate * 1 days) / ONE, nowTs + span);
     }
 
+    /// @notice Lists a reward asset for good: rewards cannot be delisted, which keeps every loop
+    /// bounded by MAX_REWARDS and every listed balance out of the owner's reach.
     function listReward(address token) external onlyOwner {
         if (token == address(0)) revert ZeroAddress();
         if (token == address(stakingToken)) revert StakingTokenCannotBeReward();
         if (isReward[token]) revert AlreadyListed();
+        if (token.code.length == 0) revert NotAContract();
         if (rewardList.length >= MAX_REWARDS) revert TooManyRewards();
         isReward[token] = true;
         rewardList.push(token);
@@ -178,7 +191,7 @@ contract RatchetStaking {
     }
 
     /// @notice Sends back a token sent here by mistake. Staked tokens and reward assets are out of reach.
-    function recover(address token, address to, uint256 amount) external onlyOwner {
+    function recover(address token, address to, uint256 amount) external onlyOwner nonReentrant {
         if (token == address(stakingToken) || isReward[token]) revert CannotRecover();
         _push(token, to, amount);
         emit Recovered(token, to, amount);
@@ -271,11 +284,20 @@ contract RatchetStaking {
         }
     }
 
+    /// @dev Sends what `msg.sender` is owed in `token`; `_update(msg.sender)` must have run first.
+    function _pay(address token) internal {
+        uint256 amount = owed[msg.sender][token];
+        if (amount == 0) return;
+        owed[msg.sender][token] = 0;
+        rewardData[token].claimed += amount;
+        _push(token, msg.sender, amount);
+        emit RewardPaid(msg.sender, token, amount);
+    }
+
     /// @dev Takes `amount` and returns what actually arrived, for tokens that charge on transfer.
     function _pull(address token, address from, uint256 amount) internal returns (uint256) {
         uint256 before = IERC20Like(token).balanceOf(address(this));
-        (bool ok, bytes memory data) = token.call(abi.encodeCall(IERC20Like.transferFrom, (from, address(this), amount)));
-        if (!ok || (data.length != 0 && !abi.decode(data, (bool)))) revert TransferFailed();
+        _call(token, abi.encodeCall(IERC20Like.transferFrom, (from, address(this), amount)));
         uint256 got = IERC20Like(token).balanceOf(address(this)) - before;
         if (got == 0) revert ZeroAmount();
         return got;
@@ -283,7 +305,13 @@ contract RatchetStaking {
 
     function _push(address token, address to, uint256 amount) internal {
         if (to == address(0)) revert ZeroAddress();
-        (bool ok, bytes memory data) = token.call(abi.encodeCall(IERC20Like.transfer, (to, amount)));
-        if (!ok || (data.length != 0 && !abi.decode(data, (bool)))) revert TransferFailed();
+        _call(token, abi.encodeCall(IERC20Like.transfer, (to, amount)));
+    }
+
+    /// @dev A token call that must not fail: it may return true or, like USDT, nothing at all; but
+    /// "nothing" from an address without code is not a transfer.
+    function _call(address token, bytes memory data) private {
+        (bool ok, bytes memory ret) = token.call(data);
+        if (!ok || (ret.length == 0 ? token.code.length == 0 : !abi.decode(ret, (bool)))) revert TransferFailed();
     }
 }

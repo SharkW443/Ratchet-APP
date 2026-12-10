@@ -1,8 +1,9 @@
 // Compiles contracts/BellowsPropAMM.sol and contracts/BellowsIndex.sol with solc-js and writes their
 // artifacts (ABI + bytecode) to contracts/out/; --index or --propamm builds one of the two. With
 // --test it also builds the v4-core test routers the simulation tests use into contracts/out/test/
-// (not committed).
-//   node contracts/compile.mjs [--index|--propamm] [--test]
+// (not committed). --staking builds only contracts/RatchetStaking.sol, and with --test the mock
+// tokens of its simulation tests (contracts/test/StakingMocks.sol) instead of the routers.
+//   node contracts/compile.mjs [--index|--propamm|--staking] [--test]
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
@@ -61,7 +62,18 @@ function save(file, name, c, settings = SETTINGS) {
   console.log(`${name}: ${(c.evm.deployedBytecode.object.length / 2).toLocaleString()} bytes runtime → ${file.replace(root + '/', '')}`)
 }
 
-const only = process.argv.includes('--index') ? 'index' : process.argv.includes('--propamm') ? 'propamm' : null
+const only = process.argv.includes('--index') ? 'index' : process.argv.includes('--propamm') ? 'propamm' : process.argv.includes('--staking') ? 'staking' : null
+if (only === 'staking') {
+  const st = build({ 'RatchetStaking.sol': { content: readFileSync(join(here, 'RatchetStaking.sol'), 'utf8') } })
+  save(join(here, 'out/RatchetStaking.json'), 'RatchetStaking', st['RatchetStaking.sol'].RatchetStaking)
+  if (process.argv.includes('--test')) {
+    const mocks = build({ 'test/StakingMocks.sol': { content: readFileSync(join(here, 'test/StakingMocks.sol'), 'utf8') } })
+    for (const [name, c] of Object.entries(mocks['test/StakingMocks.sol'])) {
+      if (c.evm.deployedBytecode.object) save(join(here, `out/test/${name}.json`), name, c)
+    }
+  }
+  process.exit(0)
+}
 if (only !== 'index') {
   const main = build({ 'BellowsPropAMM.sol': { content: readFileSync(join(here, 'BellowsPropAMM.sol'), 'utf8') } })
   save(join(here, 'out/BellowsPropAMM.json'), 'BellowsPropAMM', main['BellowsPropAMM.sol'].BellowsPropAMM)

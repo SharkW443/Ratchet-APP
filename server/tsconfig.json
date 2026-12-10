@@ -23,7 +23,8 @@
     "propamm/rehearsal.ts",
     "pools/worker.ts",
     "pools/strategytest.ts",
-    "pools/pickRehearsal.ts",
-    "indexes/test.ts"
+    "agent/pickRehearsal.ts",
+    "indexes/test.ts",
+    "staking/test.ts"
   ]
 }

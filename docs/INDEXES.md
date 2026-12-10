@@ -126,7 +126,7 @@ The site's own transactions were also run end to end on a local Hardhat fork of 
 ## Site
 
 - `/#/indexes`: every index on both chains.
-- `/#/indexes/new`: the builder. Pick assets and weights, the starting value, the holders' share and an optional first buy. It shows each pool's real opening price and the tokens the first buy gets. Then it simulates the approvals and the launch on the server, and the wallet signs.
+- `/#/indexes/new`: the builder. Pick assets and weights, the starting value, the holders' share and an optional first buy: one amount split by weight, or an amount chosen for each pool (at most half of that pool's starting value). It shows each pool's real opening price and the tokens the first buy gets. Then it simulates the approvals and the launch on the server, and the wallet signs.
 - `/#/indexes/<chain>/<id>`: one index. Pools, fees, top holders, contracts, and:
   - **Trade.** Buy or sell in the pool of your choice through the Universal Router (`V4_SWAP`: exact-in single swap, `SETTLE_ALL`, `TAKE_ALL`). It defaults to the cheapest pool for a buy and the best-paying pool for a sell. The quote is exact single-range maths (`quoteTrade`) with the fee. The minimum is 1% below the quote. ERC20s go through Permit2 for the exact amount.
   - **Your fee share.** What the wallet holds and can claim, with Claim (and Pay out for the creator's share).

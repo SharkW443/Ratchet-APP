@@ -77,6 +77,9 @@ function Builder({ c }: { c: LaunchpadChain }) {
   const [fdvText, setFdvText] = useState('100000')
   const [holders, setHolders] = useState(50)
   const [buyText, setBuyText] = useState('0')
+  // The first buy: one amount split by weight, or an amount chosen for each pool.
+  const [perPool, setPerPool] = useState(false)
+  const [poolBuy, setPoolBuy] = useState<Record<string, string>>({})
   const { gate, owner } = useChainWallet(c.chain, 'Connect a wallet to launch')
   const flow = useTxFlow(c.chain)
   const [bal, setBal] = useState<Record<string, bigint>>({})
@@ -93,8 +96,9 @@ function Builder({ c }: { c: LaunchpadChain }) {
   }, [owner, rows.map((r) => r.asset).join()])
 
   const fdv = num(fdvText)
-  const buyUsd = num(buyText) || 0
   const pcts = rows.map((r) => num(r.pct))
+  const poolUsd = picked.map((a) => num(poolBuy[a.address] ?? '0'))
+  const buyUsd = perPool ? poolUsd.reduce((s, x) => s + (Number.isFinite(x) && x > 0 ? x : 0), 0) : num(buyText) || 0
   const total = pcts.reduce((s, x) => s + (Number.isFinite(x) ? x : 0), 0)
   const problems: string[] = []
   if (!name.trim() || name.trim().length > 40) problems.push('Give the index a name of up to 40 characters.')
@@ -106,6 +110,9 @@ function Builder({ c }: { c: LaunchpadChain }) {
   if (Math.abs(total - 100) > 1e-9) problems.push(`Weights add up to ${fmtNum(total, 2)}%, not 100%.`)
   if (!(fdv >= 1000) || fdv > 1e12) problems.push('Set a starting value between $1,000 and $1 trillion.')
   if (!(buyUsd >= 0) || buyUsd > fdv / 2) problems.push('A first buy cannot be more than half the starting value.')
+  if (perPool && poolUsd.some((x) => !(x >= 0))) problems.push('Each pool’s first buy is a dollar amount, or 0.')
+  // a pool starts with its weight's share of the supply: buy at most half of what it holds
+  if (perPool && poolUsd.some((x, k) => x > (fdv * (pcts[k] || 0)) / 100 / 2)) problems.push('A first buy in one pool cannot be more than half of that pool’s starting value.')
   if (terms.paused) problems.push('New launches are paused on this chain right now.')
 
   const plan = useMemo(() => {
@@ -114,13 +121,13 @@ function Builder({ c }: { c: LaunchpadChain }) {
     return picked.map((a, k) => {
       const tick = startTick(fdv / INDEX_SUPPLY, a.usd!, a.decimals)
       const alloc = (INDEX_SUPPLY * bps[k]) / 10_000
-      const usd = (buyUsd * bps[k]) / 10_000
+      const usd = perPool ? poolUsd[k] || 0 : (buyUsd * bps[k]) / 10_000
       const raw = BigInt(Math.floor((usd / a.usd!) * 10 ** a.decimals))
       const out = raw > 0n ? quoteTrade(launchState(tick, alloc, a.decimals), 'buy', Number(raw), terms.feePct * 100).out : 0
       return { a, tick, bps: bps[k], alloc, priceUsd: launchUsd(tick, a.usd!, a.decimals), buyUsd: usd, buyRaw: raw, tokensOut: out }
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [problems.length, pcts.join(), picked.map((a) => a.address).join(), fdv, buyUsd, terms.feePct])
+  }, [problems.length, pcts.join(), picked.map((a) => a.address).join(), fdv, buyUsd, perPool, poolUsd.join(), terms.feePct])
 
   const tokensBought = plan ? plan.reduce((s, p) => s + p.tokensOut, 0) / 1e18 : 0
   const nativeBuy = plan?.find((p) => p.a.address === NATIVE)?.buyRaw ?? 0n
@@ -247,11 +254,51 @@ function Builder({ c }: { c: LaunchpadChain }) {
               <input className="field mt-1.5 w-full font-mono" inputMode="decimal" value={fdvText} onChange={(e) => { setFdvText(e.target.value); flow.reset() }} />
               <span className="mt-1 block text-[12px] text-dim">{fdv > 0 ? `${fmtPrice(fdv / INDEX_SUPPLY)} per token, 1 billion tokens` : ''}</span>
             </label>
-            <label>
-              <span className="label">Your first buy, $ (optional)</span>
-              <input className="field mt-1.5 w-full font-mono" inputMode="decimal" value={buyText} onChange={(e) => { setBuyText(e.target.value); flow.reset() }} />
-              <span className="mt-1 block text-[12px] text-dim">Bought in the same transaction, split by weight, paid in each asset.</span>
-            </label>
+            {perPool ? (
+              <div>
+                <span className="label">Your first buy, $ (optional)</span>
+                <div className="mt-1.5 space-y-1.5">
+                  {picked.map((a) => (
+                    <label key={a.address} className="flex items-center gap-2">
+                      <span className="w-[110px] shrink-0 truncate text-[13px] text-muted">{a.symbol} pool</span>
+                      <input
+                        className="field !min-h-[38px] w-full font-mono"
+                        inputMode="decimal"
+                        value={poolBuy[a.address] ?? '0'}
+                        onChange={(e) => { setPoolBuy((m) => ({ ...m, [a.address]: e.target.value })); flow.reset() }}
+                        aria-label={`First buy in the ${a.symbol} pool, dollars`}
+                      />
+                    </label>
+                  ))}
+                </div>
+                <span className="mt-1 block text-[12px] text-dim">
+                  Total {fmtUsd(buyUsd)}, each paid in that pool’s asset.{' '}
+                  <button className="underline underline-offset-2" onClick={() => { setPerPool(false); setBuyText(String(Math.round(buyUsd * 100) / 100)); flow.reset() }}>
+                    Split one amount by weight
+                  </button>
+                </span>
+              </div>
+            ) : (
+              <label>
+                <span className="label">Your first buy, $ (optional)</span>
+                <input className="field mt-1.5 w-full font-mono" inputMode="decimal" value={buyText} onChange={(e) => { setBuyText(e.target.value); flow.reset() }} />
+                <span className="mt-1 block text-[12px] text-dim">
+                  Bought in the same transaction, split by weight, paid in each asset.{' '}
+                  <button
+                    className="underline underline-offset-2"
+                    onClick={() => {
+                      // start from the split by weight, then edit each pool
+                      const total = num(buyText) || 0
+                      setPoolBuy(Object.fromEntries(picked.map((a, k) => [a.address, String(Math.round(((total * (pcts[k] || 0)) / 100) * 100) / 100)])))
+                      setPerPool(true)
+                      flow.reset()
+                    }}
+                  >
+                    Choose per pool
+                  </button>
+                </span>
+              </label>
+            )}
           </div>
           <label className="mt-4 block">
             <span className="label">Holders' part of the fee after the protocol's {terms.protocolPct}%: {holders}%</span>
@@ -274,6 +321,7 @@ function Builder({ c }: { c: LaunchpadChain }) {
                     <th className="pb-1 font-normal">Pool</th>
                     <th className="pb-1 text-right font-normal">Tokens</th>
                     <th className="pb-1 text-right font-normal">Opens at</th>
+                    {buyUsd > 0 && <th className="pb-1 text-right font-normal">First buy</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -282,6 +330,7 @@ function Builder({ c }: { c: LaunchpadChain }) {
                       <td className="py-1.5">${symbol}/{p.a.symbol}</td>
                       <td className="num py-1.5 text-right">{fmtNum(p.alloc / 1e6, 1)}M</td>
                       <td className="num py-1.5 text-right">{fmtPrice(p.priceUsd)}</td>
+                      {buyUsd > 0 && <td className="num py-1.5 text-right">{fmtUsd(p.buyUsd)}</td>}
                     </tr>
                   ))}
                 </tbody>

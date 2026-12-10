@@ -257,7 +257,7 @@ function Builder({ c }: { c: LaunchpadChain }) {
             <input type="range" min={0} max={100} step={5} value={holders} onChange={(e) => { setHolders(Number(e.target.value)); flow.reset() }} className="mt-2 w-full accent-[var(--color-accent)]" />
           </label>
           <p className="mt-1 text-[13px] text-muted">
-            Of every {terms.feePct}% trading fee: {fmtNum(terms.protocolPct, 1)}% to the Bellows treasury for $BELLOWS buybacks, {fmtNum(holdersShare, 1)}% to holders, {fmtNum(creatorShare, 1)}% to you. This cannot be changed after launch.
+            Of every {terms.feePct}% trading fee: {fmtNum(terms.protocolPct, 1)}% to the Ratchet treasury for $RATCHET buybacks, {fmtNum(holdersShare, 1)}% to holders, {fmtNum(creatorShare, 1)}% to you. This cannot be changed after launch.
           </p>
         </Card>
       </div>
@@ -308,7 +308,7 @@ function Builder({ c }: { c: LaunchpadChain }) {
           </div>
           <TxFlowView flow={flow} onSign={sign} />
           <p className="mt-3 text-[11.5px] leading-relaxed text-dim">
-            Your wallet signs every transaction. The pools' liquidity is locked forever and the supply is fixed at 1 billion; nobody, including you and Bellows, can take it out or mint more.
+            Your wallet signs every transaction. The pools' liquidity is locked forever and the supply is fixed at 1 billion; nobody, including you and Ratchet, can take it out or mint more.
           </p>
         </Card>
       </div>

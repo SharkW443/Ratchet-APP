@@ -1,7 +1,7 @@
 // Everything that names the product, its token or its venues lives here.
-export const APP_NAME = 'Bellows'
-export const TOKEN = 'BELLOWS'
-/** Where $BELLOWS launches. Set LAUNCH_URL once the launch page exists. */
+export const APP_NAME = 'Ratchet'
+export const TOKEN = 'RATCHET'
+/** Where $RATCHET launches. Set LAUNCH_URL once the launch page exists. */
 export const LAUNCH_VENUE = 'QHooks'
 export const LAUNCH_URL = ''
 /** The project's X profile. The footer link shows once this is set. */

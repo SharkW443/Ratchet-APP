@@ -95,7 +95,7 @@ export function Agent() {
               </div>
               <div>
                 <dt className="label">Next buyback</dt>
-                <dd className="mt-1">{w.live?.bellowsAddress ? `every ${POLICY.collectEveryHours}h` : `at launch · ${fmtUsd(w.live?.feeVaultUsd ?? 0)} waiting`}</dd>
+                <dd className="mt-1">{w.live?.ratchetAddress ? `every ${POLICY.collectEveryHours}h` : `at launch · ${fmtUsd(w.live?.feeVaultUsd ?? 0)} waiting`}</dd>
               </div>
             </dl>
           </Card>

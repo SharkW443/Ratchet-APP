@@ -10,15 +10,15 @@ interface IERC20Like {
     function transferFrom(address, address, uint256) external returns (bool);
 }
 
-/// @title Bellows staking
-/// @notice Stake $BELLOWS and earn what the Bellows treasury deposits: wrapped ETH, USDG, tokenized
+/// @title Ratchet staking
+/// @notice Stake $RATCHET and earn what the Ratchet treasury deposits: wrapped ETH, USDG, tokenized
 /// stocks and the other assets its rewards pools collect as trading fees. Every deposit streams to
 /// stakers pro rata over `duration`. While nobody stakes, the stream pauses instead of running out,
 /// so no deposit is ever lost.
 /// @dev Nobody but a staker can move that staker's tokens: there is no admin withdrawal, no pause and
 /// no upgrade. The owner (the treasury) can list reward assets and choose who may deposit them; it can
 /// recover only tokens that are neither staked nor listed as a reward.
-contract BellowsStaking {
+contract RatchetStaking {
     struct Reward {
         uint64 periodFinish; // when the current stream ends (moves later while nobody stakes)
         uint64 lastUpdate; // last time perToken was brought up to date

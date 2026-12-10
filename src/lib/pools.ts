@@ -100,7 +100,7 @@ export interface StrategyAnswer {
 
 export interface Pick {
   chain: ChainId
-  group: 'main' | 'bellows'
+  group: 'main' | 'ratchet'
   pair: string
   note: string
   status: 'ready' | 'loading' | 'none' | 'soon' | 'error'
@@ -152,7 +152,7 @@ export function usePoolsApi<T>(url: string | null, everyMs = 0, keepPolling?: (d
           if (everyMs && keep.current && !keep.current(body as T)) return
         }
       } catch {
-        if (!stop) setError('Could not reach the Bellows server.')
+        if (!stop) setError('Could not reach the Ratchet server.')
       } finally {
         if (!stop) setLoading(false)
       }

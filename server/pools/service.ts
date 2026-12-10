@@ -1,5 +1,5 @@
 // What the pool finder answers, per chain: the token list, pools by pair, one pool's replayed
-// strategy report, and Bellows Picks. Runs in its own process (server/pools/worker.ts).
+// strategy report, and Ratchet Picks. Runs in its own process (server/pools/worker.ts).
 import { formatGwei, isAddress, isHex, type Address, type Hex } from 'viem'
 import { simulate } from '../agent/v4.ts'
 import { ADDR, NET, pub } from '../agent/chain.ts'
@@ -103,8 +103,8 @@ export class PoolService {
       .slice(0, limit)
   }
 
-  /** Tokens Bellows vouches for by address: the gas coin, its wrapped form, the stablecoin and the
-   *  tokens in Bellows Picks. Anyone can deploy a token called USDC; these are the real ones. */
+  /** Tokens Ratchet vouches for by address: the gas coin, its wrapped form, the stablecoin and the
+   *  tokens in Ratchet Picks. Anyone can deploy a token called USDC; these are the real ones. */
   verified(a: string) {
     if (a === NATIVE || isNativeLike(a) || isStable(a)) return true
     return PICKS[CONFIG.chain].some((p) => !p.soon?.() && p.tokens?.some((t) => t.toLowerCase() === a))
@@ -175,7 +175,7 @@ export class PoolService {
     return { status: 'loading', progress: this.hist.loading(id) ?? 0 }
   }
 
-  /** Waits for the report (for the chat agent and Bellows Picks). */
+  /** Waits for the report (for the chat agent and Ratchet Picks). */
   async strategyNow(id: string, days = SEARCH_DAYS, depositUsd = 1000): Promise<StrategyAnswer> {
     for (let i = 0; i < 400; i++) {
       const a = this.strategy(id, days, depositUsd)
@@ -235,7 +235,7 @@ export class PoolService {
     }
   }
 
-  // ---------- Bellows Picks ----------
+  // ---------- Ratchet Picks ----------
 
   listPicks(): Pick[] {
     if (this.picks.length) return this.picks

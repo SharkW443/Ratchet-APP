@@ -19,17 +19,12 @@ const NAV = [
   { to: '/docs', label: 'Docs', icon: BookOpen },
 ]
 
-/** The mark: a bellows' folds pressing air into one hot point. */
+/** The mark: a ratchet's teeth, stepping up and never back. */
 export function Mark({ className = 'h-6 w-6' }: { className?: string }) {
   return (
     <svg viewBox="0 0 32 32" className={`text-accent ${className}`} aria-hidden="true">
-      <g fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="M3 4 L12 16 L3 28" strokeOpacity="0.35" />
-        <path d="M9 7.5 L15.8 16 L9 24.5" strokeOpacity="0.65" />
-        <path d="M15 11 L19.6 16 L15 21" />
-        <path d="M19.6 16 H23" />
-      </g>
-      <circle cx="27" cy="16" r="2.6" fill="currentColor" />
+      <path d="M3 26 H11 V18 H19 V10 H29" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M3 26 L11 18 M11 26 L19 18 M19 18 L29 10" fill="none" stroke="currentColor" strokeOpacity="0.35" strokeWidth="1.4" strokeLinecap="round" />
     </svg>
   )
 }
@@ -232,7 +227,7 @@ function Ticker() {
 
 function Footer() {
   const cols: { title: string; links: { label: string; to?: string; href?: string }[] }[] = [
-    { title: 'Bellows', links: [{ label: 'Home', to: '/' }, { label: 'Explore pools', to: '/explore' }, { label: 'Bellows Picks', to: '/explore' }, { label: 'Indexes', to: '/indexes' }, { label: 'Agent positions', to: '/pools' }, { label: 'Agent', to: '/agent' }, { label: 'Decision log', to: '/agent#log' }] },
+    { title: 'Ratchet', links: [{ label: 'Home', to: '/' }, { label: 'Explore pools', to: '/explore' }, { label: 'Ratchet Picks', to: '/explore' }, { label: 'Indexes', to: '/indexes' }, { label: 'Agent positions', to: '/pools' }, { label: 'Agent', to: '/agent' }, { label: 'Decision log', to: '/agent#log' }] },
     { title: `$${TOKEN}`, links: [{ label: `Launch on ${LAUNCH_VENUE}`, ...(LAUNCH_URL ? { href: LAUNCH_URL } : { to: '/burn' }) }, { label: 'Burn log', to: '/burn' }] },
     { title: 'Learn', links: [{ label: 'How it works', to: '/docs' }, { label: 'Ask the agent', to: '/agent' }] },
     { title: 'Networks', links: CHAINS.map((c) => ({ label: c.name, href: c.explorer })) },

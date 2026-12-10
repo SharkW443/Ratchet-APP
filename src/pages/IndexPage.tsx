@@ -84,7 +84,7 @@ export function IndexPage() {
 
           <Card title="Fees">
             <p className="text-[14px] leading-relaxed">
-              Every trade pays {x.feePct}% in the pool's asset: {fmtNum(x.split.protocolPct, 1)}% to the Bellows treasury for $BELLOWS buybacks, {fmtNum(x.split.holdersPct, 1)}% to holders by the share of tokens they hold, {fmtNum(x.split.creatorPct, 1)}% to the creator.
+              Every trade pays {x.feePct}% in the pool's asset: {fmtNum(x.split.protocolPct, 1)}% to the Ratchet treasury for $RATCHET buybacks, {fmtNum(x.split.holdersPct, 1)}% to holders by the share of tokens they hold, {fmtNum(x.split.creatorPct, 1)}% to the creator.
             </p>
             <div className="mt-4 grid gap-3 sm:grid-cols-3">
               <Stat label="Fees 24h" value={fmtUsd(x.fees24hUsd)} />
@@ -216,7 +216,7 @@ function Trade({ x }: { x: IndexDetail }) {
       toast(side === 'buy' ? 'Bought' : 'Sold', `$${x.symbol}`)
       setAmountText('')
       void refresh()
-      window.dispatchEvent(new Event('bellows:index'))
+      window.dispatchEvent(new Event('ratchet:index'))
       return side === 'buy' ? `Bought $${x.symbol}. From now on you earn a share of its trading fees.` : `Sold $${x.symbol}.`
     })
 
@@ -305,10 +305,10 @@ function Rewards({ x }: { x: IndexDetail }) {
     void load()
     const t = setInterval(() => void load(), 20_000)
     const on = () => void load()
-    window.addEventListener('bellows:index', on)
+    window.addEventListener('ratchet:index', on)
     return () => {
       clearInterval(t)
-      window.removeEventListener('bellows:index', on)
+      window.removeEventListener('ratchet:index', on)
     }
   }, [load])
 

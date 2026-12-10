@@ -138,7 +138,7 @@ export function AddLiquidity({ pool: p, suggestion }: { pool: PoolRow; suggestio
       toast('Deposit confirmed', id !== null ? `Position #${id}` : undefined)
       setPlan(null)
       void refresh()
-      window.dispatchEvent(new Event('bellows:positions'))
+      window.dispatchEvent(new Event('ratchet:positions'))
     } catch (e) {
       setSteps((s) => s.map((x) => (x.state === 'busy' ? { ...x, state: 'failed' } : x)))
       setError(errText(e))
@@ -200,7 +200,7 @@ export function AddLiquidity({ pool: p, suggestion }: { pool: PoolRow; suggestio
       {error && <p className="mt-3 text-[13px] text-down">{error}</p>}
       {done && <p className="mt-3 text-[13px] text-up">{done}</p>}
       <p className="mt-3 text-[11.5px] leading-relaxed text-dim">
-        Your wallet signs every transaction; Bellows never holds your funds. Approvals are for this amount only. The position is a Uniswap NFT in your wallet, so you can also manage it in any Uniswap v4 app.
+        Your wallet signs every transaction; Ratchet never holds your funds. Approvals are for this amount only. The position is a Uniswap NFT in your wallet, so you can also manage it in any Uniswap v4 app.
       </p>
     </div>
   )
@@ -217,8 +217,8 @@ export function MyPositions({ pool: p }: { pool: PoolRow }) {
 
   useEffect(() => {
     const on = () => setList(savedPositions().filter((x) => x.chain === p.chain && x.poolId === p.id))
-    window.addEventListener('bellows:positions', on)
-    return () => window.removeEventListener('bellows:positions', on)
+    window.addEventListener('ratchet:positions', on)
+    return () => window.removeEventListener('ratchet:positions', on)
   }, [p.chain, p.id])
 
   useEffect(() => {

@@ -234,11 +234,11 @@ export interface SavedPosition {
   owner: string
   openedAt: number
 }
-const SAVED = 'bellows:positions:v1'
+const SAVED = 'ratchet:positions:v1'
 
 export function savedPositions(): SavedPosition[] {
   try {
-    return JSON.parse(localStorage.getItem(SAVED) ?? '[]') as SavedPosition[]
+    return JSON.parse(localStorage.getItem(SAVED) ?? localStorage.getItem('bellows:positions:v1') ?? '[]') as SavedPosition[]
   } catch {
     return []
   }

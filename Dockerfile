@@ -1,4 +1,4 @@
-# Bellows: the on-chain agent, its API and the dashboard in one Node process.
+# Ratchet: the on-chain agent, its API and the dashboard in one Node process.
 FROM node:22-slim
 WORKDIR /app
 COPY package.json package-lock.json ./

@@ -259,7 +259,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
           On the Indexes page anyone can launch an index token from their own wallet: 2 to 5 reviewed assets, each at least 5% of the index, and a starting dollar value for the fixed supply of 1 billion tokens. Each asset gets its own Uniswap v4 pool. The pool holds that asset’s share of the tokens, from the launch price up. That liquidity is locked forever, and the token has no owner and no mint. The launchpad contracts have not had an external audit yet. Launch and trade only what you can afford to lose.
         </P>
         <P>
-          The launchpad is the hook of every index pool. It takes 1% of every trade, in the asset. 30% goes to the Bellows treasury for ${TOKEN} buybacks; the creator chose at launch how the rest splits between holders and themselves. Holders earn in proportion to what they hold and claim on the index page.
+          The launchpad is the hook of every index pool. It takes 1% of every trade, in the asset. 30% goes to the Ratchet treasury for ${TOKEN} buybacks; the creator chose at launch how the rest splits between holders and themselves. Holders earn in proportion to what they hold and claim on the index page.
         </P>
         <P>
           An index token is not a fund. Nobody rebalances it, and it gives no claim on the assets in its pools. Each pool prices it on its own, and a pool pays out only the assets buyers paid into it. The launchpad is tested against the real Uniswap v4 on both chains and opens on each chain once it is deployed there.
@@ -273,7 +273,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <P>
-          Bellows also trades each chain’s native coin against its dollar stablecoin, on small capital while it proves itself. On Robinhood Chain a Uniswap v4 pool fills swaps through a hook instead of a curve: the agent posts a bid and an ask from Binance’s live price plus a spread, and every swap fills at that quote. On Elysium the treasury trades the public wrapped-HYPE/USDC pool back toward the fair price whenever a swap pushes it away, only when the trade beats the fair price after gas.
+          Ratchet also trades each chain’s native coin against its dollar stablecoin, on small capital while it proves itself. On Robinhood Chain a Uniswap v4 pool fills swaps through a hook instead of a curve: the agent posts a bid and an ask from Binance’s live price plus a spread, and every swap fills at that quote. On Elysium the treasury trades the public wrapped-HYPE/USDC pool back toward the fair price whenever a swap pushes it away, only when the trade beats the fair price after gas.
         </P>
         <P>
           Every fill and trade is scored against simply holding the coins. The live figures are on the <Link to="/propamm" className="text-ink underline underline-offset-4">Prop AMM page</Link>.

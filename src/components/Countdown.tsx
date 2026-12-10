@@ -3,7 +3,7 @@ import { APP_NAME, OPENS_AT, TOKEN } from '../lib/config'
 import { Floor } from './Floor'
 import { Mark, Wordmark } from './Layout'
 
-const PREVIEW_KEY = 'bellows:preview'
+const PREVIEW_KEY = 'ratchet:preview'
 
 /** The team can look at the app before it opens: any link with "preview" in it unlocks this browser. */
 function previewing() {

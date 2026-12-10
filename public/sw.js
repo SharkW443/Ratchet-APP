@@ -2,15 +2,15 @@
 // about a minute). Network first, always: a reachable server is always what you see. Only when the
 // page or a script cannot be fetched, or the host answers with an error page, is the last good copy
 // served. The figures themselves are kept by the app (src/lib/store.ts), not here.
-const SHELL = 'bellows-shell-v1'
-const ASSETS = 'bellows-assets-v1'
+const SHELL = 'ratchet-shell-v1'
+const ASSETS = 'ratchet-assets-v1'
 
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('bellows-') && k !== SHELL && k !== ASSETS).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => (k.startsWith('ratchet-') || k.startsWith('bellows-')) && k !== SHELL && k !== ASSETS).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   )
 })

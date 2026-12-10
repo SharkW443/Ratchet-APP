@@ -1,4 +1,4 @@
-// The Bellows Picks as the agent sees them. The pool finder (server/pools/service.ts) replays real
+// The Ratchet Picks as the agent sees them. The pool finder (server/pools/service.ts) replays real
 // swaps to choose a range for each pick; the hub passes its picks to the chain's agent every few
 // minutes, trimmed by toFeed to the pools the agent can hold: Uniswap v4, the native coin on one
 // side, no hook and a fixed fee.

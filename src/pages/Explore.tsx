@@ -26,11 +26,11 @@ export function Explore() {
   return (
     <div>
       <PageHead eyebrow="Explore" title="Pools worth providing liquidity to">
-        Bellows Picks are pairs we chose, each with the range that held up best when replayed over the last week of its real swaps. Or search every pool that traded today on Robinhood Chain and Elysium, and replay any of them. Past results, not a promise.
+        Ratchet Picks are pairs we chose, each with the range that held up best when replayed over the last week of its real swaps. Or search every pool that traded today on Robinhood Chain and Elysium, and replay any of them. Past results, not a promise.
       </PageHead>
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="View">
         <button className="chip" aria-pressed={tab === 'picks'} onClick={() => setTab('picks')}>
-          Bellows Picks
+          Ratchet Picks
         </button>
         <button className="chip" aria-pressed={tab === 'search'} onClick={() => setTab('search')}>
           Find a pool
@@ -41,7 +41,7 @@ export function Explore() {
   )
 }
 
-// ---- Bellows Picks -------------------------------------------------------------
+// ---- Ratchet Picks -------------------------------------------------------------
 
 function Verdict({ v, status }: { v?: 'provide' | 'avoid' | 'thin'; status?: Pick['status'] }) {
   if (status === 'soon') return <Tag>Opens at launch</Tag>
@@ -64,7 +64,7 @@ function PickCard({ p }: { p: Pick }) {
           <p className="font-display text-[28px] leading-none">{p.pair}</p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <ChainBadge chain={p.chain} />
-            {p.group === 'bellows' && <Tag tone="accent">Bellows</Tag>}
+            {p.group === 'ratchet' && <Tag tone="accent">Ratchet</Tag>}
           </div>
         </div>
         <Verdict v={r?.verdict} status={p.status} />
@@ -115,10 +115,10 @@ function Mini({ label, value, tone, hint }: { label: string; value: string; tone
 function Picks() {
   const { data, error } = usePoolsApi<{ picks: Pick[] }>('./api/pools/picks', 20_000)
   const picks = data?.picks ?? []
-  if (!picks.length) return error ? <Empty title="Bellows Picks are not available">{error}</Empty> : <Empty title="Loading Bellows Picks…" />
+  if (!picks.length) return error ? <Empty title="Ratchet Picks are not available">{error}</Empty> : <Empty title="Loading Ratchet Picks…" />
   const groups: { key: Pick['group']; title: string; text: string }[] = [
     { key: 'main', title: 'Main pairs', text: 'The pairs with steady trading on each chain.' },
-    { key: 'bellows', title: 'Bellows ecosystem', text: 'Pairs that feed the Bellows token and its burn.' },
+    { key: 'ratchet', title: 'Ratchet ecosystem', text: 'Pairs that feed the Ratchet token and its burn.' },
   ]
   return (
     <div className="space-y-10">

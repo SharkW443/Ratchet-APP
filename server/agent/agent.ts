@@ -1,4 +1,4 @@
-// The agent loop: read the chain, score new pools, enter, manage, collect, buy back BELLOWS.
+// The agent loop: read the chain, score new pools, enter, manage, collect, buy back RATCHET.
 import { BaseError, formatEther, MethodNotFoundRpcError, MethodNotSupportedRpcError, parseEther, type Address } from 'viem'
 import { checkGates, POLICY, rangeHalfWidth, scoreFactors, sizePct, totalScore, upOnlyTopPct, type Gates, type Signals } from '../../src/lib/policy.ts'
 import { ADDR, DEAD, ETH, erc20Abi, pub, treasury, NET } from './chain.ts'
@@ -6,7 +6,7 @@ import { runChecks, ethBalanceCall } from './checks.ts'
 import { CONFIG } from './config.ts'
 import { activeLiquidityEth, dailyVol, ingest, isDrained, refreshEthUsd, startCursor, windowStats } from './market.ts'
 import { amountsFor, priceFromSqrt, units } from './math.ts'
-import { findBellowsPool } from './bellowsPool.ts'
+import { findRatchetPool } from './ratchetPool.ts'
 import { claimIndexFees } from '../indexes/fees.ts'
 import { reviewEntry } from './review.ts'
 import { freshState, loadState, saveState, type AgentState, type EventRec, type PoolRec, type PosRec, archiveState } from './state.ts'
@@ -57,7 +57,7 @@ function addFeeHour(t: number, usd: number) {
 const key = (p: PoolRec): PoolKey => keyOf(p.token, p.fee, p.tickSpacing)
 const activePositions = () => s().positionOrder.map((id) => s().positions[id]).filter((p) => p.status === 'active')
 
-/** The Bellows Picks on this chain, as the hub last sent them (server/hub.ts). */
+/** The Ratchet Picks on this chain, as the hub last sent them (server/hub.ts). */
 let picks: { at: number; list: PickFeed[] } = { at: 0, list: [] }
 export function setPicks(list: PickFeed[]) {
   picks = { at: now(), list }
@@ -143,7 +143,7 @@ export async function startAgent() {
   st.paused = st.paused || CONFIG.pausedAtBoot
   await startCursor(st)
   agent.status = mode
-  console.log(`[agent] ${agent.status} mode as ${actor()} · caps $${CONFIG.maxTotalUsd} total / $${CONFIG.maxPositionUsd} per position · BELLOWS ${CONFIG.bellowsAddress ?? 'not set'}`)
+  console.log(`[agent] ${agent.status} mode as ${actor()} · caps $${CONFIG.maxTotalUsd} total / $${CONFIG.maxPositionUsd} per position · RATCHET ${CONFIG.ratchetAddress ?? 'not set'}`)
   if (liveBlocked()) console.error(`[agent] live mode refused, running in paper mode: ${liveBlocked()}`)
   saveState(st)
   const loop = () => void tick()
@@ -175,7 +175,7 @@ async function tick() {
       async () => { if (!st.paused) await evaluatePools() },
       maybeCollect,
       maybeBuyback,
-      async () => { if (st.cycle % 20 === 0) await refreshBellows() },
+      async () => { if (st.cycle % 20 === 0) await refreshRatchet() },
     ]
     for (const step of steps) {
       if (agent.stopping) return
@@ -612,7 +612,7 @@ async function rebalance(pos: PosRec, p: PoolRec, t: number) {
   event({ kind: 'rebalance', title: `Re-centred ${p.symbol}`, detail: 'Price ran above the range; moved it up.', tokenId: p.id, positionId: pos.id, tx: o.hashes[0] }, t)
 }
 
-// ---------------------------------------------------------------- Bellows Picks
+// ---------------------------------------------------------------- Ratchet Picks
 
 /** A pick the agent will provide to: the replay of real swaps says provide, with high confidence,
  *  a range narrower than full that beat holding even on its bad days. The chain's stablecoin is
@@ -667,7 +667,7 @@ async function enterPick(f: PickFeed, sizeUsd: number, t: number) {
     // a node that dropped a request is asked again soon; a refusal on the merits waits longer
     const wait = o.transient ? 5 : 30
     pickRetry.set(f.poolId.toLowerCase(), t + wait * 60_000)
-    event({ kind: 'reject', title: `Entry into ${f.pair} (Bellows Pick) failed`, detail: `${o.error ?? 'unknown error'}. Trying again in ${wait} minutes.`, tokenId: p.id }, t)
+    event({ kind: 'reject', title: `Entry into ${f.pair} (Ratchet Pick) failed`, detail: `${o.error ?? 'unknown error'}. Trying again in ${wait} minutes.`, tokenId: p.id }, t)
     if (live) {
       // sell back only what this entry bought; other coins in the wallet are not the agent's
       const after = await balance().catch(() => before)
@@ -676,10 +676,10 @@ async function enterPick(f: PickFeed, sizeUsd: number, t: number) {
     return
   }
   st.pools[p.id] = p
-  const thesis = `Bellows Pick ${f.pair}: ${spec.label}. Replayed on real swaps, this range beat holding ${NET.native} and ${f.symbol} on ${f.beatHold} of ${f.days} days, a median ${(f.edgePct ?? 0).toFixed(2)}% a day.`
+  const thesis = `Ratchet Pick ${f.pair}: ${spec.label}. Replayed on real swaps, this range beat holding ${NET.native} and ${f.symbol} on ${f.beatHold} of ${f.days} days, a median ${(f.edgePct ?? 0).toFixed(2)}% a day.`
   const pos = bookOpen(p, o, 'range', 0, thesis, t, `Opened ${spec.label} with ${usd(eth(o.ethSpent) * st.ethUsd)}.`)
   pos.pick = { pair: f.pair, specId: spec.id, label: spec.label, width: spec.width!, rebalanceAfterSec: spec.rebalanceAfterSec, edgePct: f.edgePct ?? 0 }
-  event({ kind: 'enter', title: `Entered ${f.pair} (Bellows Pick)`, detail: `${usd(sizeUsd)} · ${spec.label}${pos.paper ? ' · paper' : ''}`, tokenId: p.id, positionId: pos.id, tx: o.hashes[0] }, t)
+  event({ kind: 'enter', title: `Entered ${f.pair} (Ratchet Pick)`, detail: `${usd(sizeUsd)} · ${spec.label}${pos.paper ? ' · paper' : ''}`, tokenId: p.id, positionId: pos.id, tx: o.hashes[0] }, t)
 }
 
 async function reviewPick(pos: PosRec, p: PoolRec, t: number) {
@@ -792,28 +792,28 @@ async function maybeCollect() {
   }
 }
 
-async function refreshBellows() {
+async function refreshRatchet() {
   const st = s()
-  const bellows = CONFIG.bellowsAddress
-  if (!bellows) return
-  if (!st.bellows || st.bellows.address.toLowerCase() !== bellows.toLowerCase() || !st.bellows.poolId) {
-    const p = await findBellowsPool(bellows)
-    const decimals = await pub.readContract({ address: bellows, abi: erc20Abi, functionName: 'decimals' }).catch(() => 18)
-    st.bellows = { address: bellows, poolId: p?.id, c0: p?.key.currency0 ?? '', c1: p?.key.currency1 ?? '', fee: p?.key.fee ?? 0, tickSpacing: p?.key.tickSpacing ?? 0, hooks: p?.key.hooks ?? ETH, decimals, supply: 0, burned: 0, price: 0, history: st.bellows?.history ?? [] }
+  const ratchet = CONFIG.ratchetAddress
+  if (!ratchet) return
+  if (!st.ratchet || st.ratchet.address.toLowerCase() !== ratchet.toLowerCase() || !st.ratchet.poolId) {
+    const p = await findRatchetPool(ratchet)
+    const decimals = await pub.readContract({ address: ratchet, abi: erc20Abi, functionName: 'decimals' }).catch(() => 18)
+    st.ratchet = { address: ratchet, poolId: p?.id, c0: p?.key.currency0 ?? '', c1: p?.key.currency1 ?? '', fee: p?.key.fee ?? 0, tickSpacing: p?.key.tickSpacing ?? 0, hooks: p?.key.hooks ?? ETH, decimals, supply: 0, burned: 0, price: 0, history: st.ratchet?.history ?? [] }
   }
-  const r = st.bellows
+  const r = st.ratchet
   const [supply, burned, burned0] = await Promise.all([
-    pub.readContract({ address: bellows, abi: erc20Abi, functionName: 'totalSupply' }),
-    pub.readContract({ address: bellows, abi: erc20Abi, functionName: 'balanceOf', args: [DEAD] }),
-    pub.readContract({ address: bellows, abi: erc20Abi, functionName: 'balanceOf', args: [ETH] }).catch(() => 0n),
+    pub.readContract({ address: ratchet, abi: erc20Abi, functionName: 'totalSupply' }),
+    pub.readContract({ address: ratchet, abi: erc20Abi, functionName: 'balanceOf', args: [DEAD] }),
+    pub.readContract({ address: ratchet, abi: erc20Abi, functionName: 'balanceOf', args: [ETH] }).catch(() => 0n),
   ])
   r.supply = units(supply, r.decimals)
   r.burned = units(burned + burned0, r.decimals)
   if (r.poolId) {
     const sl = await slot0(r.poolId)
     const P = (Number(sl.sqrtP) / 2 ** 96) ** 2
-    const bellowsIs1 = r.c1.toLowerCase() === bellows.toLowerCase()
-    const ethPer = bellowsIs1 ? 10 ** (r.decimals - 18) / P : P * 10 ** (r.decimals - 18)
+    const ratchetIs1 = r.c1.toLowerCase() === ratchet.toLowerCase()
+    const ethPer = ratchetIs1 ? 10 ** (r.decimals - 18) / P : P * 10 ** (r.decimals - 18)
     r.price = ethPer * st.ethUsd
   }
   const t = now()
@@ -825,24 +825,24 @@ async function refreshBellows() {
 async function maybeBuyback() {
   const st = s()
   const t = now()
-  if (!CONFIG.bellowsAddress || st.paused) return
+  if (!CONFIG.ratchetAddress || st.paused) return
   if (t - st.lastBuyback < CONFIG.buybackEveryHours * HOUR) return
   const fee = BigInt(st.feeEth)
   if (fee < toWei(CONFIG.buybackMinEth)) return
   st.lastBuyback = t
-  await refreshBellows()
-  const r = st.bellows
-  if (!r?.poolId) { st.lastError = '$BELLOWS pool not found yet; fees stay in the vault'; return }
+  await refreshRatchet()
+  const r = st.ratchet
+  if (!r?.poolId) { st.lastError = '$RATCHET pool not found yet; fees stay in the vault'; return }
   const key: PoolKey = { currency0: r.c0 as Address, currency1: r.c1 as Address, fee: r.fee, tickSpacing: r.tickSpacing, hooks: r.hooks as Address }
-  const res = await buyAndBurn(key, CONFIG.bellowsAddress, fee, BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: e.message.split('\n')[0], burned: 0n, hashes: [] as string[] }))
+  const res = await buyAndBurn(key, CONFIG.ratchetAddress, fee, BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: e.message.split('\n')[0], burned: 0n, hashes: [] as string[] }))
   if (!res.ok) { event({ kind: 'buyback', title: 'Buyback failed', detail: res.error ?? 'unknown error' }, t); return }
   st.feeEth = '0'
   if (!isLive()) st.paperEth = (BigInt(st.paperEth) - fee).toString()
   const burned = units(res.burned, r.decimals)
   const spentUsd = eth(fee) * st.ethUsd
-  st.buybacks.push({ id: `b${++st.seq}`, t, eth: eth(fee), usd: spentUsd, bellows: burned, price: burned > 0 ? spentUsd / burned : 0, positions: activePositions().length, tx: res.hashes[0] ?? '', paper: !isLive() })
-  event({ kind: 'buyback', title: `Bought back and burned ${fmt(burned)} BELLOWS`, detail: `${usd(spentUsd)} of fees${isLive() ? '' : ' · paper'}`, tx: res.hashes[0] }, t)
-  await refreshBellows()
+  st.buybacks.push({ id: `b${++st.seq}`, t, eth: eth(fee), usd: spentUsd, ratchet: burned, price: burned > 0 ? spentUsd / burned : 0, positions: activePositions().length, tx: res.hashes[0] ?? '', paper: !isLive() })
+  event({ kind: 'buyback', title: `Bought back and burned ${fmt(burned)} RATCHET`, detail: `${usd(spentUsd)} of fees${isLive() ? '' : ' · paper'}`, tx: res.hashes[0] }, t)
+  await refreshRatchet()
 }
 
 // ---------------------------------------------------------------- admin
@@ -857,11 +857,11 @@ export async function adminAction(action: string, args: { amount?: number } = {}
     const wei = toWei(amount)
     const fee = BigInt(st.feeEth)
     if (action === 'feesSent') {
-      // The operator moved fees out of the treasury to bridge them to the BELLOWS chain.
+      // The operator moved fees out of the treasury to bridge them to the RATCHET chain.
       if (wei > fee) throw new Error(`only ${eth(fee)} ${NET.native} of fees are in the vault`)
       st.feeEth = (fee - wei).toString()
       if (!isLive()) st.paperEth = (BigInt(st.paperEth) - wei).toString()
-      event({ kind: 'buyback', title: `Sent ${usd(amount * st.ethUsd)} of fees to the bridge`, detail: `Fees earned on ${NET.name}, on their way to ${CONFIG.bellowsChain === 'robinhood' ? 'Robinhood Chain' : 'Elysium'} to buy and burn BELLOWS.` })
+      event({ kind: 'buyback', title: `Sent ${usd(amount * st.ethUsd)} of fees to the bridge`, detail: `Fees earned on ${NET.name}, on their way to ${CONFIG.ratchetChain === 'robinhood' ? 'Robinhood Chain' : 'Elysium'} to buy and burn RATCHET.` })
     } else {
       // Bridged fees arrived in this treasury: they join the vault and burn at the next buyback.
       if (isLive() && wei > agent.walletWei) throw new Error(`the wallet only holds ${eth(agent.walletWei)} ${NET.native}`)

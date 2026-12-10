@@ -10,11 +10,11 @@ import { Modal } from './ui'
 
 const big = (h: unknown) => (typeof h === 'string' && h !== '0x' ? BigInt(h) : 0n)
 
-/** What the connected wallet holds on the network it is on: the gas coin, and $BELLOWS on its chain. */
+/** What the connected wallet holds on the network it is on: the gas coin, and $RATCHET on its chain. */
 function useBalances() {
   const { address, chainId } = useWallet()
   const { w } = useWorld()
-  const token = w.live?.bellowsAddress ?? null
+  const token = w.live?.ratchetAddress ?? null
   const [bal, setBal] = useState<{ native?: number; token?: number }>({})
   useEffect(() => {
     const chain = CHAINS.find((c) => c.chainId === chainId)
@@ -133,7 +133,7 @@ function Connected() {
   const bal = useBalances()
   const chains = w.live?.chains?.length ? w.live.chains : w.live ? [w.live] : []
   const nativeUsd = chains.find((c) => c.chain === chain?.id)?.ethUsd ?? 0
-  const token = w.live?.bellowsAddress
+  const token = w.live?.ratchetAddress
   const usd = (n: number | undefined, price: number) => (n == null ? '…' : price > 0 ? fmtUsd(n * price) : '—')
   return (
     <div>
@@ -165,7 +165,7 @@ function Connected() {
               <dd className="mt-2 text-[14px] text-muted">Switch to Robinhood Chain</dd>
             ) : (
               <>
-                <dd className="num mt-2 text-[22px] leading-none">{usd(bal.token, w.bellows.price)}</dd>
+                <dd className="num mt-2 text-[22px] leading-none">{usd(bal.token, w.ratchet.price)}</dd>
                 <dd className="mt-1.5 text-[12px] text-dim">{bal.token == null ? '' : `${fmtNum(bal.token)} ${TOKEN}`}</dd>
               </>
             )}

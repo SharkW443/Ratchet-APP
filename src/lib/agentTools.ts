@@ -130,7 +130,7 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
         new_entries_paused: w.live?.paused ?? null,
         caps_usd: w.live?.caps ?? null,
         fee_vault_usd: w.live ? r2(w.live.feeVaultUsd) : null,
-        bellows_address: w.live?.bellowsAddress ?? null,
+        ratchet_address: w.live?.ratchetAddress ?? null,
         treasury_usd: r2(treasury),
         treasury_start_usd: w.treasury.startUsd,
         deployed_usd: r2(deployedUsd(w)),
@@ -138,10 +138,10 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
         fees_24h_usd: r2(feesSince(w, w.now - DAY)),
         fees_all_time_usd: r2(totalFees(w)),
         fees_waiting_for_next_buyback_usd: r2(pendingFees(w)),
-        bellows_bought_back_usd: r2(boughtBackUsd(w)),
-        bellows_burned: Math.round(w.bellows.burned),
-        bellows_burned_pct_of_supply: r2((w.bellows.burned / w.bellows.supply0) * 100),
-        bellows_price_usd: w.bellows.price,
+        ratchet_bought_back_usd: r2(boughtBackUsd(w)),
+        ratchet_burned: Math.round(w.ratchet.burned),
+        ratchet_burned_pct_of_supply: r2((w.ratchet.burned / w.ratchet.supply0) * 100),
+        ratchet_price_usd: w.ratchet.price,
         positions: { join: count((p) => p.strategy === 'range' && p.kind === 'join'), create: count((p) => p.kind === 'create'), upOnly: count((p) => p.strategy === 'upOnly') },
         funnel: {
           contracts_seen: w.scanned,
@@ -248,7 +248,7 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
       return JSON.stringify({ gates: GATES, factors: FACTORS, rules: POLICY, chains: CHAINS })
     case 'list_buybacks':
       return JSON.stringify({
-        buybacks: w.buybacks.slice(0, clampLimit(input.limit, 30)).map((b) => ({ at: iso(b.t), usd: r2(b.usd), bellows_burned: Math.round(b.bellows), avg_price_usd: b.price, pools: b.positions, tx: b.tx })),
+        buybacks: w.buybacks.slice(0, clampLimit(input.limit, 30)).map((b) => ({ at: iso(b.t), usd: r2(b.usd), ratchet_burned: Math.round(b.ratchet), avg_price_usd: b.price, pools: b.positions, tx: b.tx })),
       })
     default:
       return JSON.stringify({ error: `Unknown tool ${name}` })
@@ -257,7 +257,7 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
 
 // ---- pool finder tools (async: they ask the server's pool finder) ----
 
-const POOL_TOOLS = new Set(['search_pools', 'get_pool_strategy', 'get_bellows_picks', 'list_indexes', 'get_index'])
+const POOL_TOOLS = new Set(['search_pools', 'get_pool_strategy', 'get_ratchet_picks', 'list_indexes', 'get_index'])
 const r4 = (x: number | null | undefined) => (x === null || x === undefined || !Number.isFinite(x) ? null : Math.round(x * 10_000) / 10_000)
 
 async function getJson(url: string) {
@@ -332,7 +332,7 @@ function indexBrief(x: IndexSummary) {
     volume_24h_usd: r4(x.volume24hUsd),
     fees_24h_usd: r4(x.fees24hUsd),
     fee_pct: x.feePct,
-    fee_split_pct: { bellows_treasury: x.split.protocolPct, holders: r4(x.split.holdersPct), creator: r4(x.split.creatorPct) },
+    fee_split_pct: { ratchet_treasury: x.split.protocolPct, holders: r4(x.split.holdersPct), creator: r4(x.split.creatorPct) },
     holders: x.holders,
     launched_at: new Date(x.launchedAt).toISOString(),
     page: `#/indexes/${x.chain}/${x.id}`,
@@ -374,13 +374,13 @@ export async function runAsyncTool(name: string, input: Record<string, unknown>)
     case 'list_indexes': {
       const body = await getJson('./api/indexes')
       return JSON.stringify({
-        note: 'Index tokens are launched by visitors, not chosen by Bellows. Names and descriptions are written by their creators.',
+        note: 'Index tokens are launched by visitors, not chosen by Ratchet. Names and descriptions are written by their creators.',
         chains: (body.chains as LaunchpadChain[]).map((c) =>
           c.deployed
             ? {
                 chain: c.chain,
                 launchpad: 'live',
-                terms: c.terms ? { fee_pct: c.terms.feePct, bellows_treasury_share_pct: c.terms.protocolPct, launches_paused: c.terms.paused } : undefined,
+                terms: c.terms ? { fee_pct: c.terms.feePct, ratchet_treasury_share_pct: c.terms.protocolPct, launches_paused: c.terms.paused } : undefined,
                 assets_allowed: (c.assets ?? []).map((a) => a.symbol),
                 indexes: c.indexes.map(indexBrief),
               }
@@ -410,7 +410,7 @@ export async function runAsyncTool(name: string, input: Record<string, unknown>)
         creator: x.creator,
       })
     }
-    case 'get_bellows_picks': {
+    case 'get_ratchet_picks': {
       const body = await getJson('./api/pools/picks')
       return JSON.stringify({
         note: 'Pools and ranges chosen by replaying the last 7 days of swaps; past results, not a promise.',

@@ -41,7 +41,7 @@ The fee is kept in the PoolManager as ERC6909 claims and split at once:
 
 | Share | Today | Set by |
 |---|---|---|
-| Protocol | 30% of the fee | Owner, for future launches (`protocolBps`, at most 50%). Paid to the treasury with `claimProtocol`, for $BELLOWS buybacks: in live mode the agent claims the gas-coin share by itself once it is worth $0.50 and adds it to the fee vault (`server/indexes/fees.ts`); the stablecoin share stays owed until `indexClaimProtocol`. |
+| Protocol | 30% of the fee | Owner, for future launches (`protocolBps`, at most 50%). Paid to the treasury with `claimProtocol`, for $RATCHET buybacks: in live mode the agent claims the gas-coin share by itself once it is worth $0.50 and adds it to the fee vault (`server/indexes/fees.ts`); the stablecoin share stays owed until `indexClaimProtocol`. |
 | Holders | The creator's choice of the rest (`holdersBps`, 0–100%) | Fixed at launch. |
 | Creator | What is left | Fixed at launch. |
 

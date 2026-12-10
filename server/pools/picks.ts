@@ -1,11 +1,11 @@
-// Bellows Picks: pairs worth providing liquidity to, chosen by hand per chain, with tokens named
+// Ratchet Picks: pairs worth providing liquidity to, chosen by hand per chain, with tokens named
 // by address (anyone can deploy a token called USDC). Which pool of the pair and which range come
 // from the replay in strategy.ts, refreshed every two hours, and a pick whose replay says holding
 // did better is shown as "avoid" rather than hidden.
 import { CONFIG, type ChainKey } from '../agent/config.ts'
 
 export interface PickSpec {
-  group: 'main' | 'bellows'
+  group: 'main' | 'ratchet'
   /** Symbols shown on the page. */
   pair: [string, string]
   /** The tokens by address (lowercase); the zero address is the gas coin. */
@@ -22,11 +22,11 @@ export const PICKS: Record<ChainKey, PickSpec[]> = {
     { group: 'main', pair: ['ETH', 'USDG'], tokens: [NATIVE, '0x5fc5360d0400a0fd4f2af552add042d716f1d168'], note: 'Ether against Global Dollar: the busiest pair on the chain, with trading all day.' },
     { group: 'main', pair: ['SPY', 'USDG'], tokens: ['0x117cc2133c37b721f49de2a7a74833232b3b4c0c', '0x5fc5360d0400a0fd4f2af552add042d716f1d168'], note: 'The S&P 500 tracker token against the dollar: deep, and it moves about 1% a day, so a narrow range stays in for long.' },
     {
-      group: 'bellows',
-      pair: ['BELLOWS', 'ETH'],
-      tokens: [(CONFIG.bellowsAddress ?? '0x0000000000000000000000000000000000000001').toLowerCase(), NATIVE],
-      note: 'The Bellows token against ether. Its trading fees buy back and burn $BELLOWS; liquidity here deepens the market the agent works in.',
-      soon: () => !CONFIG.bellowsAddress,
+      group: 'ratchet',
+      pair: ['RATCHET', 'ETH'],
+      tokens: [(CONFIG.ratchetAddress ?? '0x0000000000000000000000000000000000000001').toLowerCase(), NATIVE],
+      note: 'The Ratchet token against ether. Its trading fees buy back and burn $RATCHET; liquidity here deepens the market the agent works in.',
+      soon: () => !CONFIG.ratchetAddress,
     },
   ],
   elysium: [

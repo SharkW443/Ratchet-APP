@@ -14,13 +14,13 @@ function emptyWorld(): World {
   const now = Date.now()
   return {
     now, startedAt: now, tokens: {}, tokenOrder: [], positions: {}, positionOrder: [], buybacks: [], events: [],
-    treasury: { startUsd: 0, idleUsd: 0 }, bellows: { supply0: 0, burned: 0, price: 0, L: 0, history: [] }, feeHours: {},
+    treasury: { startUsd: 0, idleUsd: 0 }, ratchet: { supply0: 0, burned: 0, price: 0, L: 0, history: [] }, feeHours: {},
     scanned: 0, candidates: 0, rejectedByGate: 0, rejectedByScore: 0, rejectedByLiquidity: 0, rejectedByCapacity: 0,
     pairsChecked: 0, lastCollect: now, cycle: 0, seq: 0,
   }
 }
 
-const CACHE_KEY = 'bellows:state:v1'
+const CACHE_KEY = 'ratchet:state:v1'
 const OFFLINE_AFTER_MS = 3 * 60_000
 
 function cachedWorld(): World | undefined {

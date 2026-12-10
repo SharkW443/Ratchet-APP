@@ -1,4 +1,4 @@
-// Bellows server: runs the on-chain agent, serves its live state and the built app,
+// Ratchet server: runs the on-chain agent, serves its live state and the built app,
 // and proxies the dashboard's "Ask the agent" chat to Claude. Keys stay here.
 //
 //   npm run server            (see README for the environment variables)
@@ -257,7 +257,7 @@ createServer((req, res) => {
     failed(res, e)
   }
 }).listen(PORT, () => {
-  console.log(`Bellows server on http://localhost:${PORT}`)
+  console.log(`Ratchet server on http://localhost:${PORT}`)
   if (process.env.AGENT_DISABLED !== 'true') startAgents()
   startPoolFinder()
 })

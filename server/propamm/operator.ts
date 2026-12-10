@@ -67,6 +67,7 @@ export function operatorSource(): 'variable' | 'derived' | 'none' {
 export function deriveOperatorKey(treasuryKey: string, chainId: number): Hex {
   const k = treasuryKey.replace(/^0x/i, '')
   if (!HEX64.test(k)) throw new Error('not a private key')
+  // The tag predates the name Ratchet. It derives the operator key the hooks trust: never change it.
   return keccak256(concat([stringToHex('bellows/propamm/operator/v1'), toHex(chainId, { size: 32 }), `0x${k}`]))
 }
 

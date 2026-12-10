@@ -59,7 +59,7 @@ export const isPhone = () => /Android|iPhone|iPad|iPod/i.test(navigator.userAgen
 
 export const chainByEvmId = (id?: number): Chain | undefined => CHAINS.find((c) => c.chainId === id)
 const hex = (n: number) => '0x' + n.toString(16)
-const SAVED = 'bellows.wallet'
+const SAVED = 'ratchet.wallet'
 
 interface WalletState {
   wallets: Detected[]
@@ -160,7 +160,7 @@ export async function disconnect() {
 
 /** Reconnect without a prompt when the visitor connected this wallet before. */
 async function restore(d: Detected) {
-  if (localStorage.getItem(SAVED) !== d.info.rdns || useWallet.getState().address) return
+  if ((localStorage.getItem(SAVED) ?? localStorage.getItem('bellows.wallet')) !== d.info.rdns || useWallet.getState().address) return
   const accs = (await d.provider.request({ method: 'eth_accounts' }).catch(() => [])) as string[]
   if (!accs?.[0]) return
   const chainId = Number(await d.provider.request({ method: 'eth_chainId' }).catch(() => 0))

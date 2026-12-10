@@ -67,7 +67,7 @@ export interface PoolRec {
   checks?: Checks
   positionId?: string
   review?: { approve: boolean; thesis: string; concerns: string; model: string; at: number }
-  /** An established pool from the Bellows Picks, not a launch: no launch gates or rug checks. */
+  /** An established pool from the Ratchet Picks, not a launch: no launch gates or rug checks. */
   pick?: boolean
 }
 
@@ -122,7 +122,7 @@ export interface PosRec {
   outAbove?: boolean
   lastReview: number
   rebalances: number
-  /** Bellows Pick positions: the replayed range they follow (server/pools/strategy.ts). */
+  /** Ratchet Pick positions: the replayed range they follow (server/pools/strategy.ts). */
   pick?: PickPlan
   exitReason?: string
   exitValueUsd?: number
@@ -143,7 +143,7 @@ export interface PickPlan {
   edgePct: number
 }
 
-export interface BuybackRec { id: string; t: number; eth: number; usd: number; bellows: number; price: number; positions: number; tx: string; paper: boolean }
+export interface BuybackRec { id: string; t: number; eth: number; usd: number; ratchet: number; price: number; positions: number; tx: string; paper: boolean }
 export interface EventRec { id: string; t: number; kind: 'enter' | 'create' | 'launch' | 'fill' | 'rebalance' | 'exit' | 'buyback' | 'reject'; title: string; detail: string; tokenId?: string; positionId?: string; tx?: string }
 
 export interface AgentState {
@@ -165,13 +165,13 @@ export interface AgentState {
   rugList: string[]
   /** Paper ETH balance (dry mode) in wei; in live mode the wallet balance is read instead. */
   paperEth: string
-  /** Fee ETH (wei) waiting for a BELLOWS buyback. */
+  /** Fee ETH (wei) waiting for a RATCHET buyback. */
   feeEth: string
   startUsd: number
   paused: boolean
   lastCollect: number
   lastBuyback: number
-  bellows?: { address: string; poolId?: Hex; c0: string; c1: string; fee: number; tickSpacing: number; hooks: string; decimals: number; supply: number; burned: number; price: number; history: { t: number; p: number; burned: number }[] }
+  ratchet?: { address: string; poolId?: Hex; c0: string; c1: string; fee: number; tickSpacing: number; hooks: string; decimals: number; supply: number; burned: number; price: number; history: { t: number; p: number; burned: number }[] }
   seq: number
   cycle: number
   lastError?: string
@@ -181,10 +181,22 @@ const file = () => join(CONFIG.dataDir, 'agent-state.json')
 
 export function loadState(): AgentState | undefined {
   try {
-    return JSON.parse(readFileSync(file(), 'utf8')) as AgentState
+    return migrate(JSON.parse(readFileSync(file(), 'utf8')))
   } catch {
     return undefined
   }
+}
+
+/** Books saved while the project was called Bellows name the token's fields `bellows`. */
+function migrate(s: AgentState & { bellows?: AgentState['ratchet'] }): AgentState {
+  if (s.bellows && !s.ratchet) s.ratchet = s.bellows
+  delete s.bellows
+  for (const b of s.buybacks ?? []) {
+    const old = b as BuybackRec & { bellows?: number }
+    if (old.bellows !== undefined && old.ratchet === undefined) old.ratchet = old.bellows
+    delete old.bellows
+  }
+  return s
 }
 
 /** Keep a copy of the current state file next to it, under a new name. */

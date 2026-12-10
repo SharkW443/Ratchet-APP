@@ -9,7 +9,7 @@ export function Crash() {
     <div className="mx-auto max-w-xl pt-16">
       <div className="rounded-2xl border border-line-2 px-6 py-12 text-center">
         <p className="label">
-          Bellows / <span className="text-accent">Error</span>
+          Ratchet / <span className="text-accent">Error</span>
         </p>
         <p className="mt-4 text-xl font-medium">This page stopped working</p>
         <p className="mt-2 text-sm text-muted">Nothing was sent from your wallet. Reload to carry on.</p>

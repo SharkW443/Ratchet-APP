@@ -11,7 +11,7 @@ export const CHAINS: ChainKey[] = (process.env.AGENT_CHAINS || 'robinhood,elysiu
   .split(',')
   .map((x) => x.trim().toLowerCase())
   .filter((x): x is ChainKey => (KNOWN as string[]).includes(x))
-const BELLOWS_CHAIN: ChainKey = process.env.BELLOWS_CHAIN === 'elysium' ? 'elysium' : 'robinhood'
+const RATCHET_CHAIN: ChainKey = (process.env.RATCHET_CHAIN || process.env.BELLOWS_CHAIN) === 'elysium' ? 'elysium' : 'robinhood'
 const WORKER = fileURLToPath(new URL('./worker.ts', import.meta.url))
 const POOLS_WORKER = fileURLToPath(new URL('./pools/worker.ts', import.meta.url))
 /** The pool finder runs unless POOL_FINDER=off. It gets its own, smaller share of the RPC. */
@@ -101,7 +101,7 @@ export function startPoolFinder() {
   }
 }
 
-/** Every few minutes each agent gets its chain's Bellows Picks, trimmed to the pools it can hold
+/** Every few minutes each agent gets its chain's Ratchet Picks, trimmed to the pools it can hold
  *  (server/agent/pickFeed.ts). A pick list older than six hours stops new pick entries. */
 function sharePicks() {
   for (const chain of CHAINS) {
@@ -227,7 +227,7 @@ export function mergedWorld(): Obj {
   const ws = CHAINS.map((c) => workers.get(c)?.world).filter(Boolean) as Obj[]
   if (!ws.length) return { starting: true }
   if (ws.length === 1) return { ...ws[0], live: { ...ws[0].live, chains: [ws[0].live] }, propamm: propammViews() }
-  const bellowsW = ws.find((w) => w.live?.chain === BELLOWS_CHAIN) ?? ws[0]
+  const ratchetW = ws.find((w) => w.live?.chain === RATCHET_CHAIN) ?? ws[0]
   const lives = ws.map((w) => w.live)
   const anyLive = lives.some((l) => l.mode === 'live')
   // Once any chain trades real funds, the money figures (treasury, positions, fees, vault,
@@ -249,7 +249,7 @@ export function mergedWorld(): Obj {
     buybacks: money.flatMap((w) => w.buybacks).sort((a, b) => b.t - a.t),
     events: ws.flatMap((w) => w.events).sort((a, b) => b.t - a.t).slice(0, 900),
     treasury: { startUsd: sum(money.map((w) => w.treasury.startUsd || 0)), idleUsd: sum(money.map((w) => w.treasury.idleUsd || 0)) },
-    bellows: bellowsW.bellows,
+    ratchet: ratchetW.ratchet,
     feeHours,
     scanned: sum(ws.map((w) => w.scanned)),
     candidates: sum(ws.map((w) => w.candidates)),
@@ -263,7 +263,7 @@ export function mergedWorld(): Obj {
     seq: 0,
     propamm: propammViews(),
     live: {
-      ...bellowsW.live,
+      ...ratchetW.live,
       mode: anyLive ? 'live' : 'paper',
       paused: lives.every((l) => l.paused),
       feeVaultUsd: sum(moneyLives.map((l) => l.feeVaultUsd)),

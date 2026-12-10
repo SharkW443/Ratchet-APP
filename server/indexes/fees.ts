@@ -1,5 +1,5 @@
 // The index launchpad's protocol share (30% of every index fee, owed to the treasury by the
-// launcher) joins the agent's fee vault, so it buys back and burns $BELLOWS with the agent's own
+// launcher) joins the agent's fee vault, so it buys back and burns $RATCHET with the agent's own
 // fees. Runs inside the agent's tick, in live mode only: in paper mode nothing is claimed, the share
 // stays owed in the launcher. Only the gas-coin share is claimed here (the buyback spends the gas
 // coin); the stablecoin share stays owed until claimed with indexClaimProtocol.

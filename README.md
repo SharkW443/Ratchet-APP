@@ -1,17 +1,19 @@
-# Bellows
+# Ratchet
 
-**Agentic Market-Making at its finest.** Bellows is an agentic market-making solution that simultaneously manages multiple LP positions across EVM chains and Solana. Generated fees are used to buy back and burn **$BELLOWS** while rewarding holders.
+**Agentic Market-Making at its finest.** Ratchet is an agentic market-making solution that simultaneously manages multiple LP positions across EVM chains and Solana. Generated fees are used to buy back and burn **$RATCHET** while rewarding holders.
 
-Today: an AI agent that provides liquidity to new tokens on **Robinhood Chain** and **Elysium** with treasury capital. Every trading fee its positions earn buys back **$BELLOWS** and sends it to the burn address. Revenue comes from trading volume. The agent does not launch tokens; the index launchpad (below) lets visitors launch index tokens.
+Today: an AI agent that provides liquidity to new tokens on **Robinhood Chain** and **Elysium** with treasury capital. Every trading fee its positions earn buys back **$RATCHET** and sends it to the burn address. Revenue comes from trading volume. The agent does not launch tokens; the index launchpad (below) lets visitors launch index tokens.
 
 - **The agent** (`server/agent/`) runs one process per chain (`server/worker.ts`).
   - It reads that chain's Uniswap v4 PoolManager block by block and screens every new pool.
   - It opens and closes positions and collects fees.
-  - On the $BELLOWS chain (Robinhood Chain), it also runs the buyback.
+  - On the $RATCHET chain (Robinhood Chain), it also runs the buyback.
 - **The server** (`server/index.ts`, `server/hub.ts`) starts the chain processes and merges their state into `/api/state`. It also serves the dashboard and relays the chat.
 - **The dashboard** (`src/`) shows that state. It has an "Ask the agent" chat that answers from it with read-only tools.
-- **Explore** (`server/pools/`, `/#/explore`) is a pool finder for both chains. It lists every pool that traded in the last 24 hours, replays liquidity ranges over each pool's real swaps, and shows the Bellows Picks. Visitors can deposit and withdraw from their own wallet. See [docs/POOLS.md](docs/POOLS.md).
+- **Explore** (`server/pools/`, `/#/explore`) is a pool finder for both chains. It lists every pool that traded in the last 24 hours, replays liquidity ranges over each pool's real swaps, and shows the Ratchet Picks. Visitors can deposit and withdraw from their own wallet. See [docs/POOLS.md](docs/POOLS.md).
 - **Indexes** (`contracts/BellowsIndex.sol`, `server/indexes/`, `/#/indexes`) is a launchpad for index tokens: one token, one Uniswap v4 pool per asset, locked liquidity, and a 1% fee shared with holders. Live on Robinhood Chain and Elysium. See [docs/INDEXES.md](docs/INDEXES.md).
+
+The project was called Bellows for a while. Contracts deployed under that name keep it (`BellowsPropAMM`, `BellowsIndex*`): renaming them would change their bytecode and so their CREATE2 addresses. The same goes for the first index, Bellows Core, and the tag the prop AMM operator key is derived from.
 
 ## Modes
 
@@ -45,10 +47,10 @@ A redeploy sends SIGTERM. Each agent then starts no new tick, lets the step it i
    Survivors get a 0–100 score from volume, holders, buyer flow, depth and projected fee yield.
 3. **Review.** If `ANTHROPIC_API_KEY` is set, Claude reviews each candidate before entry. It can veto; it cannot loosen a rule or move funds.
 4. **Provide.** A launch-stage token with a score of 76 or more gets an up-only range: the agent buys a little supply and places it in rungs above the price, so the pool sells it into the gas coin as the price climbs. Other tokens get a two-sided range. Positions are sized by score, under hard dollar caps per chain.
-   - **Bellows Picks.** The agent also provides to established pools from the Bellows Picks (below) when the replay of their real swaps says provide, with high confidence, in a range narrower than full that beat holding even on its bad days. It must be a Uniswap v4 pool with the gas coin on one side and no hook. The chain's stablecoin is left out while the pool arbitrage trades it from the same wallet. Today that is HYPE/KNTQ on Elysium; no Robinhood Chain pick qualifies. It opens the replay's range around the price, re-centres after the replay's time out of range (in either direction, swapping only the difference to the new mix), follows the latest replay when it re-centres, and leaves when the replay turns to avoid or the stop loss hits. Each position takes up to `MAX_POSITION_USD`. Fees join the buyback like any other position's. `AGENT_PICKS=off` stops new pick positions.
+   - **Ratchet Picks.** The agent also provides to established pools from the Ratchet Picks (below) when the replay of their real swaps says provide, with high confidence, in a range narrower than full that beat holding even on its bad days. It must be a Uniswap v4 pool with the gas coin on one side and no hook. The chain's stablecoin is left out while the pool arbitrage trades it from the same wallet. Today that is HYPE/KNTQ on Elysium; no Robinhood Chain pick qualifies. It opens the replay's range around the price, re-centres after the replay's time out of range (in either direction, swapping only the difference to the new mix), follows the latest replay when it re-centres, and leaves when the replay turns to avoid or the stop loss hits. Each position takes up to `MAX_POSITION_USD`. Fees join the buyback like any other position's. `AGENT_PICKS=off` stops new pick positions.
 5. **Exit.** A position is closed on any of these: the launch liquidity is pulled, the price falls 70% under entry, the stop loss, a score under 45, volume under the floor, too long below the range, a fee yield under the floor, or no fill within 48h for up-only.
 6. **Burn.** Every 4 hours each chain collects its fees and sells any fee tokens for its gas coin.
-   - **Robinhood Chain:** the ETH buys $BELLOWS, which goes to `0x…dEaD` in the same transaction. Until `BELLOWS_ADDRESS` is set, fees wait in the fee vault and the first buyback spends all of it.
+   - **Robinhood Chain:** the ETH buys $RATCHET, which goes to `0x…dEaD` in the same transaction. Until `RATCHET_ADDRESS` is set, fees wait in the fee vault and the first buyback spends all of it.
    - **Elysium:** the HYPE fees wait in Elysium's fee vault, kept apart from the principal, until you bridge them (below).
 
 ## Deploy on Railway
@@ -61,7 +63,7 @@ A redeploy sends SIGTERM. Each agent then starts no new tick, lets the step it i
 3. **Add a volume mounted at `/data`.** Each chain keeps its books in `/data/<chain>/`. Without it every deploy starts the history over: pools judged, the decision feed, positions, and the prop AMM and arbitrage books. It also stops two copies overlapping during a deploy. In the Railway project press Ctrl+K (⌘K on a Mac) or right-click the canvas, choose **Volume**, pick this service and set the mount path to `/data`.
 4. **Set the variables** below. Never commit the private key or paste it anywhere else.
 5. **Deploy in paper mode first** (the default) and watch the decision feed. Then set `AGENT_MODE=live` (or one chain at a time with `AGENT_MODE_ROBINHOOD` / `AGENT_MODE_ELYSIUM`) and redeploy.
-6. **When $BELLOWS is live on QHooks**, set `BELLOWS_ADDRESS` and redeploy. First check the buyback against its real pool with `CHAIN=robinhood npm run buyback-test -- <BELLOWS address>`: it finds the pool the agent will use (QHooks hook included) and simulates one buy-and-burn, spending nothing.
+6. **When $RATCHET is live on QHooks**, set `RATCHET_ADDRESS` and redeploy. First check the buyback against its real pool with `CHAIN=robinhood npm run buyback-test -- <RATCHET address>`: it finds the pool the agent will use (QHooks hook included) and simulates one buy-and-burn, spending nothing.
 
 ### Staying online through deploys
 
@@ -86,8 +88,9 @@ A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIU
 | `MAX_TOTAL_USD` | | `2000` per chain | Hard cap on everything deployed on a chain. |
 | `MAX_POSITION_USD` | | `250` | Hard cap per position. |
 | `MIN_POSITION_USD` | | `10` on Robinhood Chain, `20` on Elysium | Smaller entries are skipped. |
-| `BELLOWS_ADDRESS` | after launch | — | $BELLOWS contract on Robinhood Chain. Buybacks start once it is set. |
-| `BELLOWS_POOL_ID` | | auto | v4 pool id to buy $BELLOWS in. By default it is the deepest pool found. |
+| `RATCHET_ADDRESS` | after launch | — | $RATCHET contract on Robinhood Chain. Buybacks start once it is set. |
+| `RATCHET_POOL_ID` | | auto | v4 pool id to buy $RATCHET in. By default it is the deepest pool found. |
+| `RATCHET_CHAIN` | | `robinhood` | The chain $RATCHET trades on; buybacks run there. The earlier `BELLOWS_ADDRESS`, `BELLOWS_POOL_ID` and `BELLOWS_CHAIN` names are still read. |
 | `RPC_URL_ROBINHOOD` / `RPC_URL_ELYSIUM` | recommended | public RPCs | Dedicated RPCs. They must support `eth_simulateV1`. |
 | `RPC_RPS` | | `8` | Requests per second to each RPC. |
 | `PAUSED` | | `false` | Start with new entries paused. Exits and fee collection still run. |
@@ -96,7 +99,7 @@ A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIU
 | `MAX_SLIPPAGE_PCT` | | `3` | Slippage bound on every swap. |
 | `BUYBACK_MIN_ETH` / `BUYBACK_EVERY_HOURS` | | `0.002` / `4` | Buyback threshold and cadence. |
 | `ENABLE_RANGE` | | `true` | `false` restricts the agent to up-only launch entries. |
-| `AGENT_PICKS` | | on | `off` stops new positions in the Bellows Picks; open ones are still managed. |
+| `AGENT_PICKS` | | on | `off` stops new positions in the Ratchet Picks; open ones are still managed. |
 | `BACKFILL_HOURS` | | `6` | How far back to read on the first start. |
 | `DATA_DIR` | | `/data` in Docker | Where the books live. |
 | `AGENT_DISABLED` | | `false` | Serve the site without running the agents. |
@@ -129,7 +132,7 @@ curl -X POST https://YOUR-APP/api/admin -H "Authorization: Bearer $ADMIN_TOKEN" 
 
 ### Bridging Elysium fees to the burn
 
-Elysium fees are paid in HYPE and $BELLOWS trades on Robinhood Chain, so they cross a bridge by hand for now:
+Elysium fees are paid in HYPE and $RATCHET trades on Robinhood Chain, so they cross a bridge by hand for now:
 
 1. **Read Elysium's fee vault**, either on the Burn page or under `live.chains` in `/api/state`.
 2. **Tell the agent you are taking that HYPE out,** so it does not count it as capital:
@@ -158,7 +161,7 @@ The Explore page finds pools worth providing liquidity to on Robinhood Chain and
 - **The index.** One process per chain, separate from the agent and without keys, reads every Uniswap v3 and v4 swap of the last 24 hours.
 - **Search.** Look up pools by token, with 24-hour volume, fees, depth and fee APR. Look-alike tokens and pools with warning signs are hidden by default.
 - **Replay.** Opening a pool replays ranges of several widths over the last 3 or 7 days of its swaps. Fees, re-centring costs and gas are counted. The page says whether providing would have beaten holding, and with which range.
-- **Bellows Picks.** Pairs we chose: ETH/USDG and SPY/USDG on Robinhood Chain; HYPE/USDC, kHYPE/HYPE, HYPE/KNTQ and HYPE/UBTC on Elysium; and BELLOWS/ETH once $BELLOWS is live. Each is shown with the best pool and range from the replay.
+- **Ratchet Picks.** Pairs we chose: ETH/USDG and SPY/USDG on Robinhood Chain; HYPE/USDC, kHYPE/HYPE, HYPE/KNTQ and HYPE/UBTC on Elysium; and RATCHET/ETH once $RATCHET is live. Each is shown with the best pool and range from the replay.
 - **Deposit and withdraw** with the visitor's own wallet, on Uniswap v4 pools without a hook. Every transaction is simulated on current state first.
 - **The chat** can search pools, run a replay and list the picks.
 
@@ -169,7 +172,7 @@ The details are in [docs/POOLS.md](docs/POOLS.md).
 Anyone can launch an index token from their wallet: 2 to 5 reviewed assets with weights, and a starting dollar value for the fixed supply of 1 billion tokens.
 
 - **Pools.** Each asset gets a Uniswap v4 pool. The pool holds that asset's share of the tokens, single-sided from the launch price up. The liquidity is locked forever.
-- **Fees.** The launcher is the hook of every index pool. It takes 1% of every trade in the asset. 30% goes to the treasury for $BELLOWS buybacks: the live agent claims the gas-coin share by itself and adds it to the fee vault. The creator sets at launch how the rest splits between holders and the creator. Holders claim their part on the index page.
+- **Fees.** The launcher is the hook of every index pool. It takes 1% of every trade in the asset. 30% goes to the treasury for $RATCHET buybacks: the live agent claims the gas-coin share by itself and adds it to the fee vault. The creator sets at launch how the rest splits between holders and the creator. Holders claim their part on the index page.
 - **Trading.** Visitors buy and sell from their wallet through the Universal Router, with an exact quote and a simulation first.
 - **Chat.** The agent can list indexes and read one.
 
@@ -233,7 +236,7 @@ CHAIN=elysium npm run index-test
 | `server/pools/strategy.ts` | The range replay: fees, re-centring, verdict |
 | `server/pools/history.ts` | A pool's swaps over the last days, for the replay |
 | `server/pools/service.ts` | Search, warning signs, replays and picks |
-| `server/pools/picks.ts` | The Bellows Picks pairs |
+| `server/pools/picks.ts` | The Ratchet Picks pairs |
 | `src/pages/Explore.tsx`, `src/pages/PoolReport.tsx` | The Explore pages |
 | `src/lib/lp.ts`, `src/components/AddLiquidity.tsx` | Deposits and withdrawals with the visitor's wallet |
 | `contracts/BellowsIndex.sol` | The index launchpad: launcher (Uniswap v4 hook), token factory, index token |
@@ -262,7 +265,7 @@ CHAIN=elysium npm run index-test
 
 ## Limits, plainly
 
-- Only hookless pools against the gas coin are traded. On Elysium, most launches (about 86% of new pools) run through a launchpad hook, and those are not traded yet. QHooks pools on Robinhood Chain are not traded either. $BELLOWS itself is bought in whatever pool it trades in, hooks included.
+- Only hookless pools against the gas coin are traded. On Elysium, most launches (about 86% of new pools) run through a launchpad hook, and those are not traded yet. QHooks pools on Robinhood Chain are not traded either. $RATCHET itself is bought in whatever pool it trades in, hooks included.
 - Moving Elysium fees to the burn is manual: you bridge them and record each step.
 - Attention on X is not measured yet; that factor's weight is spread over the others.
 - Each chain's treasury is a hot key held by the server. The caps limit what is at stake; keep the wallet funded only up to them.

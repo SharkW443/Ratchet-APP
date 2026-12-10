@@ -1,6 +1,6 @@
 # Prop AMM runbook
 
-Bellows quotes its own bid and ask in a Uniswap v4 pool. A hook (`contracts/BellowsPropAMM.sol`) fills every swap in that pool at the posted price instead of a curve; the agent server re-posts the price from Binance's live feed. The dashboard is at `/#/propamm`.
+Ratchet quotes its own bid and ask in a Uniswap v4 pool. A hook (`contracts/BellowsPropAMM.sol`) fills every swap in that pool at the posted price instead of a curve; the agent server re-posts the price from Binance's live feed. The dashboard is at `/#/propamm`.
 
 ## Modes
 

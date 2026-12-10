@@ -63,7 +63,7 @@ export function PageHead({ eyebrow, title, children }: { eyebrow: string; title:
   return (
     <div className="pb-8 pt-8 sm:pt-12">
       <p className="label">
-        Bellows / <span className="text-accent">{eyebrow}</span>
+        Ratchet / <span className="text-accent">{eyebrow}</span>
       </p>
       <h1 className="mt-4 max-w-[980px] font-display text-[44px] leading-[0.96] sm:text-[68px]">{title}</h1>
       {children && <div className="mt-5 max-w-[680px] text-[16px] leading-relaxed text-muted">{children}</div>}
@@ -98,7 +98,7 @@ export function Tag({ children, tone = 'plain', title }: { children: ReactNode; 
 }
 
 export function KindTag({ pos }: { pos: Position }) {
-  if (pos.pick) return <Tag tone="accent" title="An established pool from the Bellows Picks, in the range a replay of its real swaps chose">Bellows Pick</Tag>
+  if (pos.pick) return <Tag tone="accent" title="An established pool from the Ratchet Picks, in the range a replay of its real swaps chose">Ratchet Pick</Tag>
   if (pos.strategy === 'upOnly') return <Tag tone="accent" title="Bought at launch and placed single-sided above the price">Up-only</Tag>
   if (pos.kind === 'create') return <Tag tone="accent" title="The agent created this pair; it did not exist before">New pair</Tag>
   return <Tag title="Liquidity added to the token's existing pool">Joined</Tag>

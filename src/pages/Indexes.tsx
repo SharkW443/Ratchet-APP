@@ -118,7 +118,7 @@ function HowItWorks() {
   const steps = [
     ['Pick the basket', 'Two to five assets the launchpad reviewed, each at least 5% of the index. Weights decide how much of the 1 billion tokens each pool starts with.'],
     ['Set the starting value', 'The dollar value of the whole supply at launch sets the opening price in every pool. Pools start with tokens only: the first buyers bring the assets in.'],
-    ['Share the fees', 'Every trade pays 1% in the asset. The Bellows treasury takes 30% for $BELLOWS buybacks; the creator chooses how the rest splits between holders and themselves. Holders claim their part any time.'],
+    ['Share the fees', 'Every trade pays 1% in the asset. The Ratchet treasury takes 30% for $RATCHET buybacks; the creator chooses how the rest splits between holders and themselves. Holders claim their part any time.'],
     ['Locked for good', 'Liquidity cannot be removed, the supply is fixed, and the token has no owner. What you see on chain is all there is.'],
   ]
   return (

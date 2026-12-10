@@ -96,7 +96,7 @@ interface TakerView {
   recent: TakerTrade[]
 }
 
-const PROPAMM_CACHE = 'bellows:propamm:v1'
+const PROPAMM_CACHE = 'ratchet:propamm:v1'
 type PropAmmData = { now: number; chains: View[] }
 
 /** Polls the prop AMM view every 2 s. The last good answer is kept in the browser, so a server
@@ -159,7 +159,7 @@ export function PropAmm() {
   return (
     <div>
       <PageHead eyebrow="Prop AMM" title={<>Our own quotes, on chain.</>}>
-        A Uniswap v4 pool where Bellows is the only market maker. Instead of a curve, a hook fills every swap at a bid or ask the agent posts from Binance's live price plus a spread, and re-posts as the price moves. The spread is the fee, and it buys back {`$${TOKEN}`} like every other fee.
+        A Uniswap v4 pool where Ratchet is the only market maker. Instead of a curve, a hook fills every swap at a bid or ask the agent posts from Binance's live price plus a spread, and re-posts as the price moves. The spread is the fee, and it buys back {`$${TOKEN}`} like every other fee.
       </PageHead>
       {!data && failed && <Empty title="The prop AMM reports from the agent server">It is not reachable right now.</Empty>}
       {data && failed && (

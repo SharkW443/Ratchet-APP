@@ -1,4 +1,4 @@
-// Bellows Pick rehearsal on a local fork: the real agent, live or paper, opens the best pick the
+// Ratchet Pick rehearsal on a local fork: the real agent, live or paper, opens the best pick the
 // production site lists, follows the price out of its range and re-centres, then leaves when the
 // pick turns to avoid. Nothing here touches mainnet.
 //   1. start a fork:  npx hardhat node --fork https://rpc.elysium.kinetiq.xyz --port 8546

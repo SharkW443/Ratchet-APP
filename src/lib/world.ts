@@ -108,7 +108,7 @@ export interface Position {
   strategy: Strategy
   /** 'join': the token's existing pool. 'create': a pair that did not exist until the agent opened it. */
   kind: 'join' | 'create'
-  /** A Bellows Pick: an established pool, in the range a replay of its real swaps chose. */
+  /** A Ratchet Pick: an established pool, in the range a replay of its real swaps chose. */
   pick?: { pair: string; label: string; rebalanceAfterSec: number | null; edgePct: number }
   /** Asset on the other side of the pool, e.g. ETH or USDC. */
   pair: string
@@ -158,7 +158,7 @@ export interface Buyback {
   id: string
   t: number
   usd: number
-  bellows: number
+  ratchet: number
   price: number
   positions: number
   tx: string
@@ -184,8 +184,8 @@ export interface LiveInfo {
   /** Gas coin: ETH or HYPE. */
   native: string
   explorer: string
-  /** $BELLOWS trades on this chain; on the others fees wait for the bridge. */
-  bellowsChain: boolean
+  /** $RATCHET trades on this chain; on the others fees wait for the bridge. */
+  ratchetChain: boolean
   /** Every chain's own status, when more than one runs. */
   chains?: LiveInfo[]
   mode: 'live' | 'paper'
@@ -193,13 +193,13 @@ export interface LiveInfo {
   wallet: string | null
   walletEth: number
   ethUsd: number
-  /** Fees waiting for the next BELLOWS buyback. */
+  /** Fees waiting for the next RATCHET buyback. */
   feeVaultEth: number
   feeVaultUsd: number
   paperEth: number
   caps: { totalUsd: number; positionUsd: number }
-  bellowsAddress: string | null
-  bellowsPool: string | null
+  ratchetAddress: string | null
+  ratchetPool: string | null
   review: boolean
   lastTickAt: number
   lastTickMs: number
@@ -221,7 +221,7 @@ export interface World {
   buybacks: Buyback[]
   events: AgentEvent[]
   treasury: { startUsd: number; idleUsd: number }
-  bellows: { supply0: number; burned: number; price: number; L: number; history: { t: number; p: number; burned: number }[] }
+  ratchet: { supply0: number; burned: number; price: number; L: number; history: { t: number; p: number; burned: number }[] }
   /** Fees earned per hour bucket (key: hour index since epoch). */
   feeHours: Record<number, number>
   scanned: number
@@ -329,7 +329,7 @@ export function boughtBackUsd(w: World) {
   return w.buybacks.reduce((s, b) => s + b.usd, 0)
 }
 
-export const bellowsSupply = (w: World) => w.bellows.supply0 - w.bellows.burned
+export const ratchetSupply = (w: World) => w.ratchet.supply0 - w.ratchet.burned
 
 const hourKey = (t: number) => Math.floor(t / HOUR)
 /** Days of fee history shown on the home page. */

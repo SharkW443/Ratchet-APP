@@ -14,16 +14,18 @@ const addr = (v: string | undefined) => (v && /^0x[0-9a-fA-F]{40}$/.test(v.trim(
 
 export type ChainKey = 'robinhood' | 'elysium'
 const chain: ChainKey = env.CHAIN === 'elysium' ? 'elysium' : 'robinhood'
-/** The chain $BELLOWS trades on; buybacks run there only. */
-const bellowsChain: ChainKey = env.BELLOWS_CHAIN === 'elysium' ? 'elysium' : 'robinhood'
+/** The chain $RATCHET trades on; buybacks run there only. */
+/** RATCHET_CHAIN, RATCHET_ADDRESS and RATCHET_POOL_ID; the earlier BELLOWS_* names are still read. */
+const tokenEnv = (name: string) => env['RATCHET_' + name] || env['BELLOWS_' + name] || undefined
+const ratchetChain: ChainKey = tokenEnv('CHAIN') === 'elysium' ? 'elysium' : 'robinhood'
 const suffix = '_' + chain.toUpperCase()
 /** This chain's value if set, else the shared one. */
 const pick = (name: string) => env[name + suffix] ?? env[name]
-const onBellowsChain = chain === bellowsChain
+const onRatchetChain = chain === ratchetChain
 
 export const CONFIG = {
   chain,
-  bellowsChain,
+  ratchetChain,
   /** RPC_URL_ROBINHOOD / RPC_URL_ELYSIUM; the bare RPC_URL is read for Robinhood Chain only. */
   rpcUrl: env['RPC_URL' + suffix] || (chain === 'robinhood' ? env.RPC_URL : undefined) || '',
   /** Requests per second to the RPC. Public endpoints allow little; a paid RPC can take 25+. */
@@ -42,9 +44,9 @@ export const CONFIG = {
   /** Native coin always left in the wallet for gas (ETH on Robinhood Chain, HYPE on Elysium). */
   gasReserveEth: num(pick('GAS_RESERVE'), chain === 'elysium' ? 0.05 : 0.002),
   maxSlippagePct: num(pick('MAX_SLIPPAGE_PCT'), 3),
-  bellowsAddress: onBellowsChain ? addr(env.BELLOWS_ADDRESS) : undefined,
-  /** Optional: the BELLOWS pool id, if it should not be discovered automatically. */
-  bellowsPoolId: onBellowsChain && env.BELLOWS_POOL_ID && /^0x[0-9a-fA-F]{64}$/.test(env.BELLOWS_POOL_ID) ? (env.BELLOWS_POOL_ID as `0x${string}`) : undefined,
+  ratchetAddress: onRatchetChain ? addr(tokenEnv('ADDRESS')) : undefined,
+  /** Optional: the RATCHET pool id, if it should not be discovered automatically. */
+  ratchetPoolId: onRatchetChain && /^0x[0-9a-fA-F]{64}$/.test(tokenEnv('POOL_ID') ?? '') ? (tokenEnv('POOL_ID') as `0x${string}`) : undefined,
   buybackMinEth: num(env.BUYBACK_MIN_ETH, 0.002),
   buybackEveryHours: num(env.BUYBACK_EVERY_HOURS, 4),
   adminToken: env.ADMIN_TOKEN || '',
@@ -58,7 +60,7 @@ export const CONFIG = {
   tickMs: num(pick('TICK_MS'), 15_000),
   /** Allow two-sided ranges (they buy the token with half the size). Up-only launch ranges are always on. */
   enableRange: pick('ENABLE_RANGE') !== 'false',
-  /** Provide liquidity to the Bellows Picks whose replay of real swaps beats holding (AGENT_PICKS=off stops new ones). */
+  /** Provide liquidity to the Ratchet Picks whose replay of real swaps beats holding (AGENT_PICKS=off stops new ones). */
   picks: pick('AGENT_PICKS') !== 'off',
   startUsd: num(pick('TREASURY_START_USD'), 0),
 }

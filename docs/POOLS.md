@@ -1,4 +1,4 @@
-# Explore: pool finder and Bellows Picks
+# Explore: pool finder and Ratchet Picks
 
 The Explore page (`/#/explore`) helps a visitor find a pool worth providing liquidity to on Robinhood Chain or Elysium, check what range would have worked there, and deposit from their own wallet.
 
@@ -7,10 +7,10 @@ The Explore page (`/#/explore`) helps a visitor find a pool worth providing liqu
   - Uniswap v3 pools of the canonical factory.
   Search by token symbol or address, and optionally by the token it is paired with.
 - **Replay.** Open a pool to replay liquidity ranges over its real swaps of the last 3 or 7 days. The page says whether providing would have beaten holding the two tokens, and which range did best.
-- **Bellows Picks.** Pairs chosen by hand per chain, each shown with the pool and range the replay picked, among the pools a wallet can deposit into from the site. They refresh every two hours.
+- **Ratchet Picks.** Pairs chosen by hand per chain, each shown with the pool and range the replay picked, among the pools a wallet can deposit into from the site. They refresh every two hours.
 - **Deposit and withdraw.** Use the visitor's own wallet. This works only on Uniswap v4 pools without a hook. Every transaction is simulated first.
 - **The agent provides to them.** Each agent gets its chain's picks every 5 minutes and opens a position in the ones the replay rates provide with high confidence (see the README, step 4). `npm run picks-rehearsal` runs the whole cycle on a fork: entry, a re-centre after a trader pushes the price out, and the exit when the pick turns to avoid (`--paper` for paper books; `--flaky` puts a node in front that refuses some transactions, loses the reply to others and fails some receipt polls, and the checks must still pass with nothing sent twice). Live, each transaction is signed once and broadcast again when the node drops the request, and an entry that failed on a node error is tried again after 5 minutes instead of 30.
-- **Ask the agent.** The chat can search pools (`search_pools`), run a replay (`get_pool_strategy`) and list the picks (`get_bellows_picks`).
+- **Ask the agent.** The chat can search pools (`search_pools`), run a replay (`get_pool_strategy`) and list the picks (`get_ratchet_picks`).
 
 ## How it works
 
@@ -42,7 +42,7 @@ One pool finder process runs per chain (`server/pools/worker.ts`), started by th
   - The stablecoin (USDG on Robinhood Chain, USDC on Elysium) is $1.
   - The gas coin is priced from its busiest stablecoin pool.
   - Every other token is priced through the busiest pool that already has one priced side.
-- **Verified tokens.** Only the gas coin, its wrapped form, the stablecoin and the tokens in Bellows Picks count as verified. Anyone can deploy a token called USDC: Elysium has several, and Robinhood Chain has dozens of fake USDGs. Search results mark each token as verified or not. When a searched symbol belongs to a verified token, the search matches that token only. A token address always matches exactly, and `all=1` matches every token of that symbol.
+- **Verified tokens.** Only the gas coin, its wrapped form, the stablecoin and the tokens in Ratchet Picks count as verified. Anyone can deploy a token called USDC: Elysium has several, and Robinhood Chain has dozens of fake USDGs. Search results mark each token as verified or not. When a searched symbol belongs to a verified token, the search matches that token only. A token address always matches exactly, and `all=1` matches every token of that symbol.
 - **Warning signs.** A pool is hidden from search unless `risky=1` (the "Show them" link) when it has any of these:
   - a fixed fee above 2%: Robinhood Chain has pools at 15% to 70% whose fees are mostly their own wash trading;
   - a price that swung more than 100% high to low in the last 24 hours;
@@ -110,7 +110,7 @@ The position NFT is the visitor's. This browser remembers its id, and any v4 app
 | Request | Answers |
 |---|---|
 | `GET /api/pools/status` | Each chain's directory: ready, hours covered, pools |
-| `GET /api/pools/picks` | Bellows Picks on every chain |
+| `GET /api/pools/picks` | Ratchet Picks on every chain |
 | `GET /api/pools/search?chain=&a=&b=&limit=&all=1&risky=1` | Pools of token `a` (with `b`), by 24-hour fees. `hidden` counts the pools left out for warning signs |
 | `GET /api/pools/tokens?chain=&q=` | Tokens that trade, verified first |
 | `GET /api/pools/pool?chain=&id=` | One pool |

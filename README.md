@@ -136,7 +136,9 @@ A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIU
 
 All of these need `ADMIN_TOKEN`. Without `"chain"`, an action applies to every chain.
 
-**Owner actions need a second step.** The actions that change what a contract allows or who runs it, or spend treasury money on something new (`indexDeploy`, `indexAsset`, `indexTerms`, `indexLaunch`, `propammDeploy`, `propammFund`, `propammLimits`, `propammSetOperator`) only return their simulated plan with the token alone. Sending one (`"send": true`) also needs `ADMIN_OWNER_ACTIONS=on` in the deployment's variables, which only someone with access to the hosting account can set. The brakes stay on the token alone: pause, resume, `exitAll`, `stopAll`, the prop AMM's pause and withdrawals, and pausing index launches. They only ever stop things or move money back to the treasury.
+**Owner actions need a second step.** The actions that change what a contract allows or who runs it, or spend treasury money on something new (`indexDeploy`, `indexAsset`, `indexTerms`, `indexLaunch`, `propammDeploy`, `propammFund`, `propammLimits`, `propammSetOperator`, `safeCreate`, `safeHandOver`) only return their simulated plan with the token alone. Sending one (`"send": true`) also needs `ADMIN_OWNER_ACTIONS=on` in the deployment's variables, which only someone with access to the hosting account can set. The brakes stay on the token alone: pause, resume, `exitAll`, `stopAll`, the prop AMM's pause and withdrawals, and pausing index launches. They only ever stop things or move money back to the treasury.
+
+**The multisig.** Once handed over (`safeCreate`, then `safeHandOver`, both owner actions), the index launchers and the prop AMM hooks answer to a Safe whose owners must approve changes, 2 of 3, on the site's Multisig page (`/#/safe`). Owner actions then take `"via":"safe"` and become proposals; `safeExec` runs an approved one with the treasury paying the gas. The prop AMM's operator can still pause quoting at once. Details in [docs/MULTISIG.md](docs/MULTISIG.md).
 
 Pause new entries; exits and fees keep running:
 

@@ -7,6 +7,8 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { toFeed } from './agent/pickFeed.ts'
 import { adminRefusal } from './adminpolicy.ts'
+import { addProposal, getProposal, markExecuted, syncNonce } from './safe/store.ts'
+import type { SafeProposal } from '../src/lib/safe.ts'
 
 type Obj = Record<string, any>
 export type ChainKey = 'robinhood' | 'elysium'
@@ -185,6 +187,14 @@ export async function adminAction(action: string, chain?: string, args: Record<s
   if ((action === 'feesSent' || action === 'feesArrived') && !chain) throw new Error('name the chain for fee transfers')
   if (action.startsWith('propamm') && action !== 'propammStatus' && !chain) throw new Error('name the chain for prop AMM actions')
   if (action.startsWith('index') && !chain) throw new Error('name the chain for index launchpad actions')
+  if (action.startsWith('safe') && action !== 'safeStatus' && !chain) throw new Error('name the chain for multisig actions')
+  if (action === 'safeExec') {
+    // the agent gets the stored proposal with the owners' approvals; it checks them again on chain
+    const p = getProposal(String(args.id ?? ''))
+    if (p.chain !== chain) throw new Error(`proposal ${p.id} is for ${p.chain}`)
+    if (p.executed) throw new Error(`proposal ${p.id} already ran: ${p.executed.tx}`)
+    args = { ...args, proposal: p }
+  }
   const out: Obj = {}
   for (const w of targets as Worker[]) {
     if (!w.proc) {
@@ -202,8 +212,23 @@ export async function adminAction(action: string, chain?: string, args: Record<s
       w.pending.set(id, { resolve, reject, timer })
       w.proc!.send({ type: 'admin', id, action, args })
     }).catch((e: Error) => ({ error: e.message }))
+    out[w.chain] = afterSafe(w.chain, action, args, out[w.chain] as Obj)
   }
   return out
+}
+
+/** Multisig bookkeeping on an agent's answer: a new proposal is stored (and gets its id and turn),
+ *  a sent safeExec marks its proposal as run, and a status moves the multisig's turn on. */
+function afterSafe(chain: string, action: string, args: Obj, res: Obj): Obj {
+  if (!res || typeof res !== 'object' || res.error) return res
+  try {
+    if (res.proposal && !(res.proposal as Obj).id) res.proposal = addProposal(res.proposal as Omit<SafeProposal, 'id'>)
+    if (action === 'safeExec' && res.sent && Array.isArray(res.txs)) markExecuted(String(args.id), String(res.txs[0]))
+    if (action === 'safeStatus' && res.exists && typeof res.nonce === 'string') syncNonce(chain, BigInt(res.nonce))
+  } catch (e) {
+    res.storeError = (e as Error).message
+  }
+  return res
 }
 
 /** Ready for traffic once every chain's agent has sent its first state. A restart then never

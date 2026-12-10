@@ -58,6 +58,7 @@ jobs:
           - { name: Prop AMM hook, run: 'npm run propamm-hooktest' }
           - { name: Index launchpad, run: 'npm run index-compile && npm run index-test' }
           - { name: Staking pool, run: 'npm run staking-compile && npm run staking-test' }
+          - { name: Multisig, run: 'CHAIN=robinhood npm run safe-test && CHAIN=elysium npm run safe-test' }
     name: ${{ matrix.test.name }}
     steps:
       - uses: actions/checkout@v5

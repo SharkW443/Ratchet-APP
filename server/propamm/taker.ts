@@ -179,7 +179,9 @@ export class Taker {
     }
     if (PROP.takerUseHook && amm.hook) {
       const [n, s] = (await pub.readContract({ address: amm.hook, abi: hookAbi, functionName: 'inventory' })) as [bigint, bigint]
-      if ((Number(n) / 1e18) * fair + Number(s) / 10 ** SD >= 1) {
+      // once the multisig owns the hook, only its owners can take the coins out
+      const owner = (await pub.readContract({ address: amm.hook, abi: hookAbi, functionName: 'owner' })) as string
+      if ((Number(n) / 1e18) * fair + Number(s) / 10 ** SD >= 1 && owner.toLowerCase() === treasury!.address.toLowerCase()) {
         console.log('[taker] moving the prop AMM hook\'s coins back to the treasury')
         this.reason = 'moving the prop AMM hook\'s coins to the treasury'
         await propammAdmin(amm, 'propammWithdraw', { send: true })

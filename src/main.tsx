@@ -25,6 +25,8 @@ const router = createHashRouter([
         children: [
           { path: '/', element: <Home /> },
           { path: '/docs', lazy: page(() => import('./pages/Docs'), 'Docs') },
+          // the multisig's owners approve here; open before the app opens
+          { path: '/safe', lazy: page(() => import('./pages/Safe'), 'Safe') },
           {
             // the app's own pages show a countdown until it opens; the home page and the docs never do
             element: <AppGate />,

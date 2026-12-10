@@ -5,6 +5,7 @@ import type { PickFeed } from './agent/pickFeed.ts'
 import { buildWorld } from './agent/view.ts'
 import { propammAdmin } from './propamm/admin.ts'
 import { indexAdmin } from './indexes/admin.ts'
+import { safeAdmin } from './safe/admin.ts'
 import { PropAmm } from './propamm/quoter.ts'
 import { Taker } from './propamm/taker.ts'
 
@@ -52,7 +53,7 @@ process.on('message', (m: Msg) => {
   if (m?.type === 'picks') return setPicks(m.picks)
   if (m?.type !== 'admin') return
   const args = m.args ?? {}
-  const run = m.action === 'stopAll' ? stopAll() : m.action.startsWith('propamm') ? propammAdmin(amm, m.action, args) : m.action.startsWith('index') ? indexAdmin(m.action, args) : adminAction(m.action, args as { amount?: number })
+  const run = m.action === 'stopAll' ? stopAll() : m.action.startsWith('propamm') ? propammAdmin(amm, m.action, args) : m.action.startsWith('index') ? indexAdmin(m.action, args) : m.action.startsWith('safe') ? safeAdmin(amm, m.action, args) : adminAction(m.action, args as { amount?: number })
   run.then(
     (value) => process.send?.({ type: 'result', id: m.id, ok: true, value }),
     (e: Error) => process.send?.({ type: 'result', id: m.id, ok: false, error: e.message }),

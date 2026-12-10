@@ -12,6 +12,7 @@ import { quoteExactIn, simulate, swapTx, type PoolKey, type Tx } from '../agent/
 import { PROP } from './config.ts'
 import { CREATE2_DEPLOYER, NATIVE, deployCalldata, hookAbi, hookInitcode, mineSalt, poolIdOf, poolKey, sqrtPriceX96Of, usdToPriceX96 } from './hook.ts'
 import { findHook, operatorAccount, operatorSource, rememberHook } from './operator.ts'
+import { propose } from '../safe/propose.ts'
 import type { PropAmm } from './quoter.ts'
 
 const managerAbi = parseAbi(['function initialize((address currency0, address currency1, uint24 fee, int24 tickSpacing, address hooks) key, uint160 sqrtPriceX96) returns (int24)'])
@@ -54,7 +55,13 @@ async function sendSigned(t: Tx, gas: bigint): Promise<Hex> {
 }
 
 /** Simulate every step as the treasury; send them in order only when asked. */
-export async function run(txs: Tx[], send: boolean) {
+/** How an admin action ends: false plans only, true sends from the treasury, 'safe' proposes it to
+ *  the multisig (args.via = "safe"), for contracts the multisig owns. */
+export type Send = boolean | 'safe'
+export const sendMode = (a: Record<string, unknown>): Send => (a.via === 'safe' ? 'safe' : a.send === true)
+
+export async function run(txs: Tx[], send: Send) {
+  if (send === 'safe') return propose(txs)
   if (!treasury) throw new Error('no treasury key on this chain')
   const sim = await simulate(treasury.address, txs, {}, adminPub)
   const bad = sim.findIndex((c) => !c.status)
@@ -145,7 +152,7 @@ function limitsFor(fair: number, a: Args) {
 }
 
 export async function propammAdmin(amm: PropAmm, action: string, a: Args) {
-  const send = a.send === true
+  const send = sendMode(a)
 
   if (action === 'propammStatus') {
     const hook = await findHook()
@@ -181,6 +188,7 @@ export async function propammAdmin(amm: PropAmm, action: string, a: Args) {
   }
 
   if (action === 'propammDeploy') {
+    if (send === 'safe') throw new Error('deploys are sent by the treasury; the multisig takes over afterwards (safeHandOver)')
     const existing = await findHook()
     if (existing) throw new Error(`a hook is already deployed at ${existing}`)
     const fair = needFair(amm)

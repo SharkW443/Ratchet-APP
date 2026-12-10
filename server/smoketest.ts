@@ -24,7 +24,7 @@ function check(label: string, ok: boolean, detail = '') {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? ` (${detail})` : ''}`)
 }
 
-const OPEN = ['/', '/docs']
+const OPEN = ['/', '/docs', '/safe']
 const APP = ['/explore', '/indexes', '/indexes/new', '/pools', '/agent', '/fleet', '/propamm', '/burn']
 
 const port = await new Promise<number>((resolve) => {

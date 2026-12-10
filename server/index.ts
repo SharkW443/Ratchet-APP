@@ -16,6 +16,8 @@ import Anthropic from '@anthropic-ai/sdk'
 import type { BetaMessageParam, BetaToolUnion } from '@anthropic-ai/sdk/resources/beta/messages/messages'
 import { AGENT_MODEL, AGENT_TOOLS, SYSTEM_PROMPT } from '../src/lib/agentSpec.ts'
 import { adminAction, health, mergedWorld, poolChains, poolsQuery, propammViews, ready, startAgents, startPoolFinder, stopAgents } from './hub.ts'
+import { SAFE_ADDRESS, SAFE_OWNERS, SAFE_THRESHOLD } from '../src/lib/safe.ts'
+import { addSignature, listProposals } from './safe/store.ts'
 
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || ''
 
@@ -175,6 +177,31 @@ async function admin(req: IncomingMessage, res: ServerResponse) {
   }
 }
 
+/** The multisig, for its owners' page: GET /api/safe (the multisig on each chain, what it owns and
+ *  its proposals), POST /api/safe/sign {id, signature} (an owner's approval, kept only when the
+ *  signature recovers to an owner). */
+let safeCache: { at: number; chains: unknown } | null = null
+async function safe(req: IncomingMessage, res: ServerResponse, url: URL) {
+  if (limited(req, 60, 60_000, 'safe')) return send(res, 429, { error: 'rate_limited', detail: 'Too many requests; wait a minute.' })
+  if (url.pathname === '/api/safe/sign') {
+    if (req.method !== 'POST') return send(res, 405, { error: 'POST only' })
+    try {
+      const body = (await readJson(req)) as { id?: string; signature?: string }
+      const p = await addSignature(String(body.id ?? '').slice(0, 20), String(body.signature ?? '').slice(0, 140))
+      return send(res, 200, { ok: true, proposal: p })
+    } catch (e) {
+      return send(res, 400, { error: (e as Error).message })
+    }
+  }
+  if (url.pathname !== '/api/safe') return send(res, 404, { error: 'unknown multisig request' })
+  if (req.method !== 'GET') return send(res, 405, { error: 'GET only' })
+  if (!safeCache || Date.now() - safeCache.at > 20_000) {
+    const out = await adminAction('safeStatus').catch((e: Error) => ({ error: publicError(e) }))
+    safeCache = { at: Date.now(), chains: out }
+  }
+  send(res, 200, { safe: SAFE_ADDRESS, owners: SAFE_OWNERS, threshold: SAFE_THRESHOLD, chains: safeCache.chains, proposals: listProposals() })
+}
+
 /** The index launchpad: /api/indexes for every chain, /api/indexes/{index,account}?chain=…&id=… for one index. */
 async function indexes(req: IncomingMessage, res: ServerResponse, url: URL) {
   if (req.method !== 'GET') return send(res, 405, { error: 'GET only' })
@@ -276,6 +303,7 @@ function route(req: IncomingMessage, res: ServerResponse) {
   if (url.pathname === '/api/state') return state(req, res)
   if (url.pathname.startsWith('/api/pools/')) return guard(res, pools(req, res, url))
   if (url.pathname === '/api/indexes' || url.pathname.startsWith('/api/indexes/')) return guard(res, indexes(req, res, url))
+  if (url.pathname === '/api/safe' || url.pathname.startsWith('/api/safe/')) return guard(res, safe(req, res, url))
   if (url.pathname === '/api/health') {
     // Railway's deploy check reads the plain form. ?strict is for an uptime monitor: it also fails
     // while any agent is stale, refused live mode, keeps erroring or holds unsold tokens.

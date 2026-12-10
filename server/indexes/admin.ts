@@ -22,7 +22,7 @@ import { agent } from '../agent/agent.ts'
 import { ADDR, NET, adminPub as pub, erc20Abi, treasury } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
 import type { Tx } from '../agent/v4.ts'
-import { run } from '../propamm/admin.ts'
+import { run, sendMode, type Send } from '../propamm/admin.ts'
 import { firstLauncher, knownDeployBlock, readDeployed, writeDeployed } from './deployed.ts'
 import { CREATE2_DEPLOYER, NATIVE, ZERO_SALT, deployCalldata, factoryInitcode, launcherAbi, plannedLauncher } from './launcher.ts'
 
@@ -67,10 +67,11 @@ async function configured(): Promise<Address> {
 }
 
 export async function indexAdmin(action: string, a: Args) {
-  const send = a.send === true
+  const send = sendMode(a)
   if (!treasury) throw new Error('no treasury key on this chain')
 
   if (action === 'indexDeploy') {
+    if (send === 'safe') throw new Error('deploys are sent by the treasury; the multisig takes over afterwards (safeHandOver)')
     const p = planned()
     if ((await pub.getCode({ address: p.address }))?.length) throw new Error(`the launcher is already deployed at ${p.address}`)
     const txs: Tx[] = []
@@ -137,7 +138,8 @@ export async function indexAdmin(action: string, a: Args) {
 
 
 /** An index launched by the treasury, which becomes its creator. Same checks and prices as the site. */
-async function launchIndex(launcher: Address, a: Args, send: boolean) {
+async function launchIndex(launcher: Address, a: Args, send: Send) {
+  if (send === 'safe') throw new Error('the treasury launches its own indexes; indexLaunch does not go through the multisig')
   const name = String(a.name ?? '').trim()
   const symbol = String(a.symbol ?? '').trim()
   const about = String(a.about ?? '').trim()

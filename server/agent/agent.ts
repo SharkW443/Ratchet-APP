@@ -944,11 +944,13 @@ async function maybeCollect() {
 async function maybeBookPropProfit() {
   const st = s()
   const t = now()
-  if (!isLive() || !st.ethUsd || t - (st.lastPropBook ?? 0) < HOUR) return
-  const books = propBooks()
-  if (!books.length) return
-  st.lastPropBook = t
-  for (const b of books) {
+  if (!isLive() || !st.ethUsd) return
+  // each book on its own hour: one that is not ready yet does not wait for another's turn
+  const last = st.lastPropBook && typeof st.lastPropBook === 'object' ? st.lastPropBook : {}
+  st.lastPropBook = last
+  for (const b of propBooks()) {
+    if (t - (last[b.source] ?? 0) < HOUR) continue
+    last[b.source] = t
     const given = st.propGiven?.[b.source]
     const due = profitDue(b, given)
     if (due < PROP_MIN_USD) continue

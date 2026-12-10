@@ -169,8 +169,8 @@ export interface AgentState {
   feeEth: string
   /** What each prop AMM book has given the buyback vault so far (server/agent/propProfit.ts). */
   propGiven?: Partial<Record<'quoter' | 'taker', { startedAt: number; usd: number }>>
-  /** When the prop AMM's profit was last moved into the vault, ms. */
-  lastPropBook?: number
+  /** When each prop AMM book was last checked for profit to move into the vault, ms. */
+  lastPropBook?: Partial<Record<'quoter' | 'taker', number>>
   startUsd: number
   paused: boolean
   lastCollect: number

@@ -236,7 +236,7 @@ function Ticker() {
 function Footer() {
   const cols: { title: string; links: { label: string; to?: string; href?: string }[] }[] = [
     { title: 'Ratchet', links: [{ label: 'Home', to: '/' }, { label: 'Explore pools', to: '/explore' }, { label: 'Ratchet Picks', to: '/explore' }, { label: 'Indexes', to: '/indexes' }, { label: 'Agent positions', to: '/pools' }, { label: 'Agent', to: '/agent' }, { label: 'Agent fleet', to: '/fleet' }, { label: 'Decision log', to: '/agent#log' }] },
-    { title: `$${TOKEN}`, links: [{ label: `Launch on ${LAUNCH_VENUE}`, ...(LAUNCH_URL ? { href: LAUNCH_URL } : { to: '/burn' }) }, { label: 'Burn log', to: '/burn' }] },
+    { title: `$${TOKEN}`, links: [{ label: LAUNCH_URL ? `Buy $${TOKEN}` : `Launch on ${LAUNCH_VENUE}`, ...(LAUNCH_URL ? { href: LAUNCH_URL } : { to: '/burn' }) }, { label: 'Burn log', to: '/burn' }] },
     { title: 'Learn', links: [{ label: 'How it works', to: '/docs' }, { label: 'Ask the agent', to: '/agent' }] },
     { title: 'Networks', links: CHAINS.map((c) => ({ label: c.name, href: c.explorer })) },
     { title: 'Contact', links: CONTACTS.map((c) => ({ label: c.email, href: `mailto:${c.email}` })) },

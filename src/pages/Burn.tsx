@@ -30,11 +30,11 @@ export function Burn() {
           <div>
             <p className="label !text-accent">Token launch</p>
             <p className="mt-3 font-display text-[40px] leading-none">
-              ${TOKEN} launches on {LAUNCH_VENUE}
+              ${TOKEN} {w.live?.ratchetAddress ? 'launched' : 'launches'} on {LAUNCH_VENUE}
             </p>
             <p className="mt-3 text-[14px] leading-relaxed text-muted">
               Fair launch on {LAUNCH_VENUE}. {w.live?.ratchetAddress ? <>Contract <button className="underline underline-offset-2" onClick={() => copy(w.live!.ratchetAddress!, 'Contract address')}>{shortAddr(w.live.ratchetAddress)}</button>. Supply, burns and price on this page are read from Robinhood Chain.</> : <>The contract address will be posted here and on X at launch; until then, any ${TOKEN} you see elsewhere is not ours. Until then the agent keeps every fee in its vault ({fmtUsd(w.live?.feeVaultUsd ?? 0)} so far) for the first buyback.</>}{' '}
-              Fees earned on Elysium are paid in HYPE; they are bridged to Robinhood Chain and burn there with the next buyback.
+              Fees earned on Elysium are paid in HYPE; they wait in Elysium’s vault until they are bridged to Robinhood Chain, where they burn with the next buyback.
               {(w.live?.chains?.length ?? 0) > 1 && (
                 <span className="mt-2 block">
                   Waiting now:{' '}
@@ -50,7 +50,7 @@ export function Burn() {
           <div className="mt-6 flex flex-wrap items-center gap-3">
             {LAUNCH_URL ? (
               <a href={LAUNCH_URL} target="_blank" rel="noreferrer" className="btn btn-accent">
-                <Flame size={16} /> Open on {LAUNCH_VENUE}
+                <Flame size={16} /> Buy ${TOKEN}
               </a>
             ) : (
               <span className="btn btn-ghost cursor-default">Coming soon</span>

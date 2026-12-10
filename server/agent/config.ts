@@ -3,6 +3,7 @@
 //
 // One agent process runs per chain (CHAIN=robinhood or CHAIN=elysium). A variable can be set
 // for one chain with a suffix (MAX_TOTAL_USD_ELYSIUM) or for both without one (MAX_TOTAL_USD).
+import { RATCHET_ADDRESS } from '../../src/lib/token.ts'
 import { join } from 'node:path'
 
 const env = process.env
@@ -44,7 +45,8 @@ export const CONFIG = {
   /** Native coin always left in the wallet for gas (ETH on Robinhood Chain, HYPE on Elysium). */
   gasReserveEth: num(pick('GAS_RESERVE'), chain === 'elysium' ? 0.05 : 0.002),
   maxSlippagePct: num(pick('MAX_SLIPPAGE_PCT'), 3),
-  ratchetAddress: onRatchetChain ? addr(tokenEnv('ADDRESS')) : undefined,
+  /** $RATCHET (src/lib/token.ts); RATCHET_ADDRESS overrides it. */
+  ratchetAddress: onRatchetChain ? (addr(tokenEnv('ADDRESS')) ?? RATCHET_ADDRESS) : undefined,
   /** Optional: the RATCHET pool id, if it should not be discovered automatically. */
   ratchetPoolId: onRatchetChain && /^0x[0-9a-fA-F]{64}$/.test(tokenEnv('POOL_ID') ?? '') ? (tokenEnv('POOL_ID') as `0x${string}`) : undefined,
   buybackMinEth: num(env.BUYBACK_MIN_ETH, 0.002),

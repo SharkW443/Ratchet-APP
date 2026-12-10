@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import { APP_NAME, LAUNCH_VENUE, TOKEN } from '../lib/config'
+import { APP_NAME, LAUNCH_VENUE, RATCHET_ADDRESS, TOKEN } from '../lib/config'
 import { CHAINS } from '../lib/chains'
 import { fmtUsd } from '../lib/format'
 import { FACTORS, GATES, POLICY, upOnlyTopPct } from '../lib/policy'
@@ -284,7 +284,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <P>
-          ${TOKEN} launches on <B>{LAUNCH_VENUE}</B>. The contract address will be posted on this site and on X at launch; anything before that is not ours.
+          ${TOKEN} launched on <B>{LAUNCH_VENUE}</B>, on Robinhood Chain. The only contract is <span className="break-all font-mono text-ink">{RATCHET_ADDRESS}</span>; any other ${TOKEN} is not ours.
         </P>
         <P>
           ${TOKEN}’s supply only goes down. The buy pressure from buybacks follows the trading volume in the agent’s pools. More volume means more fees, and more fees mean more ${TOKEN} burned. That is a mechanism, not a promise: volume can fall, and the price of ${TOKEN} is set by the market.

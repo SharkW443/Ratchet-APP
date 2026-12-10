@@ -53,7 +53,7 @@ A redeploy sends SIGTERM. Each agent then starts no new tick, lets the step it i
    - The burn that removes the liquidity sets minimum amounts: what the position would return if the price moved `MAX_SLIPPAGE_PCT` either way from the price just read. A burn that would get less reverts in simulation, is not sent, and is tried again next tick.
    - Tokens that do not sell (on an exit, or in the sell-back after a failed entry) are not forgotten. They wait in the books as leftovers, and every tick retries those that are due: 10 minutes after a failure, doubling up to twice a day. A sale credits the exit value of the position they came from, and the fee share joins the buyback. After 8 failed sales the decision feed says so and an alert goes out.
 6. **Burn.** Every 4 hours each chain collects its fees and sells any fee tokens for its gas coin.
-   - **Robinhood Chain:** the ETH buys $RATCHET, which goes to `0x…dEaD` in the same transaction. Until `RATCHET_ADDRESS` is set, fees wait in the fee vault and the first buyback spends all of it.
+   - **Robinhood Chain:** the ETH buys $RATCHET, which goes to `0x…dEaD` in the same transaction. $RATCHET is `0x1eC194f06bbafC3E815464D2ADDE3647C84679e6` (recorded in `src/lib/token.ts`).
    - **Elysium:** the HYPE fees wait in Elysium's fee vault, kept apart from the principal, until you bridge them (below).
 
 ## Deploy on Railway
@@ -66,7 +66,7 @@ A redeploy sends SIGTERM. Each agent then starts no new tick, lets the step it i
 3. **Add a volume mounted at `/data`.** Each chain keeps its books in `/data/<chain>/`. Without it every deploy starts the history over: pools judged, the decision feed, positions, and the prop AMM and arbitrage books. It also stops two copies overlapping during a deploy. In the Railway project press Ctrl+K (⌘K on a Mac) or right-click the canvas, choose **Volume**, pick this service and set the mount path to `/data`.
 4. **Set the variables** below. Never commit the private key or paste it anywhere else.
 5. **Deploy in paper mode first** (the default) and watch the decision feed. Then set `AGENT_MODE=live` (or one chain at a time with `AGENT_MODE_ROBINHOOD` / `AGENT_MODE_ELYSIUM`) and redeploy.
-6. **When $RATCHET is live on QHooks**, set `RATCHET_ADDRESS` and redeploy. First check the buyback against its real pool with `CHAIN=robinhood npm run buyback-test -- <RATCHET address>`: it finds the pool the agent will use (QHooks hook included) and simulates one buy-and-burn, spending nothing.
+6. **$RATCHET is live on QHooks** (`0x1eC194f06bbafC3E815464D2ADDE3647C84679e6`, recorded in `src/lib/token.ts`; `RATCHET_ADDRESS` overrides it). `CHAIN=robinhood npm run buyback-test` checks the buyback against its real pool: it finds the pool the agent uses (QHooks hook included) and simulates one buy-and-burn, spending nothing.
 
 ### Staying online through deploys
 
@@ -109,7 +109,7 @@ A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIU
 | `MAX_TOTAL_USD` | | `2000` per chain | Most the LP agent keeps in positions on a chain. The prop AMM and the pool arbitrage have their own limits (`PROPAMM_AUTO_FUND_USD`, `PROPAMM_TAKER_MAX_TRADE_USD`, the loss limits; see docs/PROPAMM.md). |
 | `MAX_POSITION_USD` | | `250` | Hard cap per position. |
 | `MIN_POSITION_USD` | | `10` on Robinhood Chain, `20` on Elysium | Smaller entries are skipped. |
-| `RATCHET_ADDRESS` | after launch | — | $RATCHET contract on Robinhood Chain. Buybacks start once it is set. |
+| `RATCHET_ADDRESS` | no | `0x1eC1…79e6` | $RATCHET contract on Robinhood Chain (from `src/lib/token.ts`). |
 | `RATCHET_POOL_ID` | | auto | v4 pool id to buy $RATCHET in. By default it is the deepest pool found. |
 | `RATCHET_CHAIN` | | `robinhood` | The chain $RATCHET trades on; buybacks run there. The earlier `BELLOWS_ADDRESS`, `BELLOWS_POOL_ID` and `BELLOWS_CHAIN` names are still read. |
 | `RPC_URL_ROBINHOOD` / `RPC_URL_ELYSIUM` | recommended | public RPCs | Dedicated RPCs. They must support `eth_simulateV1`. |

@@ -1,13 +1,14 @@
-// npm run buyback-test -- <token address>   (defaults to RATCHET_ADDRESS)
+// npm run buyback-test -- <token address>   (defaults to $RATCHET)
 // Finds the pool the agent would buy RATCHET in, exactly as the agent does, and simulates one
 // buy-and-burn with eth_simulateV1 from a throwaway address. Spends nothing and needs no key.
 // Run it on launch day, before setting RATCHET_ADDRESS on the server. Exits non-zero on failure.
 import { formatEther, formatUnits, parseEther, type Address } from 'viem'
 import { erc20Abi, NET, pub } from './agent/chain.ts'
+import { CONFIG } from './agent/config.ts'
 import { findRatchetPool } from './agent/ratchetPool.ts'
 import { buyAndBurn } from './agent/trader.ts'
 
-const token = (process.argv[2] ?? process.env.RATCHET_ADDRESS ?? process.env.BELLOWS_ADDRESS ?? '') as Address
+const token = (process.argv[2] ?? CONFIG.ratchetAddress ?? '') as Address
 if (!/^0x[0-9a-fA-F]{40}$/.test(token)) {
   console.error('usage: npm run buyback-test -- <token address>')
   process.exit(2)

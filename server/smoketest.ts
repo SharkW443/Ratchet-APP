@@ -45,15 +45,15 @@ try {
     await new Promise((r) => setTimeout(r, 100))
   }
   for (const [name, viewport] of [['desktop', { width: 1440, height: 900 }], ['phone', { width: 390, height: 844 }]] as const) {
-    // a fresh visitor: the app pages wait behind "coming soon" (the build has no opening time)
+    // a fresh visitor: the app is open (it opened with the $RATCHET launch)
     const visitor = await browser.newContext({ viewport })
     const v = await visitor.newPage()
     const vErrors: string[] = []
     v.on('pageerror', (e) => vErrors.push(e.message))
     await v.goto(base + '#/explore')
     await v.waitForTimeout(800)
-    const gated = /coming soon/i.test(await v.locator('body').innerText())
-    check(`${name}: a visitor sees "coming soon" on an app page`, gated)
+    const gated = /coming soon\./i.test(await v.locator('body').innerText())
+    check(`${name}: a visitor sees the app pages (no "coming soon")`, !gated)
     await v.goto(base + '#/')
     await v.waitForTimeout(800)
     check(`${name}: a visitor can read the home page`, /What Ratchet does/i.test(await v.locator('body').innerText()))

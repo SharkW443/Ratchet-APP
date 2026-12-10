@@ -179,7 +179,7 @@ export function PropAmm() {
             <span className="text-ink">Shadow.</span> Nothing is posted. Every real swap in the chain's ETH or HYPE pools against its dollar stablecoin is checked against the quote we would have had on chain at that moment, one posting delay late. When our price beats what the trader got, the fill is booked against a simulated book.
           </p>
           <p>
-            <span className="text-ink">Live.</span> The hook holds the inventory; only the treasury can withdraw it. A separate operator key posts quotes and holds nothing but gas. Each quote has a size per side and expires on its own after a few seconds, so a stalled server leaves nothing stale to pick off.
+            <span className="text-ink">Live.</span> The hook holds the inventory; only its owner, a multisig where two of three people must approve, can withdraw it. A separate operator key posts quotes and holds nothing but gas. Each quote has a size per side and expires on its own after a few seconds, so a stalled server leaves nothing stale to pick off.
           </p>
           <p>
             <span className="text-ink">Scored honestly.</span> Every fill is marked against the fair price 5 seconds, 30 seconds and 2 minutes later. Profit is measured against simply holding the starting inventory, after gas. Quoting stops on a 24-hour loss limit or when Binance and the chain disagree.

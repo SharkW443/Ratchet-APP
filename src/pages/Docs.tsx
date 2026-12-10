@@ -326,7 +326,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
               <B>Elysium: fixing prices that drift.</B> Swaps in the public HYPE and USDC pool sometimes leave its price off the market for a few seconds. The agent trades the pool back to the right price and keeps the difference. It only trades when the difference beats the pool fee and the network cost, at most $25 at a time.
             </>,
             <>
-              <B>Hard limits.</B> Each one stops by itself after a small loss in a day (about $1 to $1.50 at today’s sizes), when it has no fresh market price, and when the chain’s price and Binance’s disagree too much. Only the treasury can take money out of the hook.
+              <B>Hard limits.</B> Each one stops by itself after a small loss in a day (about $1 to $1.50 at today’s sizes), when it has no fresh market price, and when the chain’s price and Binance’s disagree too much. Only the multisig that owns the hook can take money out of it, and two of its three owners must approve.
             </>,
           ]}
         />
@@ -346,6 +346,9 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
         </P>
         <P>
           The agent runs in paper mode or live. In paper mode it reads the chain and decides exactly as in live mode, but trades are simulated on current chain state and nothing is sent; the status bar at the top of every page says which mode is on. The dashboard’s <Link to="/agent" className="text-ink underline underline-offset-4">Ask the agent</Link> chat uses Claude with read-only tools over the same data you see. It can explain any decision but cannot move funds. Posting decisions to X comes next.
+        </P>
+        <P>
+          The contracts Ratchet runs, the index launchers and the Prop AMM hooks, are owned by a multisig, not by the agent’s wallet: two of three people must approve any change to them, such as new limits, new index terms or taking money out of a hook. Proposals and approvals are public on the <Link to="/safe" className="text-ink underline underline-offset-4">Multisig page</Link>.
         </P>
       </>
     ),
@@ -372,7 +375,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
             <B>Impermanent loss.</B> A two-sided range ends up holding more of whichever side fell. Fees offset this, not always fully.
           </>,
           <>
-            <B>Smart contracts and keys.</B> Uniswap and the tokens can have bugs. The treasury is a hot wallet run by the agent’s server; the caps limit what is at stake.
+            <B>Smart contracts and keys.</B> Uniswap and the tokens can have bugs. The treasury is a hot wallet run by the agent’s server; the caps limit what is at stake. The contracts Ratchet runs answer to a two-of-three multisig, not to that wallet.
           </>,
           <>
             <B>The agent can be wrong.</B> The rules limit how much any single mistake costs; they do not prevent mistakes.

@@ -10,7 +10,8 @@ The Indexes page (`/#/indexes`) lets anyone launch an **index token** from their
 | Deploy block | 134879928 | 21806923 |
 | First launcher (Bellows Core; launches paused) | [`0x200d4Df847203762e390D55078adae4a5C8C6acC`](https://robinhoodchain.blockscout.com/address/0x200d4Df847203762e390D55078adae4a5C8C6acC), block 134079251 | [`0xdFF1392eC5EA2fE39BD6CBAEd7ED1934647E6aCC`](https://elyscan.live/address/0xdFF1392eC5EA2fE39BD6CBAEd7ED1934647E6aCC), block 21031886 |
 | Index token factory | `0xEB90621A617eAf245267B0Ec2C87a9a10DB01d04` | `0xEB90621A617eAf245267B0Ec2C87a9a10DB01d04` |
-| Owner and fee treasury | `0x0fc06eAC1eA156A56d3018bf59b6a408e9642844` | `0x0736eBC48D32EECC3126B614528b1D5E59b5770a` |
+| Owner (both launchers) | multisig [`0xB19DB3043423AC4A61001fe993deCF3a2d2b28d0`](MULTISIG.md) (2 of 3) | same multisig |
+| Fee treasury | `0x0fc06eAC1eA156A56d3018bf59b6a408e9642844` | `0x0736eBC48D32EECC3126B614528b1D5E59b5770a` |
 | Assets allowed | ETH, USDG | HYPE, USDC |
 | Terms | 1% fee, 30% of it to the protocol, no creation fee | same |
 
@@ -60,7 +61,7 @@ Fee rate, protocol share and holders' share are copied into each index at launch
 
 ## The owner
 
-The launcher's owner (the treasury wallet) can only:
+The launcher's owner can only do the following. Since 2026-12-10 the owner of both launchers on both chains is the [multisig](MULTISIG.md): every one of these needs two of its three owners to approve, and the treasury's hot key can do none of them.
 
 - review assets for new indexes (`setAsset`);
 - set terms for new launches (`setTerms`: fee 0.01–2%, protocol share up to 50%, a flat creation fee in the gas coin);
@@ -141,4 +142,5 @@ The deploy runs from the treasury wallet, inside the chain's agent process. Noth
 1. `POST /api/admin {"action":"indexDeploy","chain":"elysium"}` returns the simulated plan: the factory (if missing), the launcher, and the gas coin and the stablecoin allowed as assets.
 2. With `"args":{"send":true}` it deploys. The answer gives the launcher address and its block, and the server records them.
 3. Within a minute the pool finder sees the launcher's code at the planned address and the Indexes page goes live on that chain. Nothing to set on Railway.
-4. More assets: `indexAsset` (`asset`, `allowed`). An index from the treasury: `indexLaunch` (`name`, `symbol`, `about`, `assets` of `native`/`stable` with `pct` and an optional `buyUsd`, `fdvUsd`, `holdersPct`). Terms: `indexTerms` (`feeBps`, `protocolBps`, `creationFeeWei`). `indexPause`. `indexClaimProtocol` pays the protocol share to the treasury.
+4. Hand it to the multisig: `safeHandOver` (see [MULTISIG.md](MULTISIG.md)). Until the owners approve, the treasury still owns the new launcher.
+5. More assets: `indexAsset` (`asset`, `allowed`). Terms: `indexTerms` (`feeBps`, `protocolBps`, `creationFeeWei`). `indexPause`. These are owner actions, so they take `"via":"safe"` and become proposals for the multisig. An index from the treasury: `indexLaunch` (`name`, `symbol`, `about`, `assets` of `native`/`stable` with `pct` and an optional `buyUsd`, `fdvUsd`, `holdersPct`). `indexClaimProtocol` pays the protocol share to the treasury; anyone may call it.

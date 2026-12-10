@@ -243,7 +243,7 @@ export async function propammAdmin(amm: PropAmm, action: string, a: Args) {
 
   if (action === 'propammTestTrade') {
     // The treasury trades with its own hook through Uniswap's Universal Router, the path a trader
-    // takes. The spread it pays lands in the hook, which the treasury owns: only gas is spent.
+    // takes. The spread it pays lands in the hook, so only gas is spent.
     const side = a.side === 'buy' || a.side === 'sell' ? a.side : undefined
     if (!side) throw new Error('side must be "buy" (pay stablecoin for the coin) or "sell"')
     const usd = num(a.usd ?? PROP.testTradeUsd, 'usd')

@@ -22,7 +22,7 @@ In live mode with no hook, the server deploys and funds one by itself, once, as 
 - **How much.** Up to `PROPAMM_AUTO_FUND_USD` of each currency: $10 on Robinhood Chain (that treasury also funds the LP agent) and $20 on Elysium, small while it is being tested. It also sends `PROPAMM_OPERATOR_GAS_USD` of gas to the operator. A side the treasury does not hold stays empty, and the quote is then one-sided.
 - **Quote lifetime.** The hook is deployed with 60 s quotes (`PROPAMM_AUTO_MAX_AGE`), re-posted 10 s before they expire or when the price moves `PROPAMM_PUSH_BPS`, so a small book does not spend its edge on gas.
 - **Once only.** An existing hook is never funded automatically, even after it is emptied. Refill it with `propammFund`.
-- **Test trades.** Once live, once per hook, the treasury buys about $1 from the hook's ask and sells about $1 to its bid through Uniswap's Universal Router: the path a real trader takes. If the treasury has no stablecoin, it first swaps about $1.25 of the gas coin for some in the chain's public v4 pool. The spread it pays lands in the hook, which the treasury owns, so only gas is spent (cents). Each side waits for a fresh quote that has at least 30 s left. The fills show as "test" on the dashboard, and the "Going live" list shows the transactions. The results are saved with the book, so a deploy that keeps the storage volume does not trade again; a new hook or lost storage runs them once more. `PROPAMM_TEST_TRADE_USD=0` turns them off; `propammTestTrade` with `side` (`buy` or `sell`) and `usd` (at most 5) runs one by hand.
+- **Test trades.** Once live, once per hook, the treasury buys about $1 from the hook's ask and sells about $1 to its bid through Uniswap's Universal Router: the path a real trader takes. If the treasury has no stablecoin, it first swaps about $1.25 of the gas coin for some in the chain's public v4 pool. The spread it pays lands in the hook, so only gas is spent (cents). Each side waits for a fresh quote that has at least 30 s left. The fills show as "test" on the dashboard, and the "Going live" list shows the transactions. The results are saved with the book, so a deploy that keeps the storage volume does not trade again; a new hook or lost storage runs them once more. `PROPAMM_TEST_TRADE_USD=0` turns them off; `propammTestTrade` with `side` (`buy` or `sell`) and `usd` (at most 5) runs one by hand.
 - **Switch.** The quoter restarts live on its own once the hook is funded. `PROPAMM_AUTO_DEPLOY=false` turns this off and leaves the manual steps below.
 
 ## Pool arbitrage (Elysium)
@@ -44,7 +44,7 @@ The contract:
 
 - **Quotes expire.** A quote is only tradable for `maxAge` seconds (60 for an automatic deploy, 20 for a manual one). If the server stops, nothing stale stays on chain.
 - **Sizes are capped.** Each quote carries a size per side, capped by the owner's limits. It also respects a price band, a minimum spread and a maximum jump from the last live quote.
-- **Only the treasury can withdraw.** The inventory sits in the hook, and only the owner (the treasury) can take it out. The operator key can post, cancel and pause, nothing else. Only the owner can unpause.
+- **Only the owner can withdraw.** The inventory sits in the hook, and only the owner can take it out. Since 2026-12-10 the owner is the [multisig](MULTISIG.md): two of three owners must approve a withdrawal, a deposit, new limits, a new operator or an unpause. The operator key can post, cancel and pause, nothing else.
 - **No outside liquidity.** Nobody else can add liquidity; the pool can only be opened by the owner.
 
 The server:
@@ -105,11 +105,12 @@ curl -s -X POST "$URL/api/admin" -H "Authorization: Bearer $ADMIN_TOKEN" -H 'con
 Stopping:
 
 - **Pause:** `propammPause` stops all swaps at once, and the server stops quoting.
-- **Resume:** `propammUnpause`.
+- **Resume:** `propammUnpause` with `"via":"safe"` (the owner's, so the multisig's).
 - **Return to shadow:** set `PROPAMM_MODE=shadow` (or `PROPAMM_MODE_ROBINHOOD=shadow` for one chain). The server cancels the live quote as it shuts down.
-- **Withdraw:** `propammWithdraw` returns everything to the treasury (or pass `nativeUsd` / `stableUsd` for part).
+- **Withdraw:** `propammWithdraw` with `"via":"safe"` proposes to return everything to the treasury (or pass `nativeUsd` / `stableUsd` for part); it runs once two owners approve.
 - **Unwrap:** `propammUnwrap` with `native` (an amount of wrapped HYPE) turns it back into HYPE in the treasury, for the LP agent.
-- **Limits:** `propammLimits` with `maxSizeUsd`, `bandLow`, `bandHigh`, `minSpreadBps`, `maxJumpBps` or `maxAge` changes them.
+- **Limits:** `propammLimits` with `maxSizeUsd`, `bandLow`, `bandHigh`, `minSpreadBps`, `maxJumpBps` or `maxAge`, and `"via":"safe"`, proposes new ones.
+- **More inventory:** deposits are the owner's too. Send the coins to the multisig first, then `propammFund` with `"via":"safe"` proposes the deposit from it.
 
 ## Settings
 

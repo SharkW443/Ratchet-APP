@@ -2,11 +2,11 @@
 // nothing is sent and no key is needed. A test multisig with three throwaway owners (two must sign)
 // takes over the index launchers and the prop AMM hook the way safeHandOver and safeExec do it, with
 // signatures made the way an owner's wallet makes them on the site. Also checks that the real
-// multisig's address is where the factory puts it.
+// multisig's address is where the factory puts it and, once it exists, that it has the right owners.
 //   CHAIN=robinhood npm run safe-test
 import { decodeFunctionResult, encodeFunctionData, getAddress, type Address, type Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
-import { SAFE_ADDRESS, SAFE_CONTRACTS, execCall, ownableAbi, safeAbi, safeAddressFor, safeCreateCall, safeFactoryAbi, safeTxFor, safeTxHash, safeTypedData, signerOf } from '../../src/lib/safe.ts'
+import { SAFE_ADDRESS, SAFE_CONTRACTS, SAFE_OWNERS, SAFE_THRESHOLD, execCall, ownableAbi, safeAbi, safeAddressFor, safeCreateCall, safeFactoryAbi, safeTxFor, safeTxHash, safeTypedData, signerOf } from '../../src/lib/safe.ts'
 import { pub } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
 import { firstLauncher, readDeployed } from '../indexes/deployed.ts'
@@ -36,6 +36,7 @@ console.log(`multisig on ${CONFIG.chain} (chain id ${chainId})`)
 // ---------- the real multisig's address
 const creation = (await pub.readContract({ address: SAFE_CONTRACTS.factory, abi: safeFactoryAbi, functionName: 'proxyCreationCode' })) as Hex
 check('the factory puts our multisig at the pinned address', safeAddressFor(creation) === SAFE_ADDRESS, SAFE_ADDRESS)
+const live = ((await pub.getCode({ address: SAFE_ADDRESS })) ?? '0x').length > 2
 
 // ---------- contracts to take over, and who owns them now
 const targets = [readDeployed()?.launcher, firstLauncher(), HOOKS[CONFIG.chain]].filter(Boolean).map((a) => getAddress(a!))
@@ -60,8 +61,11 @@ check('a batch of takeovers is one call through MultiSendCallOnly', tx.operation
 
 const txArgs = [tx.to, BigInt(tx.value), tx.data, tx.operation, 0n, 0n, 0n, tx.gasToken, tx.refundReceiver, 0n] as const
 const calls: Call[] = [
-  // 0: our real multisig can be created (the factory answers with its address)
-  { from: executor, to: SAFE_CONTRACTS.factory, data: safeCreateCall() },
+  // 0: our real multisig: its owners once it exists, else whether it can be created (the factory answers with its address)
+  live
+    ? { from: executor, to: SAFE_ADDRESS, data: encodeFunctionData({ abi: safeAbi, functionName: 'getOwners' }) }
+    : { from: executor, to: SAFE_CONTRACTS.factory, data: safeCreateCall() },
+  ...(live ? [{ from: executor, to: SAFE_ADDRESS, data: encodeFunctionData({ abi: safeAbi, functionName: 'getThreshold' }) }] : []),
   // 1: the test multisig
   { from: executor, to: SAFE_CONTRACTS.factory, data: safeCreateCall(testOwners, 2, 7n) },
   // 2..: each owner names the test multisig as the next owner
@@ -84,8 +88,16 @@ const calls: Call[] = [
 const r = await block(calls)
 const n = targets.length
 let i = 0
-const created = decodeFunctionResult({ abi: safeFactoryAbi, functionName: 'createProxyWithNonce', data: r[i].data })
-check('our multisig can be created at the pinned address', r[i].ok && created === SAFE_ADDRESS, r[i++].error)
+if (live) {
+  const got = r[i].ok ? (decodeFunctionResult({ abi: safeAbi, functionName: 'getOwners', data: r[i].data }) as readonly Address[]) : []
+  const same = got.length === SAFE_OWNERS.length && SAFE_OWNERS.every((o) => got.some((g) => g.toLowerCase() === o.toLowerCase()))
+  check('our multisig exists with the three owners', r[i].ok && same, r[i++].error || got.join(', '))
+  const need = r[i].ok ? decodeFunctionResult({ abi: safeAbi, functionName: 'getThreshold', data: r[i].data }) : null
+  check(`our multisig needs ${SAFE_THRESHOLD} approvals`, need === BigInt(SAFE_THRESHOLD), r[i++].error || String(need))
+} else {
+  const created = decodeFunctionResult({ abi: safeFactoryAbi, functionName: 'createProxyWithNonce', data: r[i].data })
+  check('our multisig can be created at the pinned address', r[i].ok && created === SAFE_ADDRESS, r[i++].error)
+}
 check('the test multisig is created where we expect it', r[i].ok && decodeFunctionResult({ abi: safeFactoryAbi, functionName: 'createProxyWithNonce', data: r[i].data }) === testSafe, r[i++].error)
 for (let k = 0; k < n; k++) check(`the owner of ${targets[k]} names the multisig as next owner`, r[i].ok, r[i++].error)
 check('our EIP-712 hash is the one the multisig computes', r[i].ok && decodeFunctionResult({ abi: safeAbi, functionName: 'getTransactionHash', data: r[i].data }) === hash, r[i++].error)

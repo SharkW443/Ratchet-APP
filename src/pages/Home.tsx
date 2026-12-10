@@ -12,16 +12,23 @@ import { OpensIn } from '../components/Countdown'
 import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, pendingFees, totalFees, treasuryValue, type Position, type World } from '../lib/world'
 
 const STEPS = [
-  { title: 'Watch', text: 'Every new Uniswap v4 pool on Robinhood Chain and Elysium, read straight from each chain in the block it is created.' },
-  { title: 'Screen', text: 'Six safety gates, including a real buy-and-sell simulation, then a 0–100 score from volume, holders, buyer flow, liquidity and fee yield. Claude reviews every entry.' },
-  { title: 'Provide', text: 'At launch it buys some supply and lays it out in up-only rungs that sell as the price climbs; older pools get a two-sided range.' },
-  { title: 'Burn', text: `Every few hours it collects the trading fees, buys $${TOKEN} and sends it to the burn address in the same transaction.` },
+  { title: 'Watch', text: 'It sees every new token pool on Robinhood Chain and Elysium the moment it opens.' },
+  { title: 'Check', text: 'Six safety checks, including a test buy and sell to prove the token can really be sold. Then a score from 0 to 100 based on trading, holders and fees. Claude, an AI model, double-checks every decision to go in.' },
+  { title: 'Earn', text: 'If a token passes, the agent adds money to its pool so people can trade, and earns a share of every trade’s fee. It pulls the money out when the pool stops being worth it.' },
+  { title: 'Burn', text: `Every few hours it collects the fees, buys $${TOKEN} with them and burns it, all in one transaction anyone can check.` },
+]
+
+const PLAIN = [
+  { title: 'An AI agent with its own money', text: 'Ratchet is an AI agent with its own treasury. It runs by itself, day and night, on Robinhood Chain and Elysium.' },
+  { title: 'It earns trading fees', text: 'It puts money into trading pools, the places where people swap one token for another. Every swap pays a small fee, and the agent gets a share of it.' },
+  { title: `Fees burn $${TOKEN}`, text: `It uses the fees to buy $${TOKEN} and burn it: the tokens go to an address nobody controls and are gone for good. Fewer tokens, so every holder owns a bigger share.` },
+  { title: 'All out in the open', text: 'Every position, decision and burn is on the blockchain and shown on this site. The agent only uses its own treasury, never your money, and each chain has a spending cap.' },
 ]
 
 function strategyMix(w: World) {
   const groups: { key: string; label: string; note: string; match: (p: Position) => boolean }[] = [
-    { key: 'join', label: 'Joined pools', note: 'Two-sided range in the token’s existing pool', match: (p) => p.strategy === 'range' && p.kind === 'join' },
-    { key: 'upOnly', label: 'Up-only at launch', note: 'Bought supply sold into the quote asset on the way up', match: (p) => p.strategy === 'upOnly' },
+    { key: 'join', label: 'Existing pools', note: 'Money added to a pool that already trades', match: (p) => p.strategy === 'range' && p.kind === 'join' },
+    { key: 'upOnly', label: 'New launches', note: 'Buys some of a new token and sells it bit by bit as the price rises', match: (p) => p.strategy === 'upOnly' },
   ]
   const all = w.positionOrder.map((id) => w.positions[id])
   const fees = all.reduce((s, p) => s + p.feesUsd, 0) || 1
@@ -94,7 +101,7 @@ export function Home() {
             Agentic Market-Making at its finest →
           </Link>
           <p className="mt-4 max-w-[620px] text-[16px] leading-relaxed text-muted">
-            {APP_NAME} is an agentic market-making solution that simultaneously manages multiple LP positions across Robinhood Chain and Elysium. Generated fees are used to buy back and burn ${TOKEN} while rewarding holders.
+            {APP_NAME} is an AI agent that puts its own money into trading pools on Robinhood Chain and Elysium. People trading in those pools pay small fees. The agent uses every one of them to buy ${TOKEN} and burn it, so the supply keeps shrinking and holders own a bigger share.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <BuyButton big />
@@ -105,10 +112,23 @@ export function Home() {
           <OpensIn />
           <div className="mt-16 grid grid-cols-2 gap-3 sm:mt-24 sm:flex sm:justify-end">
             <HorizonStat label="Treasury" value={fmtUsd(treasury)} />
-            <HorizonStat label="Pools judged" value={fmtNum(w.candidates, 0)} />
+            <HorizonStat label="Pools checked" value={fmtNum(w.candidates, 0)} />
             <HorizonStat label={`$${TOKEN} burned`} value={fmtNum(w.ratchet.burned, 0)} />
-            <HorizonStat label="Fees → burn" value={fmtUsd(feesAll + (w.live?.feeVaultUsd ?? 0))} accent />
+            <HorizonStat label="Fees for the burn" value={fmtUsd(feesAll + (w.live?.feeVaultUsd ?? 0))} accent />
           </div>
+        </div>
+      </section>
+
+      {/* ---- in plain words ---- */}
+      <section className="mt-14">
+        <SectionTitle kicker="In plain words" title="What Ratchet does" />
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {PLAIN.map((x) => (
+            <div key={x.title} className="panel p-5">
+              <p className="font-display text-[20px] leading-tight">{x.title}</p>
+              <p className="mt-2 text-[14px] leading-relaxed text-muted">{x.text}</p>
+            </div>
+          ))}
         </div>
       </section>
 
@@ -116,7 +136,7 @@ export function Home() {
       <section className="mt-14">
         <SectionTitle
           kicker={cards.length ? 'Live positions' : 'Positions'}
-          title="In the pools"
+          title="Where the money is now"
           right={
             <Link to="/pools" className="btn btn-ghost !min-h-[40px]">
               All pools →
@@ -137,7 +157,7 @@ export function Home() {
                 Screening
               </p>
               <p className="mt-6 max-w-[560px] text-[15px] text-muted">
-                No open positions yet. The agent has judged {fmtNum(w.candidates, 0)} new pools and enters only the ones that pass every safety gate and score {POLICY.enterScore}+.
+                No money in pools yet. The agent has checked {fmtNum(w.candidates, 0)} new pools and only goes into the ones that pass every safety check and score {POLICY.enterScore} or more out of 100.
               </p>
               {lastDecision && (
                 <p className="label mt-4 max-w-[640px] !normal-case !tracking-[0.04em]">
@@ -157,12 +177,12 @@ export function Home() {
           value={fmtUsd(treasury)}
           sub={
             <>
-              <Signed value={treasury - w.treasury.startUsd} /> on {fmtUsd(w.treasury.startUsd)} principal
+              <Signed value={treasury - w.treasury.startUsd} /> since it started with {fmtUsd(w.treasury.startUsd)}
             </>
           }
         />
-        <Stat label="Deployed" value={fmtUsd(deployed)} sub={`${active.length} of ${POLICY.maxPositions} positions · ${fmtPct(deployed / Math.max(1e-9, treasury), 0).replace('+', '')} of treasury`} />
-        <Stat label="Pools judged" value={fmtNum(w.candidates, 0)} sub={`${entered} entered · ${fmtNum(w.scanned, 0)} new pools seen`} />
+        <Stat label="In pools now" value={fmtUsd(deployed)} sub={`${active.length} of up to ${POLICY.maxPositions} pools · ${fmtPct(deployed / Math.max(1e-9, treasury), 0).replace('+', '')} of the treasury`} />
+        <Stat label="Pools checked" value={fmtNum(w.candidates, 0)} sub={`${entered} entered · ${fmtNum(w.scanned, 0)} new pools seen`} />
       </section>
 
       <section className="mt-3 grid gap-3 lg:grid-cols-[1.6fr_1fr]">
@@ -174,7 +194,7 @@ export function Home() {
             {fmtNum(w.ratchet.burned, 2)}
           </p>
           <p className="mt-3 text-[13px] text-muted">
-            {ratchetLive ? `$${TOKEN} burned so far.` : `$${TOKEN} launches on ${LAUNCH_VENUE}. Fees build up in the vault until its address is set; then every one of them buys and burns.`}
+            {ratchetLive ? `$${TOKEN} burned so far.` : `$${TOKEN} launches on ${LAUNCH_VENUE}. Until then the fees are saved; after the launch, all of them buy $${TOKEN} and burn it.`}
           </p>
           <div className="mt-5 grid grid-cols-2 gap-4 border-t border-white/[0.06] pt-4">
             <div>
@@ -184,7 +204,7 @@ export function Home() {
             <div>
               <p className="label">{ratchetLive ? 'Next buyback' : 'Waiting to burn'}</p>
               <p className="num mt-1.5 text-[22px]">{fmtUsd(pending, { compact: false })}</p>
-              <p className="text-[12px] text-dim">{ratchetLive ? `every ${POLICY.collectEveryHours}h, next in ${Math.max(1, Math.round(nextBuyback / 60_000))} min` : 'in the vault and open positions'}</p>
+              <p className="text-[12px] text-dim">{ratchetLive ? `every ${POLICY.collectEveryHours}h, next in ${Math.max(1, Math.round(nextBuyback / 60_000))} min` : 'saved, plus fees not collected yet'}</p>
             </div>
           </div>
           <ul className="mt-5 space-y-4 border-t border-white/[0.06] pt-4">
@@ -209,7 +229,7 @@ export function Home() {
       {/* ---- how it works ---- */}
       <section className="mt-16 grid gap-3 lg:grid-cols-[1fr_1.3fr]">
         <div>
-          <SectionTitle kicker="How it works" title="Every cycle" />
+          <SectionTitle kicker="How it works" title="Four steps, nonstop" />
           <ol className="grid gap-3">
             {STEPS.map((s, k) => (
               <li key={s.title} className="panel flex gap-5 p-5">
@@ -224,14 +244,14 @@ export function Home() {
             ))}
           </ol>
           <p className="mt-4 text-[13px] text-muted">
-            Fee APR on active positions right now:{' '}
+            What the open positions earn in fees, as a yearly rate:{' '}
             <span className="text-ink">{aprText(active.reduce((s, p) => s + p.feesUsd, 0) / Math.max(1, active.reduce((s, p) => s + p.depositedUsd * ((now - p.openedAt) / (365 * DAY)), 0)))}</span>
           </p>
         </div>
         <div>
           <SectionTitle
             kicker="Decision log"
-            title="Agent decisions"
+            title="What it decided, and why"
             right={
               <Link to="/agent#log" className="btn btn-ghost !min-h-[40px]">
                 Full log →
@@ -245,7 +265,7 @@ export function Home() {
               ))}
             </ul>
             <p className="label mt-2 !text-dim">
-              {fmtNum(w.scanned, 0)} new pools seen · {fmtNum(w.candidates, 0)} judged
+              {fmtNum(w.scanned, 0)} new pools seen · {fmtNum(w.candidates, 0)} checked
             </p>
           </Card>
         </div>
@@ -253,18 +273,18 @@ export function Home() {
 
       {/* ---- call to action ---- */}
       <section className="relative mt-20 overflow-hidden rounded-[20px] bg-accent px-6 py-14 text-[#0b0b0c] sm:px-14 sm:py-20">
-        <svg viewBox="0 0 32 32" className="pointer-events-none absolute -right-4 top-1/2 hidden h-[125%] -translate-y-1/2 lg:block" aria-hidden="true">
-          <g fill="none" stroke="#0b0b0c" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M3 4 L12 16 L3 28" strokeOpacity="0.16" />
-            <path d="M9 7.5 L15.8 16 L9 24.5" strokeOpacity="0.4" />
-            <path d="M15 11 L19.6 16 L15 21" />
-            <path d="M19.6 16 H23" />
+        <svg viewBox="104 94 192 200" className="pointer-events-none absolute right-10 top-1/2 hidden h-[80%] -translate-y-1/2 lg:block" aria-hidden="true">
+          <g fill="none" stroke="#0b0b0c" strokeLinecap="round" strokeLinejoin="round" strokeOpacity="0.85">
+            <path d="M200 128 V171" strokeWidth="10" />
+            <path d="M139 207 L200 171 L261 207" strokeWidth="22" />
+            <path d="M139 243 L200 207 L261 243" strokeWidth="22" strokeOpacity="0.55" />
+            <path d="M139 279 L200 243 L261 279" strokeWidth="22" strokeOpacity="0.3" />
           </g>
-          <circle cx="27" cy="16" r="2.6" fill="#0b0b0c" />
+          <circle cx="200" cy="114" r="15.5" fill="#0b0b0c" fillOpacity="0.85" />
         </svg>
         <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#0b0b0c]/70">${TOKEN}</p>
-        <h2 className="font-display relative mt-3 max-w-[640px] text-[48px] leading-[0.95] sm:text-[72px]">LP fees buy back and burn ${TOKEN}.</h2>
-        <p className="relative mt-5 max-w-[520px] text-[17px] text-[#0b0b0c]/80">The agent's liquidity positions earn trading fees. They collect in a fee vault, and once ${TOKEN} trades the vault buys it back and sends it to the burn address. Every buyback is in the burn log.</p>
+        <h2 className="font-display relative mt-3 max-w-[640px] text-[48px] leading-[0.95] sm:text-[72px]">Trading fees buy ${TOKEN} and burn it.</h2>
+        <p className="relative mt-5 max-w-[520px] text-[17px] text-[#0b0b0c]/80">Every trade in the agent's pools pays it a small fee. The fees are saved until ${TOKEN} trades, then used to buy it and send it to a burn address, where nobody can ever use it again. Every burn is listed in the burn log.</p>
         <div className="relative mt-8 flex flex-wrap gap-3">
           <Link to="/burn" className="btn border-black bg-[#0b0b0c] text-ink shadow-[0_3px_0_#000,0_10px_24px_-10px_rgb(0_0_0/0.8)] hover:bg-[#1a1b1e]">
             See the burn log →

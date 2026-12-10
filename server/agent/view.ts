@@ -133,7 +133,8 @@ export function buildWorld(): LiveWorld {
   const kept = [...st.events.filter((e) => e.kind !== 'reject').slice(-400), ...st.events.filter((e) => e.kind === 'reject').slice(-200)]
   const events: AgentEvent[] = kept
     .sort((a, b) => b.t - a.t)
-    .map((e) => ({ ...e, id: pid(String(e.id)), tokenId: e.tokenId ? tid(e.tokenId) : undefined, positionId: e.positionId ? pid(e.positionId) : undefined, chain: CH }))
+    // events logged before the rename still say "Bellows Pick"
+    .map((e) => ({ ...e, title: e.title.replace(/\bBellows Pick/g, 'Ratchet Pick'), id: pid(String(e.id)), tokenId: e.tokenId ? tid(e.tokenId) : undefined, positionId: e.positionId ? pid(e.positionId) : undefined, chain: CH }))
   const buybacks: Buyback[] = [...st.buybacks].reverse().map((b) => ({ id: pid(b.id), t: b.t, usd: b.usd, ratchet: b.ratchet, price: b.price, positions: b.positions, tx: b.tx }))
   const feeEth = Number(BigInt(st.feeEth)) / 1e18
   const balEth = isLive() ? Number(agent.walletWei) / 1e18 : Number(BigInt(st.paperEth)) / 1e18

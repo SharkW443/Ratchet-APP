@@ -249,7 +249,7 @@ function Footer() {
             <Mark className="h-8 w-8" />
             <Wordmark className="text-[28px]" />
           </div>
-          <p className="mt-4 max-w-[300px] text-[15px] leading-snug text-muted">Agentic Market-Making at its finest. LP positions across chains; fees buy back and burn ${TOKEN} while rewarding holders.</p>
+          <p className="mt-4 max-w-[300px] text-[15px] leading-snug text-muted">Agentic Market-Making at its finest. An AI agent earns trading fees on Robinhood Chain and Elysium and uses them to buy and burn ${TOKEN}.</p>
           <div className="mt-6 flex gap-5 text-[15px]">
             {X_URL && (
               <a href={X_URL} target="_blank" rel="noreferrer" className="text-muted hover:text-ink">

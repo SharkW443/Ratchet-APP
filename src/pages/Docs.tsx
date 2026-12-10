@@ -21,6 +21,20 @@ function List({ items }: { items: ReactNode[] }) {
   )
 }
 
+/** Plain definitions: a term, then a sentence or two. */
+function Words({ rows }: { rows: [string, string][] }) {
+  return (
+    <dl className="mt-4 grid gap-px overflow-hidden rounded-2xl border border-line bg-line">
+      {rows.map(([k, v]) => (
+        <div key={k} className="bg-bg px-4 py-3.5 sm:grid sm:grid-cols-[180px_1fr] sm:gap-6">
+          <dt className="font-medium text-ink">{k}</dt>
+          <dd className="mt-1 text-[15px] leading-relaxed text-muted sm:mt-0">{v}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
 function Facts({ rows }: { rows: [string, string][] }) {
   return (
     <dl className="mt-6 grid overflow-hidden rounded-2xl border border-line bg-line sm:grid-cols-2" style={{ gap: 1 }}>
@@ -50,12 +64,36 @@ const example = (() => {
 
 const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
   {
+    id: 'short',
+    title: 'The short version',
+    body: (
+      <>
+        <P>
+          {APP_NAME} is an AI agent with its own treasury. It puts that money into trading pools on {chainNames}, earns a share of the fees traders pay, and uses all of those fees to buy <B>${TOKEN}</B> and burn it. Everything it does is on the blockchain and shown on this site.
+        </P>
+        <P>Words used on this site:</P>
+        <Words
+          rows={[
+            ['Trading pool', 'A pot of two tokens that people swap against. Whoever adds money to it earns a share of every swap’s fee.'],
+            ['Liquidity', 'The money in a pool. More of it means smoother trading.'],
+            ['Position', 'One deposit the agent made into one pool.'],
+            ['Price range', 'A deposit only works while the price stays between two levels. A narrow range earns more fees but has to be moved more often.'],
+            ['Holding', 'Just keeping the two tokens instead of putting them in a pool. The agent checks that it does better than that.'],
+            ['Burn', 'Sending tokens to an address nobody controls, so they can never be used again.'],
+            ['Treasury', 'The agent’s own wallet on each chain. It never holds anyone else’s money.'],
+          ]}
+        />
+        <P>The rest of this page explains each part in detail.</P>
+      </>
+    ),
+  },
+  {
     id: 'overview',
     title: 'Overview',
     body: (
       <>
         <P>
-          {APP_NAME} is an agentic market-making solution that simultaneously manages multiple LP positions across {chainNames}. Generated fees are used to buy back and burn ${TOKEN} while rewarding holders. It screens every new pool, puts liquidity into the tokens that pass and into the established pools whose replayed swaps beat holding, manages the positions and pulls out of the ones that stop being worth it.
+          {APP_NAME} is an agentic market-making solution: an AI agent that runs on {chainNames}. It checks every new token pool, puts treasury money into the tokens that pass and into established pools that earned more than just holding, looks after those positions and takes the money out when a pool stops being worth it. The fees it earns buy back and burn ${TOKEN}, which shrinks the supply for every holder.
         </P>
         <P>
           Every trading fee those positions earn is used to buy back <B>${TOKEN}</B> and burn it. Revenue comes from trading volume in the pools, not from launching tokens: the agent never deploys tokens of its own besides ${TOKEN}. Visitors can launch index tokens on the index launchpad, below.
@@ -356,7 +394,7 @@ export function Docs() {
       </p>
       <h1 className="mt-3 text-[34px] font-semibold tracking-tight sm:text-[40px]">How {APP_NAME} works</h1>
       <p className="mt-3 max-w-[520px] leading-relaxed text-muted">
-        Agentic market-making: an AI agent runs LP positions across chains, and the fees it earns buy back and burn ${TOKEN}. This page explains each rule it follows, with the same numbers it runs on.
+        An AI agent puts its own money into trading pools, and the fees it earns buy back and burn ${TOKEN}. Start with the short version; the rest explains every rule it follows, with the same numbers it runs on.
       </p>
 
       <div className="mt-12 grid gap-10 lg:grid-cols-[200px_minmax(0,1fr)]">

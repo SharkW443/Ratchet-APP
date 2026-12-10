@@ -46,7 +46,7 @@ export function PoolCard({ pos, w }: { pos: Position; w: World }) {
         </div>
         <div className="absolute left-3 right-3 top-3 flex items-center gap-1.5">
           <ChainTag chain={pos.chain} />
-          <span className="tag">{pos.strategy === 'upOnly' ? 'Up-only' : 'Range'}</span>
+          <span className="tag">{pos.strategy === 'upOnly' ? 'New launch' : 'Price range'}</span>
           <span className="tag text-muted">{age(pos.openedAt, w.now)}</span>
           {pos.paper && <span className="tag text-muted">Paper</span>}
           <span
@@ -66,7 +66,7 @@ export function PoolCard({ pos, w }: { pos: Position; w: World }) {
             <span className="num">{fmtUsd(pos.feesUsd)}</span>
           </span>
           <span className="pill">
-            <span>APR</span>
+            <span>Yearly rate</span>
             <span className="num">{aprText(feeApr(pos, w.now))}</span>
           </span>
         </div>
@@ -80,7 +80,7 @@ export function PoolCard({ pos, w }: { pos: Position; w: World }) {
           </span>
         </span>
         <span className="shrink-0 text-right">
-          <span className="label block !text-[9px]">{active ? 'Principal' : `Closed ${timeAgo(pos.closedAt ?? w.now, w.now)}`}</span>
+          <span className="label block !text-[9px]">{active ? 'Result so far' : `Closed ${timeAgo(pos.closedAt ?? w.now, w.now)}`}</span>
           <span className={`num block font-display text-[26px] leading-none ${pct > 0.0005 ? 'text-up' : pct < -0.0005 ? 'text-down' : 'text-ink'}`}>
             {pct > 0 ? '+' : pct < 0 ? '−' : ''}
             {Math.abs(pct * 100) >= 100 ? Math.round(Math.abs(pct * 100)) : Math.abs(pct * 100).toFixed(1)}%

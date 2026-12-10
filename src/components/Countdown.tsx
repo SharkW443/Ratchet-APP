@@ -115,7 +115,7 @@ function ComingSoon() {
         </p>
         <h1 className="font-display mt-5 max-w-[900px] text-[44px] leading-[0.95] sm:text-[72px]">The app is coming soon.</h1>
         <p className="mt-5 max-w-[620px] text-[16px] leading-relaxed text-muted">
-          It opens with the ${TOKEN} launch. Explore, the index launchpad, the pools, the agent fleet and the agent's chat open with it. Until then, read how {APP_NAME} works.
+          It opens when ${TOKEN} launches. Then you can see where the agent's money is, follow every decision it makes, browse the pools it rates and ask it questions. Until then, read how {APP_NAME} works.
         </p>
         <div className="mt-8 flex flex-wrap gap-3">
           <Link to="/docs" className="btn btn-accent">

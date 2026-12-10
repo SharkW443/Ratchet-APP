@@ -49,8 +49,11 @@ Fee rate, protocol share and holders' share are copied into each index at launch
 
 ### Holder shares
 
+> **Which launcher.** These rules are the launcher's current code. The launchers live today (`0x200d…6acc` on Robinhood Chain, `0xdff1…6acc` on Elysium, each holding the Bellows Core index) were deployed before the last two rules below: there, one whole token held is the threshold, and a sell's holder share is shared out at once. The current code goes live with a new launcher at a new address (`indexDeploy`, an owner action); until then the server keeps using the first ones (`server/indexes/deployed.ts`).
+
 - Holders earn per asset, in proportion to the tokens they hold, from the moment they hold them. The token reports every transfer to the launcher (`onTransfer`), which keeps a running fee-per-token and a correction per account. This is the dividend-tracking pattern, with 2^112 fixed-point and the remainder carried, so nothing is lost to rounding.
-- Tokens held by the PoolManager, the launcher, `0xdead` and the zero address do not count. While fewer than one whole token counts, the holders' share goes to the creator.
+- Tokens held by the PoolManager, the launcher, `0xdead` and the zero address do not count. While less than 0.1% of the supply (1,000,000 tokens) counts, the holders' share goes to the creator. A few dust tokens bought right after launch would otherwise take the whole holder share of every early trade.
+- On a sell, the holders' part of the fee is shared out from the next second on, among the holders at that time (the creator's and the protocol's parts are booked at once). A hook cannot tell who sells, and the tokens sold only leave the seller at settlement, later in the same transaction, so the seller earns nothing from its own sell fee. The wait is in time, not blocks: on Arbitrum chains the block number is the L1 block. `claimable` already counts a share that is due; `claim`, `claimCreator`, the next trade in that pool and the next token transfer share it out on chain.
 - `claim(id)` pays everything a holder has earned, in every asset. `claimCreator(id)` pays the creator's share to the creator, and anyone may call it. `claimProtocol(asset)` pays the protocol share to the treasury. Payouts burn the claims and take the asset out of the PoolManager in one `unlock`.
 - Moving tokens moves the right to future fees. What a wallet already earned stays claimable by that wallet.
 
@@ -85,15 +88,17 @@ CHAIN=elysium npm run index-test
 CHAIN=robinhood npm run index-test
 ```
 
-Each suite is one `eth_simulateV1` request against the chain's real PoolManager. Nothing is sent. The five suites cover 113 checks; both chains pass:
+Each suite is one `eth_simulateV1` request against the chain's real PoolManager, over one or more simulated blocks. Nothing is sent. The seven suites cover 154 checks; both chains pass:
 
 1. **Launch.** Deploy, launch a $1M index of the gas coin and the stablecoin, check the supply, the pools, the opening prices and that the launcher keeps only rounding dust.
 2. **Trading.** All four directions through Uniswap's own test router (exact in and out, buy and sell, in both pools), the fee in claims, and a partial fill that must revert.
 3. **Holders.** Shares between three holders across buys, a transfer and claims, the creator's payout and the protocol's payout.
-4. **Guards.** Every input check, every owner-only call, foreign pools and liquidity on the hook, removing liquidity, fake transfers, the caps on the terms, and pausing.
-5. **First buy and creation fee.** A launch with a first buy in both pools, its minimum, the fee it pays and the creation fee.
+4. **Dust after launch.** A wallet buys 1 token right after launch: the next $100 buy's holder share goes to the creator, not to the dust; once 0.1% of the supply is held, the dust earns only in proportion to its 1 token.
+5. **Selling.** A holder sells 1.5M tokens: in that block it earns nothing from its own sell fee, even after moving a token to force a payout; 2 seconds later the share goes to the holders by what they still hold, and a claim pays it on chain.
+6. **Guards.** Every input check, every owner-only call, foreign pools and liquidity on the hook, removing liquidity, fake transfers, the caps on the terms, and pausing.
+7. **First buy and creation fee.** A launch with a first buy in both pools, its minimum, the fee it pays and the creation fee.
 
-Gas measured on Robinhood Chain: deploy 5.1M; launch 1.08M, or 1.42M with first buys; buys 215k–320k; sells 175k–210k; claim 107k.
+Gas measured on Robinhood Chain: deploy 5.3M; launch 1.06M, or 1.43M with first buys; buys 166k–290k; sells 166k–210k; claim 115k.
 
 The site's own transactions were also run end to end on a local Hardhat fork of Elysium: deploy, launch with a first buy, buy with HYPE, buy with USDC through Permit2, sell, claim. Every amount matched the site's quote to within 1e-9.
 

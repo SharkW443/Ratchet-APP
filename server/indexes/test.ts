@@ -90,13 +90,18 @@ interface Call {
   check?: (r: Res) => string | undefined
   gas?: boolean
   quiet?: boolean
+  /** Block of the suite it runs in, from 0. */
+  block?: number
 }
 interface Suite {
   name: string
   calls: Call[]
 }
 let suite: Suite
-const call = (c: Call) => suite.calls.push(c)
+let blockNo = 0
+const call = (c: Call) => suite.calls.push({ ...c, block: blockNo })
+/** Later calls run in the next block (a suite is still one eth_simulateV1 request). */
+const nextBlock = () => void blockNo++
 const eq = (name: string, got: bigint, want: bigint, tol = 0n) => (got - want <= tol && want - got <= tol ? undefined : `${name}: got ${got}, want ${want}${tol ? ` ±${tol}` : ''}`)
 const fn = (abi: Abi, functionName: string, args: unknown[] = []) => encodeFunctionData({ abi, functionName, args })
 const read = (abi: Abi, functionName: string, data: Hex) => decodeFunctionResult({ abi, functionName, data }) as any
@@ -115,6 +120,7 @@ let lastFee = 0n
 
 function define(name: string, build: () => void): Suite {
   suite = { name, calls: [] }
+  blockNo = 0
   claims = { n: 0n, s: 0n }
   protocol = { n: 0n, s: 0n }
   creator = { n: 0n, s: 0n }
@@ -306,7 +312,8 @@ const suites: Suite[] = [
   define('holder shares, transfers and claims', () => {
     deployed()
     launch('launch', {}, undefined, { quiet: true })
-    swap('trader buys $100 of tokens (first holder)', KEY_N, NATIVE, 'buy', true, N(100))
+    // holders share fees once 0.1% of the supply (1M tokens, $1,000 at launch) is held
+    swap('trader buys $1,500 of tokens (first holder, over the 0.1% threshold)', KEY_N, NATIVE, 'buy', true, N(1500))
     let before = 0n
     swap('a second trader buys $100: its holder share goes to the first holder', KEY_N, NATIVE, 'buy', true, N(100), TRADER2)
     launcherView('the first holder can claim the whole holder share', 'claimable', [0n, TRADER], (v) => {
@@ -317,7 +324,7 @@ const suites: Suite[] = [
       before = v[0]
       return eq('claimable', v[0], s.holders, 1n)
     })
-    call({ label: 'trader sends 50,000 of its ~99,000 tokens to another wallet', from: TRADER, to: TOKEN, data: fn(erc20 as Abi, 'transfer', [HOLDER2, T(50_000)]), gas: true })
+    call({ label: 'trader sends 500,000 of its ~1,485,000 tokens to another wallet', from: TRADER, to: TOKEN, data: fn(erc20 as Abi, 'transfer', [HOLDER2, T(500_000)]), gas: true })
     launcherView('what was earned before the transfer stays with the sender', 'claimable', [0n, TRADER], (v) => eq('claimable', v[0], before))
     launcherView('the receiver starts at zero', 'claimable', [0n, HOLDER2], (v) => eq('claimable', v[0], 0n))
     swap('second trader buys $50 more: three holders share the fee', KEY_N, NATIVE, 'buy', true, N(50), TRADER2)
@@ -348,6 +355,52 @@ const suites: Suite[] = [
         return left >= owed && left - owed < 10n ? undefined : `claims ${left}, holders still owed ${owed}`
       },
     })
+  }),
+
+  define('dust bought right after launch earns nothing', () => {
+    deployed()
+    launch('launch', {}, undefined, { quiet: true })
+    swap('a wallet buys 1 token right after launch', KEY_N, NATIVE, 'buy', false, T(1), HOLDER2)
+    launcherView('1 token counts, under the 0.1% threshold', 'getIndex', [0n], (v) => eq('eligible supply', v[6], T(1)))
+    swap('another wallet buys $100', KEY_N, NATIVE, 'buy', true, N(100))
+    launcherView('the dust wallet gets no holder share', 'claimable', [0n, HOLDER2], (v) => eq('claimable', v[0], 0n))
+    launcherView('the creator gets it, as with no holders', 'creatorClaimable', [0n], (v) => {
+      bookFee('n', claims.n - lastFee, false)
+      bookFee('n', lastFee, false)
+      return eq('creator', v[0], creator.n)
+    })
+    let held = 0n
+    swap('a third wallet buys $1,500: now over the threshold', KEY_N, NATIVE, 'buy', true, N(1500), TRADER2)
+    launcherView('eligible supply', 'getIndex', [0n], (v) => ((held = v[6]), held > SUPPLY / 1000n ? undefined : `only ${held} held`))
+    swap('the second wallet buys $100 more', KEY_N, NATIVE, 'buy', true, N(100))
+    launcherView('the dust wallet earns only in proportion to its 1 token', 'claimable', [0n, HOLDER2], (v) => eq('claimable', v[0], (feeSplit(lastFee, 3000, 8000).holders * T(1)) / held, 1n))
+  }),
+
+  define('a seller gets no share of its own sell fee', () => {
+    deployed()
+    launch('launch', {}, undefined, { quiet: true })
+    approve(TRADER, TOKEN, SWAP_ROUTER)
+    swap('trader buys $2,000', KEY_N, NATIVE, 'buy', true, N(2000))
+    swap('another holder buys $1,000', KEY_N, NATIVE, 'buy', true, N(1000), HOLDER2)
+    let owed = 0n
+    let bt = 0n
+    let bh = 0n
+    launcherView('the trader earned the second buy\'s holder share', 'claimable', [0n, TRADER], (v) => ((owed = v[0]), eq('claimable', v[0], feeSplit(lastFee, 3000, 8000).holders, 1n)))
+    tokenBalance('trader balance', TOKEN, TRADER, (b) => ((bt = b), undefined))
+    tokenBalance('other holder balance', TOKEN, HOLDER2, (b) => ((bh = b), undefined))
+    let pending = 0n
+    swap('trader sells 1,500,000 tokens for the gas coin', KEY_N, NATIVE, 'sell', true, T(1_500_000))
+    launcherView('same block: the seller earns nothing from its own sell', 'claimable', [0n, TRADER], (v) => ((pending = feeSplit(lastFee, 3000, 8000).holders), eq('claimable', v[0], owed)))
+    launcherView('same block: nor does the other holder yet', 'claimable', [0n, HOLDER2], (v) => eq('claimable', v[0], 0n))
+    call({ label: 'the seller moves 1 token in the same block, to force a payout', from: TRADER, to: TOKEN, data: fn(erc20 as Abi, 'transfer', [STRANGER, T(1)]) })
+    launcherView('still nothing: the share waits for a later second', 'claimable', [0n, TRADER], (v) => eq('claimable', v[0], owed))
+    nextBlock()
+    const all = () => bt - T(1_500_000) - T(1) + bh + T(1)
+    launcherView('next block, 2 s later: the seller shares only by what it still holds', 'claimable', [0n, TRADER], (v) => eq('claimable', v[0], owed + (pending * (bt - T(1_500_000) - T(1))) / all(), 2n))
+    launcherView('next block: the other holder by what it holds', 'claimable', [0n, HOLDER2], (v) => eq('claimable', v[0], (pending * bh) / all(), 2n))
+    let paid = 0n
+    launcher(HOLDER2, 'claim', [0n], { label: 'the other holder claims (shares the pot out on chain)', gas: true, check: (r) => ((paid = read(launcherAbi, 'claim', r.returnData)[0]), eq('paid', paid, (pending * bh) / all(), 2n)) })
+    launcherView('the seller\'s share is the same after the payout', 'claimable', [0n, TRADER], (v) => eq('claimable', v[0], owed + (pending * (bt - T(1_500_000) - T(1))) / all(), 2n))
   }),
 
   define('guards', () => {
@@ -424,6 +477,7 @@ const stateOverrides = {
   [CREATOR]: { balance: rich },
   [TRADER]: { balance: rich },
   [TRADER2]: { balance: rich },
+  [HOLDER2]: { balance: rich },
   [STRANGER]: { balance: rich },
   [BALANCE_PROBE]: { code: '0x6000353160005260206000f3' as Hex },
   [STABLE]: { stateDiff: { [slot(CREATOR)]: pad(toHex(S(1_000_000))), [slot(TRADER)]: pad(toHex(S(1_000_000))), [slot(TRADER2)]: pad(toHex(S(1_000_000))) } },
@@ -457,18 +511,27 @@ let steps = 0
 const gas = new Map<string, number>()
 for (const s of suites) {
   if (s.calls.length > MAX_CALLS) throw new Error(`suite "${s.name}" has ${s.calls.length} calls; the RPC takes ${MAX_CALLS}`)
-  const out = await simulate([{
-    blockOverrides: { time: toHex(head.timestamp + 1n), number: toHex(head.number + 1n) },
-    stateOverrides,
-    calls: s.calls.map((c) => ({ from: c.from, to: c.to, data: c.data, value: toHex(c.value ?? 0n), gas: toHex(15_000_000n) })),
-  }])
+  const blocks = Math.max(...s.calls.map((c) => c.block ?? 0)) + 1
+  const out = await simulate(Array.from({ length: blocks }, (_, b) => ({
+    blockOverrides: { time: toHex(head.timestamp + 1n + BigInt(b) * 2n), number: toHex(head.number + 1n + BigInt(b)) },
+    ...(b === 0 ? { stateOverrides } : {}),
+    calls: s.calls.filter((c) => (c.block ?? 0) === b).map((c) => ({ from: c.from, to: c.to, data: c.data, value: toHex(c.value ?? 0n), gas: toHex(15_000_000n) })),
+  })))
+  // each call's result, by its block and its place in that block
+  const seen = new Map<number, number>()
+  const resultOf = (c: Call) => {
+    const b = c.block ?? 0
+    const j = seen.get(b) ?? 0
+    seen.set(b, j + 1)
+    return out[b]?.calls[j]
+  }
   // the test's books restart with each suite, and checks run in order
   claims = { n: 0n, s: 0n }
   protocol = { n: 0n, s: 0n }
   creator = { n: 0n, s: 0n }
   console.log(`\n■ ${s.name}`)
-  s.calls.forEach((c, j) => {
-    const r = out[0]?.calls[j]
+  s.calls.forEach((c) => {
+    const r = resultOf(c)
     let problem: string | undefined
     if (!r) problem = 'no result'
     else if (c.expect) {

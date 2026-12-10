@@ -14,11 +14,19 @@ export interface Deployed {
 
 const file = () => join(CONFIG.dataDir, 'indexes', 'deployed.json')
 
+/** The first launchers, live since before the launcher's code last changed. A new code gives a new
+ *  address, so without a record on disk the server would otherwise look for the new one and lose
+ *  these; a deploy of the new launcher writes its own record, which wins. */
+const FIRST: Record<string, Deployed> = {
+  robinhood: { launcher: '0x200d4df847203762e390d55078adae4a5c8c6acc', factory: '', block: '', txs: [], at: 0 },
+  elysium: { launcher: '0xdff1392ec5ea2fe39bd6cbaed7ed1934647e6acc', factory: '', block: '', txs: [], at: 0 },
+}
+
 export function readDeployed(): Deployed | null {
   try {
     return JSON.parse(readFileSync(file(), 'utf8')) as Deployed
   } catch {
-    return null
+    return FIRST[CONFIG.chain] ?? null
   }
 }
 

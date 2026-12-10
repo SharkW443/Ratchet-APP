@@ -128,9 +128,10 @@ contract BellowsIndexLauncher is IHooks, IUnlockCallback {
     uint256 internal constant BPS = 10_000;
     /// @dev Scale of the per-token fee accumulators.
     uint256 internal constant MAG = 1 << 112;
-    /// @dev Holder shares accrue only once at least one whole token is held outside the pools;
-    /// before that they go to the creator.
-    uint256 internal constant MIN_ELIGIBLE = 1e18;
+    /// @dev Holder shares accrue only once at least 0.1% of the supply is held outside the pools;
+    /// before that they go to the creator. A few dust tokens bought right after launch would
+    /// otherwise take the whole holder share of every early trade.
+    uint256 internal constant MIN_ELIGIBLE = SUPPLY / 1000;
     address internal constant DEAD = 0x000000000000000000000000000000000000dEaD;
 
     uint8 internal constant ACTION_LAUNCH = 1;
@@ -164,6 +165,12 @@ contract BellowsIndexLauncher is IHooks, IUnlockCallback {
     struct Pot {
         uint256 perShare;
         uint256 carry;
+        /// Holder share of sell fees, shared out from the next second on, once the seller's tokens
+        /// have left: a hook cannot tell who sells, and the tokens sold only move at settlement,
+        /// later in the same transaction. Time, not the block number: on Arbitrum chains that is
+        /// the L1 block.
+        uint128 pending;
+        uint64 pendingAt;
     }
 
     struct LaunchParams {
@@ -219,6 +226,8 @@ contract BellowsIndexLauncher is IHooks, IUnlockCallback {
     );
     event LaunchTerms(uint256 indexed id, uint16 feeBps, uint16 protocolBps, uint16 holdersBps, string meta);
     event Fees(uint256 indexed id, uint256 k, uint256 total, uint256 holders, uint256 creator, uint256 protocol);
+    /// A deferred holder share that went to the creator, because too little was held when it was shared out.
+    event HolderShareToCreator(uint256 indexed id, uint256 k, uint256 amount);
     event HoldersClaimed(uint256 indexed id, address indexed account, uint256[] amounts);
     event CreatorPaid(uint256 indexed id, address indexed creator, uint256[] amounts);
     event ProtocolPaid(address indexed asset, address indexed treasury, uint256 amount);
@@ -473,7 +482,7 @@ contract BellowsIndexLauncher is IHooks, IUnlockCallback {
         uint256 paid = uint256(-int256(tokenIs0 ? d.amount1() : d.amount0()));
         if (paid != buy - fee) revert BuyNotFilled(k);
         if (got < minOut) revert BuyTooSmall(k, got, minOut);
-        if (fee > 0) _collect(id, k, ix, fee);
+        if (fee > 0) _collect(id, k, ix, fee, false);
         _settle(ix.assets[k], buy);
     }
 
@@ -527,7 +536,8 @@ contract BellowsIndexLauncher is IHooks, IUnlockCallback {
         if (amount > uint256(uint128(type(int128).max))) revert AmountTooLarge();
         uint256 fee = (amount * ix.feeBps) / BPS;
         if (fee == 0) return (IHooks.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
-        _collect(id, k, ix, fee);
+        // the asset is the amount fixed: paid in on exact-in (a buy), taken out on exact-out (a sell)
+        _collect(id, k, ix, fee, !exactIn);
         // the hook takes the fee out of the specified amount: less goes in, or more comes out
         return (IHooks.beforeSwap.selector, toBeforeSwapDelta(int128(int256(fee)), 0), 0);
     }
@@ -555,7 +565,8 @@ contract BellowsIndexLauncher is IHooks, IUnlockCallback {
         uint256 amount = uint256(int256(a < 0 ? -a : a));
         uint256 fee = (amount * ix.feeBps) / BPS;
         if (fee == 0) return (IHooks.afterSwap.selector, 0);
-        _collect(id, k, ix, fee);
+        // the asset is the other side: taken out on exact-in (a sell), paid in on exact-out (a buy)
+        _collect(id, k, ix, fee, exactIn);
         return (IHooks.afterSwap.selector, int128(int256(fee)));
     }
 
@@ -568,7 +579,10 @@ contract BellowsIndexLauncher is IHooks, IUnlockCallback {
     }
 
     /// @dev Takes the fee as Uniswap claims, which settles the hook's side of the swap, and books it.
-    function _collect(uint256 id, uint256 k, Index storage ix, uint256 fee) internal {
+    /// On a sell the holders' part waits for a later second (see Pot), so the seller, still holding
+    /// the tokens it sells until settlement, gets no share of its own fee.
+    function _collect(uint256 id, uint256 k, Index storage ix, uint256 fee, bool sell) internal {
+        _release(id, k, ix);
         address asset = ix.assets[k];
         poolManager.mint(address(this), Currency.wrap(asset).toId(), fee);
         uint256 protocol = (fee * ix.protocolBps) / BPS;
@@ -580,16 +594,45 @@ contract BellowsIndexLauncher is IHooks, IUnlockCallback {
             if (eligible < MIN_ELIGIBLE) {
                 creator += holders;
                 holders = 0;
-            } else {
+            } else if (sell) {
                 Pot storage pot = _pots[id][k];
-                uint256 num = holders * MAG + pot.carry;
-                pot.perShare += num / eligible;
-                pot.carry = num % eligible;
+                pot.pending = SafeCast.toUint128(pot.pending + holders);
+                pot.pendingAt = uint64(block.timestamp);
+            } else {
+                _share(_pots[id][k], holders, eligible);
             }
         }
         if (creator > 0) _creatorOwed[id][k] += creator;
         if (protocol > 0) protocolOwed[asset] += protocol;
         emit Fees(id, k, fee, holders, creator, protocol);
+    }
+
+    function _share(Pot storage pot, uint256 amount, uint256 eligible) internal {
+        uint256 num = amount * MAG + pot.carry;
+        pot.perShare += num / eligible;
+        pot.carry = num % eligible;
+    }
+
+    /// @dev Shares out a pot's deferred sell fees once their second has passed, among the holders
+    /// at that time; to the creator if too little is held by then.
+    function _release(uint256 id, uint256 k, Index storage ix) internal {
+        Pot storage pot = _pots[id][k];
+        uint256 amount = pot.pending;
+        if (amount == 0 || block.timestamp <= pot.pendingAt) return;
+        pot.pending = 0;
+        uint256 eligible = ix.eligibleSupply;
+        if (eligible < MIN_ELIGIBLE) {
+            _creatorOwed[id][k] += amount;
+            emit HolderShareToCreator(id, k, amount);
+        } else {
+            _share(pot, amount, eligible);
+        }
+    }
+
+    /// @dev What _release would add to the fee per token now.
+    function _releasable(Pot storage pot, uint256 eligible) internal view returns (uint256) {
+        if (pot.pending == 0 || block.timestamp <= pot.pendingAt || eligible < MIN_ELIGIBLE) return 0;
+        return (uint256(pot.pending) * MAG + pot.carry) / eligible;
     }
 
     // ---------------------------------------------------------------- holders
@@ -604,6 +647,8 @@ contract BellowsIndexLauncher is IHooks, IUnlockCallback {
         if (!fromIn && !toIn) return;
         Index storage ix = _indexes[id];
         for (uint256 k; k < ix.n; k++) {
+            // deferred sell fees go to the holders of before this transfer
+            _release(id, k, ix);
             uint256 ps = _pots[id][k].perShare;
             if (ps == 0) continue;
             int256 d = SafeCast.toInt256(ps * amount);
@@ -625,7 +670,9 @@ contract BellowsIndexLauncher is IHooks, IUnlockCallback {
         if (!_eligible(account) || ix.token == address(0)) return out;
         uint256 bal = BellowsIndexToken(ix.token).balanceOf(account);
         for (uint256 k; k < ix.n; k++) {
-            int256 earned = SafeCast.toInt256(_pots[id][k].perShare * bal) + _corrections[id][k][account];
+            Pot storage pot = _pots[id][k];
+            uint256 ps = pot.perShare + _releasable(pot, ix.eligibleSupply);
+            int256 earned = SafeCast.toInt256(ps * bal) + _corrections[id][k][account];
             uint256 total = earned > 0 ? uint256(earned) / MAG : 0;
             uint256 done = withdrawn[id][k][account];
             out[k] = total > done ? total - done : 0;
@@ -634,8 +681,9 @@ contract BellowsIndexLauncher is IHooks, IUnlockCallback {
 
     /// @notice Pays the caller its share of an index's fees, in each asset.
     function claim(uint256 id) external nonReentrant returns (uint256[] memory amounts) {
-        amounts = claimable(id, msg.sender);
         Index storage ix = _indexes[id];
+        for (uint256 k; k < ix.n; k++) _release(id, k, ix);
+        amounts = claimable(id, msg.sender);
         Payment[] memory pay = new Payment[](amounts.length);
         for (uint256 k; k < amounts.length; k++) {
             withdrawn[id][k][msg.sender] += amounts[k];
@@ -646,13 +694,19 @@ contract BellowsIndexLauncher is IHooks, IUnlockCallback {
     }
 
     function creatorClaimable(uint256 id) external view returns (uint256[] memory out) {
-        out = new uint256[](_indexes[id].n);
-        for (uint256 k; k < out.length; k++) out[k] = _creatorOwed[id][k];
+        Index storage ix = _indexes[id];
+        out = new uint256[](ix.n);
+        bool few = ix.eligibleSupply < MIN_ELIGIBLE;
+        for (uint256 k; k < out.length; k++) {
+            Pot storage pot = _pots[id][k];
+            out[k] = _creatorOwed[id][k] + (few && block.timestamp > pot.pendingAt ? pot.pending : 0);
+        }
     }
 
     /// @notice Pays an index's creator its fees. Anyone may call it; the money only goes to the creator.
     function claimCreator(uint256 id) external nonReentrant returns (uint256[] memory amounts) {
         Index storage ix = _indexes[id];
+        for (uint256 k; k < ix.n; k++) _release(id, k, ix);
         amounts = new uint256[](ix.n);
         Payment[] memory pay = new Payment[](ix.n);
         for (uint256 k; k < ix.n; k++) {

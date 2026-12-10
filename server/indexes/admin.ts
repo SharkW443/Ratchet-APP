@@ -101,10 +101,15 @@ export async function indexAdmin(action: string, a: Args) {
   const launcher = first ? (was as Address) : await configured()
 
   if (action === 'indexAsset') {
-    const asset = String(a.asset ?? '').toLowerCase()
-    if (!isAddress(asset)) throw new Error('asset must be an address (the zero address for the gas coin)')
+    // one asset (`asset`) or several (`assets`), in one transaction or one multisig proposal
+    const list = (Array.isArray(a.assets) ? a.assets : [a.asset]).map((x) => String(x ?? '').toLowerCase())
+    if (!list.length || list.some((x) => !isAddress(x))) throw new Error('asset (or assets, a list) must be addresses (the zero address for the gas coin)')
+    if (new Set(list).size !== list.length) throw new Error('an asset is listed twice')
     const allowed = a.allowed !== false
-    return run([call(`${allowed ? 'allow' : 'stop allowing'} ${asset} in new indexes`, launcher, 'setAsset', [asset, allowed])], send)
+    // the label names each token, so the owners see what they approve
+    const names = await Promise.all(list.map((x) => (x === NATIVE.toLowerCase() ? Promise.resolve(NET.native) : pub.readContract({ address: x as Address, abi: erc20Abi, functionName: 'symbol' }).catch(() => '?'))))
+    const txs = list.map((x, i) => call(`${allowed ? 'allow' : 'stop allowing'} ${names[i]} (${x}) in new indexes`, launcher, 'setAsset', [x, allowed]))
+    return run(txs, send)
   }
 
   if (action === 'indexTerms') {

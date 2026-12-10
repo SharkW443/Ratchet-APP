@@ -135,6 +135,8 @@ export class PropAmm {
   private gasLog: { at: number; usd: number }[] = []
   /** Live: why the next quote waits, when gas pacing holds it back. */
   private pacing = ''
+  /** When pacing holds the next quote back: when it may go out (ms), else 0. */
+  private paceNextAt = 0
   /** Live: this start's test trades, a side at a time. */
   private tests: Record<'buy' | 'sell', { tries: number; result?: string; ok?: boolean; retryAt?: number }> = { buy: { tries: 0 }, sell: { tries: 0 } }
   private testing = false
@@ -514,6 +516,7 @@ export class PropAmm {
   private pace(age: number, urgent: boolean) {
     const now = Date.now()
     while (this.gasLog.length && now - this.gasLog[0].at > 3_600_000) this.gasLog.shift()
+    this.paceNextAt = 0
     if (!this.gasLog.length) return ''
     const perDay = (this.lossLimit() * PROP.gasBudgetPct) / 100
     const hour = this.gasLog.reduce((a, g) => a + g.usd, 0)
@@ -521,7 +524,9 @@ export class PropAmm {
     if (urgent) return ''
     const recent = this.gasLog.slice(-20)
     const gap = recent.reduce((a, g) => a + g.usd, 0) / recent.length / (perDay / 86_400)
-    return age >= gap ? '' : `posting every ${Math.round(gap)} s to keep gas under ${usd2(perDay)} a day; next in ${Math.ceil(gap - age)} s`
+    if (age >= gap) return ''
+    this.paceNextAt = now + Math.ceil(gap - age) * 1000
+    return `posting every ${Math.round(gap)} s to keep gas under ${usd2(perDay)} a day; next in ${Math.ceil(gap - age)} s`
   }
 
   private loss24h() {
@@ -960,6 +965,7 @@ export class PropAmm {
       mode: this.mode,
       status: this.status,
       pacing: this.status === 'quoting' ? this.pacing : '',
+      nextQuoteAt: this.status === 'quoting' && this.pacing && this.paceNextAt > Date.now() ? this.paceNextAt : null,
       reason: this.reason,
       error: [...this.errors.values()].join(' · ') || null,
       symbol: PROP.symbol,

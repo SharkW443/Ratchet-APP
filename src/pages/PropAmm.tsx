@@ -33,6 +33,8 @@ interface View {
   status: 'off' | 'starting' | 'quoting' | 'halted'
   reason: string
   pacing?: string
+  /** When gas pacing holds the next quote back: when it goes out (ms). */
+  nextQuoteAt?: number | null
   error: string | null
   symbol: string
   feed: { mid: number; source: string; ageSec: number | null; binanceSpreadBps: number }
@@ -195,6 +197,9 @@ function ChainPanel({ v, now, ops }: { v: View; now: number; ops: boolean }) {
   const statusTone = v.status === 'quoting' ? 'up' : v.status === 'halted' ? 'down' : 'plain'
   const q = v.quote
   const hours = Math.max(1 / 60, (now - v.startedAt) / 3_600_000)
+  // Between quotes (gas pacing spaces them out), say when the next one goes up.
+  const wait = v.nextQuoteAt ? Math.max(1, Math.ceil((v.nextQuoteAt - now) / 1000)) : null
+  const noQuote = v.status === 'quoting' ? (wait ? `Next quote in ${wait} s` : 'Next quote shortly') : 'No quote'
   // Its coins went to the pool arbitrage: visitors see what runs, not an empty quote board.
   if (!ops && v.taker && v.status === 'halted' && v.inventory.totalUsd < 1) {
     return (
@@ -225,7 +230,7 @@ function ChainPanel({ v, now, ops }: { v: View; now: number; ops: boolean }) {
       </header>
 
       <div className="grid gap-px border-y border-line bg-line sm:grid-cols-3">
-        <QuoteCell label="Our bid" value={q ? price(q.bid) : '—'} sub={q ? `${fmtUsd(q.bidUsd)} to buy` : 'No quote'} />
+        <QuoteCell label="Our bid" value={q ? price(q.bid) : '—'} sub={q ? `${fmtUsd(q.bidUsd)} to buy` : noQuote} />
         <QuoteCell
           label="Fair"
           value={v.fair ? price(v.fair) : '—'}
@@ -237,7 +242,7 @@ function ChainPanel({ v, now, ops }: { v: View; now: number; ops: boolean }) {
           }
           accent
         />
-        <QuoteCell label="Our ask" value={q ? price(q.ask) : '—'} sub={q ? `${fmtUsd(q.askUsd)} to sell · ${q.ageSec.toFixed(1)}s old` : 'No quote'} />
+        <QuoteCell label="Our ask" value={q ? price(q.ask) : '—'} sub={q ? `${fmtUsd(q.askUsd)} to sell · ${q.ageSec.toFixed(1)}s old` : noQuote} />
       </div>
 
       <div className="grid grid-cols-2 gap-px bg-line md:grid-cols-4">

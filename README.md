@@ -26,7 +26,11 @@ The mode can differ per chain (`AGENT_MODE_ELYSIUM=paper` while Robinhood Chain 
 - the RPC is on the right chain;
 - the RPC can simulate transactions.
 
+An RPC that does not answer at startup is not a failure: the agent waits for it and tries again (5 s, then up to a minute apart). If live is refused while the saved books are live, the chain does not drop to paper: it halts, keeps the live books and their open positions untouched, and trades nothing until the cause is fixed and the server restarts.
+
 The status bar on every page shows each chain's mode, caps and any refusal. Switching a chain between paper and live, or to another wallet, archives its old books and starts new ones. Paper positions and paper fees never reach a real wallet.
+
+A redeploy sends SIGTERM. Each agent then starts no new tick, lets the step it is on finish (a send waits for its receipt) for up to 30 seconds, and saves its books. `railway.json` gives the old deploy 40 seconds (`drainingSeconds`) before Railway stops it.
 
 ## What the agent does
 

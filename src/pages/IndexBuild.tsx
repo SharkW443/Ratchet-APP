@@ -46,7 +46,7 @@ export function IndexBuild() {
   return (
     <div>
       <PageHead eyebrow="Indexes" title="Launch an index">
-        Choose the assets and their weights, the value of the whole supply at launch, and how the fees split. The site works out the opening price in every pool, runs the launch on current chain state, and then your wallet signs it.
+        Choose the assets and their weights, the value of the whole supply at launch, and how the fees split. The site works out the opening price in every pool, runs the launch on current chain state, and then your wallet signs it. The launchpad contracts have not had an external audit yet. Launch and trade only what you can afford to lose.
       </PageHead>
       {live.length > 1 && (
         <div className="mb-6 flex flex-wrap gap-2" role="group" aria-label="Chain">

@@ -37,7 +37,7 @@ const ownerAbi = parseAbi([
 ])
 type Args = Record<string, unknown>
 
-const call = (label: string, to: Address, fn: string, args: unknown[]): Tx => ({ label, to, value: 0n, data: encodeFunctionData({ abi: ownerAbi, functionName: fn, args }) })
+const call = (label: string, to: Address, fn: string, args: unknown[]): Tx => ({ label, to, value: 0n, data: encodeFunctionData({ abi: ownerAbi, functionName: fn as never, args: args as never }) })
 
 /** The launcher this server deploys (owner and fee treasury: the treasury wallet), and where. */
 function planned() {

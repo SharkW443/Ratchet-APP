@@ -4,7 +4,8 @@ export const TOKEN = 'BELLOWS'
 /** Where $BELLOWS launches. Set LAUNCH_URL once the launch page exists. */
 export const LAUNCH_VENUE = 'QHooks'
 export const LAUNCH_URL = ''
-export const X_URL = 'https://x.com/'
+/** The project's X profile. The footer link shows once this is set. */
+export const X_URL = ''
 /** Endpoint of the server that relays agent chat to the Claude API (see server/). */
 export const AGENT_API = "./api/agent"
 /** When the app opens to the public; until then every page shows the countdown. VITE_OPENS_AT overrides it at build. */

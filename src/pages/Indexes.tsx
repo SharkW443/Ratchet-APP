@@ -15,7 +15,7 @@ export function Indexes() {
   return (
     <div>
       <PageHead eyebrow="Indexes" title="One token, a basket of assets">
-        An index token trades in one pool per asset, each holding a set share of the token supply. Every trade pays 1% in the asset, and part of it goes to everyone who holds the token. The liquidity is locked forever: nobody can pull it, not even the creator.
+        An index token trades in one pool per asset, each holding a set share of the token supply. Every trade pays 1% in the asset, and part of it goes to everyone who holds the token. The liquidity is locked forever: nobody can pull it, not even the creator. The launchpad contracts have not had an external audit yet. Launch and trade only what you can afford to lose.
       </PageHead>
       <div className="flex flex-wrap items-center gap-3">
         <Link to="/indexes/new" className="btn btn-primary inline-flex min-h-[44px] items-center gap-2 px-5 text-[13px]">

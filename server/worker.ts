@@ -1,6 +1,6 @@
 // One agent per chain, run as a child of the web server (server/hub.ts) with CHAIN set.
 // It sends its dashboard state after every tick and runs admin actions it is sent.
-import { adminAction, agent, setPicks, startAgent } from './agent/agent.ts'
+import { adminAction, agent, setPicks, startAgent, stopAgent } from './agent/agent.ts'
 import type { PickFeed } from './agent/pickFeed.ts'
 import { buildWorld } from './agent/view.ts'
 import { propammAdmin } from './propamm/admin.ts'
@@ -57,14 +57,17 @@ process.on('message', (m: Msg) => {
   )
 })
 
-// The server is stopping or went away: stop too, so no orphan agent keeps trading. A live prop AMM
-// gets up to 3 seconds to pull its quote off the hook.
+// The server is stopping or went away: stop too, so no orphan agent keeps trading. The prop AMM
+// pulls its quote off the hook and the taker stops at once; an agent tick in the middle of a plan
+// (a swap, then a mint) gets up to AGENT_STOP_MS to finish the step it is on and save its books.
+// The hub waits a little longer (server/hub.ts) and Railway longer still (railway.json drainingSeconds).
+const AGENT_STOP_MS = 30_000
 function shutdown() {
   if (exiting) return
   exiting = true
   const done = () => process.exit(0)
-  setTimeout(done, 3_000).unref()
-  Promise.all([amm.stop(), taker.stop()]).then(done, done)
+  setTimeout(done, AGENT_STOP_MS + 3_000).unref()
+  Promise.allSettled([amm.stop(), taker.stop(), stopAgent(AGENT_STOP_MS)]).then(done, done)
 }
 process.on('disconnect', shutdown)
 process.on('SIGTERM', shutdown)

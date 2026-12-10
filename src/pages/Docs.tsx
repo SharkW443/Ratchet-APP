@@ -256,7 +256,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <P>
-          On the Indexes page anyone can launch an index token from their own wallet: 2 to 5 reviewed assets, each at least 5% of the index, and a starting dollar value for the fixed supply of 1 billion tokens. Each asset gets its own Uniswap v4 pool. The pool holds that asset’s share of the tokens, from the launch price up. That liquidity is locked forever, and the token has no owner and no mint.
+          On the Indexes page anyone can launch an index token from their own wallet: 2 to 5 reviewed assets, each at least 5% of the index, and a starting dollar value for the fixed supply of 1 billion tokens. Each asset gets its own Uniswap v4 pool. The pool holds that asset’s share of the tokens, from the launch price up. That liquidity is locked forever, and the token has no owner and no mint. The launchpad contracts have not had an external audit yet. Launch and trade only what you can afford to lose.
         </P>
         <P>
           The launchpad is the hook of every index pool. It takes 1% of every trade, in the asset. 30% goes to the Bellows treasury for ${TOKEN} buybacks; the creator chose at launch how the rest splits between holders and themselves. Holders earn in proportion to what they hold and claim on the index page.

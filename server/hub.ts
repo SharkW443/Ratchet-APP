@@ -139,7 +139,8 @@ export function poolsQuery(chain: string, op: string, args: Record<string, unkno
 export const poolChains = () => (POOL_FINDER ? CHAINS : [])
 
 /** Asks every agent to stop (a live prop AMM pulls its quote first) and waits for them, briefly. */
-export function stopAgents(ms = 5_000): Promise<void> {
+/** Ask every worker to stop and wait for them. An agent finishing a send needs up to ~33 s (server/worker.ts). */
+export function stopAgents(ms = 36_000): Promise<void> {
   stopping = true
   const running = [...workers.values(), ...poolWorkers.values()].filter((w) => w.proc)
   if (!running.length) return Promise.resolve()

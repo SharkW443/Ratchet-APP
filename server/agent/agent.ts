@@ -1,5 +1,5 @@
 // The agent loop: read the chain, score new pools, enter, manage, collect, buy back BELLOWS.
-import { formatEther, parseEther, type Address } from 'viem'
+import { BaseError, formatEther, MethodNotFoundRpcError, MethodNotSupportedRpcError, parseEther, type Address } from 'viem'
 import { checkGates, POLICY, rangeHalfWidth, scoreFactors, sizePct, totalScore, upOnlyTopPct, type Gates, type Signals } from '../../src/lib/policy.ts'
 import { ADDR, DEAD, ETH, erc20Abi, pub, treasury, NET } from './chain.ts'
 import { runChecks, ethBalanceCall } from './checks.ts'
@@ -31,6 +31,10 @@ export const agent = {
   walletWei: 0n,
   busy: false,
   timer: undefined as ReturnType<typeof setInterval> | undefined,
+  /** Set when the worker is shutting down: no new tick starts and a running one ends at the next step. */
+  stopping: false,
+  /** Why the agent holds still: live was asked for, the saved books are live, but live cannot start. */
+  halted: '',
 }
 
 const s = () => agent.s
@@ -73,26 +77,55 @@ function idleWei() {
 
 // ---------------------------------------------------------------- startup
 
-/** Live mode only starts with the right key, on the right chain, with an RPC that can simulate. */
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** The node answered and said it does not offer the method: waiting will not help. */
+const unsupported = (e: unknown) =>
+  (e instanceof BaseError && Boolean(e.walk((x) => x instanceof MethodNotFoundRpcError || x instanceof MethodNotSupportedRpcError))) ||
+  /method not found|not supported|does not exist|is not available|unknown method|not whitelisted/i.test(errText(e))
+
+/** Live mode only starts with the right key, on the right chain, with an RPC that can simulate.
+ *  An RPC that is down or slow at boot is waited for (it is not a reason to leave live mode):
+ *  only a wrong key, a wrong chain or a node without eth_simulateV1 blocks live. */
 async function liveGuards() {
   if (!treasury) return blockLive('AGENT_MODE=live but TREASURY_PRIVATE_KEY is missing or invalid')
   if (CONFIG.treasuryAddress && treasury.address.toLowerCase() !== CONFIG.treasuryAddress.toLowerCase())
     return blockLive(`the private key is for ${treasury.address}, not TREASURY_ADDRESS ${CONFIG.treasuryAddress}`)
-  try {
-    const id = await pub.getChainId()
-    if (id !== NET.id) return blockLive(`the RPC is on chain ${id}, not ${NET.name} (${NET.id})`)
-    const r = await simulate(treasury.address, [ethBalanceCall(treasury.address)])
-    if (!r[0]?.status) throw new Error('the probe call failed')
-  } catch (e) {
-    return blockLive(`the RPC cannot simulate transactions (eth_simulateV1): ${(e as Error).message.split('\n')[0].slice(0, 160)}`)
+  for (let i = 0; !agent.stopping; i++) {
+    try {
+      const id = await pub.getChainId()
+      if (id !== NET.id) return blockLive(`the RPC is on chain ${id}, not ${NET.name} (${NET.id})`)
+      const r = await simulate(treasury.address, [ethBalanceCall(treasury.address)])
+      if (!r[0]) throw new Error('the probe returned no result')
+      if (!r[0].status) return blockLive(`the RPC simulated a balance read and it failed: ${r[0].error ?? 'no reason given'}`)
+      return
+    } catch (e) {
+      if (unsupported(e)) return blockLive(`the RPC cannot simulate transactions (eth_simulateV1): ${errText(e).slice(0, 160)}`)
+      const wait = Math.min(60_000, 5_000 * 2 ** Math.min(i, 4))
+      agent.status = 'waiting for the RPC'
+      console.error(`[agent] the RPC did not answer at startup (${errText(e).slice(0, 160)}); trying again in ${wait / 1000}s`)
+      await sleep(wait)
+    }
   }
 }
 
 export async function startAgent() {
   if (CONFIG.live) await liveGuards()
+  if (agent.stopping) return
   const mode = isLive() ? 'live' : 'paper'
   const who = actor().toLowerCase()
   const old = s()
+  if (CONFIG.live && liveBlocked() && old.mode === 'live') {
+    // Live was asked for and these are live books, but live cannot start. Paper mode would archive
+    // them and forget the open positions, so hold still: no trading, books untouched, until fixed.
+    agent.halted = liveBlocked()!
+    agent.status = 'halted'
+    old.lastError = `Live mode could not start: ${agent.halted}. The live books are kept and the agent does not trade until this is fixed and the server restarts.`
+    console.error(`[agent] halted: ${agent.halted}`)
+    saveState(old)
+    agent.lastTickAt = now()
+    return
+  }
   if ((old.mode && old.mode !== mode) || (old.wallet && old.wallet !== who)) {
     // New mode or wallet: archive the old books and start clean, so paper positions,
     // paper fees and the paper principal never reach a live wallet.
@@ -119,7 +152,7 @@ export async function startAgent() {
 }
 
 async function tick() {
-  if (agent.busy) return
+  if (agent.busy || agent.stopping) return
   agent.busy = true
   const t0 = now()
   const st = s()
@@ -129,19 +162,25 @@ async function tick() {
     agent.walletWei = await walletEth()
     initBooks()
     // catch up in slices; a long backfill spreads over several ticks
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 8 && !agent.stopping; i++) {
       const t1 = now()
       const r = await ingest(st, now())
       if (r.behind > 2_000) console.log(`[agent] catching up: ${r.blocks} blocks, ${r.logs} logs in ${now() - t1}ms, ${r.behind} blocks behind`)
       if (r.behind < 200) break
     }
     flagRugs()
-    await managePositions()
-    if (!st.paused) await enterPicks()
-    if (!st.paused) await evaluatePools()
-    await maybeCollect()
-    await maybeBuyback()
-    if (st.cycle % 20 === 0) await refreshBellows()
+    const steps: (() => Promise<unknown>)[] = [
+      managePositions,
+      async () => { if (!st.paused) await enterPicks() },
+      async () => { if (!st.paused) await evaluatePools() },
+      maybeCollect,
+      maybeBuyback,
+      async () => { if (st.cycle % 20 === 0) await refreshBellows() },
+    ]
+    for (const step of steps) {
+      if (agent.stopping) return
+      await step()
+    }
     st.cycle++
     st.lastError = undefined
   } catch (e) {
@@ -153,6 +192,19 @@ async function tick() {
     agent.busy = false
     try { saveState(st) } catch (e) { console.error('[agent] save failed', (e as Error).message) }
   }
+}
+
+/** Shutdown: start no new tick, let a running one finish its step (a send waits for its receipt),
+ *  then save. Gives up after `ms`; the hub and Railway allow a little more than that. */
+export async function stopAgent(ms: number) {
+  agent.stopping = true
+  if (agent.timer) clearInterval(agent.timer)
+  agent.timer = undefined
+  const until = now() + ms
+  while (agent.busy && now() < until) await sleep(200)
+  if (agent.busy) console.error(`[agent] shutdown: a tick was still running after ${ms / 1000}s`)
+  else console.log('[agent] shutdown: no tick running, books saved')
+  try { saveState(s()) } catch (e) { console.error('[agent] save failed', (e as Error).message) }
 }
 
 function initBooks() {
@@ -796,6 +848,8 @@ async function maybeBuyback() {
 // ---------------------------------------------------------------- admin
 
 export async function adminAction(action: string, args: { amount?: number } = {}) {
+  if (agent.halted) throw new Error(`the agent is halted: ${agent.halted}`)
+  if (agent.stopping) throw new Error('the agent is shutting down; try again after the restart')
   const st = s()
   if (action === 'feesSent' || action === 'feesArrived') {
     const amount = Number(args.amount)

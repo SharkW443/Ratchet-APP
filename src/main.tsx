@@ -50,7 +50,7 @@ const router = createHashRouter([
   },
 ])
 
-// Replaying 21 days of agent history takes a moment; let the loading text paint first.
+// Building the dashboard takes a moment; let the loading text paint first.
 requestAnimationFrame(() =>
   setTimeout(() => {
     startLiveMarket()

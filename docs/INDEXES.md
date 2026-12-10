@@ -2,18 +2,19 @@
 
 The Indexes page (`/#/indexes`) lets anyone launch an **index token** from their own wallet, on Robinhood Chain or Elysium. An index token is one ERC20 that trades in one Uniswap v4 pool per asset of the index. Every trade in those pools pays a fee in the asset, and the fee is shared with the token's holders.
 
-**Status: live on both chains.** Deployed from each chain's treasury on 2026-12-09.
+**Status: live on both chains.** The current launchers were deployed from each chain's treasury on 2026-12-10; the first ones (2026-12-09) hold Bellows Core and take no new launches.
 
 | | Robinhood Chain | Elysium |
 |---|---|---|
-| Launcher (v4 hook) | [`0x200d4Df847203762e390D55078adae4a5C8C6acC`](https://robinhoodchain.blockscout.com/address/0x200d4Df847203762e390D55078adae4a5C8C6acC) | [`0xdFF1392eC5EA2fE39BD6CBAEd7ED1934647E6aCC`](https://elyscan.live/address/0xdFF1392eC5EA2fE39BD6CBAEd7ED1934647E6aCC) |
+| Launcher (v4 hook) | [`0xEca4C787d5473811dBd46D6c23ccEE4165B02ACC`](https://robinhoodchain.blockscout.com/address/0xEca4C787d5473811dBd46D6c23ccEE4165B02ACC) | [`0xafb7F612D217DDf91BBB3135e197e7a74d39eacc`](https://elyscan.live/address/0xafb7F612D217DDf91BBB3135e197e7a74d39eacc) |
+| Deploy block | 134879928 | 21806923 |
+| First launcher (Bellows Core; launches paused) | [`0x200d4Df847203762e390D55078adae4a5C8C6acC`](https://robinhoodchain.blockscout.com/address/0x200d4Df847203762e390D55078adae4a5C8C6acC), block 134079251 | [`0xdFF1392eC5EA2fE39BD6CBAEd7ED1934647E6aCC`](https://elyscan.live/address/0xdFF1392eC5EA2fE39BD6CBAEd7ED1934647E6aCC), block 21031886 |
 | Index token factory | `0xEB90621A617eAf245267B0Ec2C87a9a10DB01d04` | `0xEB90621A617eAf245267B0Ec2C87a9a10DB01d04` |
 | Owner and fee treasury | `0x0fc06eAC1eA156A56d3018bf59b6a408e9642844` | `0x0736eBC48D32EECC3126B614528b1D5E59b5770a` |
-| Deploy block | 134079251 | 21031886 |
 | Assets allowed | ETH, USDG | HYPE, USDC |
 | Terms | 1% fee, 30% of it to the protocol, no creation fee | same |
 
-The server finds each launcher by itself: its address follows from the treasury address, so no variable has to be set.
+The server finds each launcher by itself: the deploy writes it down in the data folder, and `server/indexes/deployed.ts` holds the same record in case that folder is lost, so no variable has to be set.
 
 **First indexes:** Bellows Core (`$BCORE`, index #0 on Robinhood Chain, token [`0x281f925bea42e81f9acb35209403af678e4d0559`](https://robinhoodchain.blockscout.com/address/0x281f925bea42e81f9acb35209403af678e4d0559)), launched by the treasury with `indexLaunch`: 50% ETH, 50% USDG, a $25,000 starting value, 70% of every fee to holders (creator share 0), and a $1 first buy in the ETH pool ([launch](https://robinhoodchain.blockscout.com/tx/0xcd71a324d6c18bc05e1799c919e67c4e6fb93aca2877d27ebf2d7b576b16299d)). Its sibling on Elysium (`$BCORE`, index #0, token [`0x278af8b67642f97012e41fe0bfe2e1fb0910df18`](https://elyscan.live/address/0x278af8b67642f97012e41fe0bfe2e1fb0910df18)) has the same terms with HYPE and USDC, and a $1 first buy split $0.50 per pool ([launch](https://elyscan.live/tx/0xe8f8dec7382636196cefb1c9261b7456566eb4941c81b599b8fda6cca1480bf5)).
 
@@ -49,7 +50,7 @@ Fee rate, protocol share and holders' share are copied into each index at launch
 
 ### Holder shares
 
-> **Which launcher.** These rules are the launcher's current code. The launchers live today (`0x200d…6acc` on Robinhood Chain, `0xdff1…6acc` on Elysium, each holding the Bellows Core index) were deployed before the last two rules below: there, one whole token held is the threshold, and a sell's holder share is shared out at once. The current code goes live with a new launcher at a new address (`indexDeploy`, an owner action); until then the server keeps using the first ones (`server/indexes/deployed.ts`). Once the new one is live, the pool finder switches to it within a minute and keeps reading the first one beside it: its indexes still trade and pay out, so the site and the chat list them with keys `v1-0`, `v1-1`, … (`/api/indexes/index?chain=…&id=v1-0`), and the agent claims the protocol share from both. New indexes launch on the new one only; pause launches on the first (`indexPause`) before the switch.
+> **Which launcher.** These rules are the current launchers' code. The first launchers (`0x200d…6acc` on Robinhood Chain, `0xdff1…6acc` on Elysium, each holding the Bellows Core index) were deployed before the last two rules below: there, one whole token held is the threshold, and a sell's holder share is shared out at once. Launches there are paused, but their indexes still trade and pay out, so the pool finder reads the first launcher beside the current one and the site and the chat list its indexes with keys `v1-0`, `v1-1`, … (`/api/indexes/index?chain=…&id=v1-0`). The agent claims the gas-coin protocol share from both; `indexPause` and `indexClaimProtocol` take `"launcher":"first"` to act on the first one. After a later `indexDeploy`, the pool finder switches to the new launcher within a minute.
 
 - Holders earn per asset, in proportion to the tokens they hold, from the moment they hold them. The token reports every transfer to the launcher (`onTransfer`), which keeps a running fee-per-token and a correction per account. This is the dividend-tracking pattern, with 2^112 fixed-point and the remainder carried, so nothing is lost to rounding.
 - Tokens held by the PoolManager, the launcher, `0xdead` and the zero address do not count. While less than 0.1% of the supply (1,000,000 tokens) counts, the holders' share goes to the creator. A few dust tokens bought right after launch would otherwise take the whole holder share of every early trade.

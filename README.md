@@ -208,7 +208,7 @@ Anyone can launch an index token from their wallet: 2 to 5 reviewed assets with 
 - **Trading.** Visitors buy and sell from their wallet through the Universal Router, with an exact quote and a simulation first.
 - **Chat.** The agent can list indexes and read one.
 
-**Status: live on both chains** (launcher `0x200d4Df847203762e390D55078adae4a5C8C6acC` on Robinhood Chain, `0xdFF1392eC5EA2fE39BD6CBAEd7ED1934647E6aCC` on Elysium). The contracts pass 113 simulated checks against the real PoolManager on both chains, plus an end-to-end run of the site's own transactions on a local fork. Owner actions (`indexAsset`, `indexTerms`, `indexPause`, `indexClaimProtocol`) run from the treasury, simulated unless `send: true`. Details, tests and the deploy steps are in [docs/INDEXES.md](docs/INDEXES.md).
+**Status: live on both chains** (launcher `0xEca4C787d5473811dBd46D6c23ccEE4165B02ACC` on Robinhood Chain, `0xafb7F612D217DDf91BBB3135e197e7a74d39eacc` on Elysium; the first launchers, `0x200d…6acC` and `0xdFF1…6aCC`, hold Bellows Core, take no new launches and stay on the site). The contracts pass 113 simulated checks against the real PoolManager on both chains, plus an end-to-end run of the site's own transactions on a local fork. Owner actions (`indexAsset`, `indexTerms`, `indexPause`, `indexClaimProtocol`) run from the treasury, simulated unless `send: true`. Details, tests and the deploy steps are in [docs/INDEXES.md](docs/INDEXES.md).
 
 ## Develop
 

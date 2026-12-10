@@ -14,16 +14,10 @@ import { CONFIG } from '../agent/config.ts'
 import { INDEX_SUPPLY, poolHoldings, tokenInAsset, type IndexPoolState } from '../../src/lib/indexMath.ts'
 import type { PoolService } from '../pools/service.ts'
 import { clean, loadTokens, token, NATIVE } from '../pools/tokens.ts'
-import { readDeployed } from './deployed.ts'
+import { knownDeployBlock, readDeployed } from './deployed.ts'
 import { indexPoolKey, launcherAbi, plannedLauncher } from './launcher.ts'
 
 const DEAD = '0x000000000000000000000000000000000000dead'
-// The launchers deployed from the treasuries (docs/INDEXES.md), so a restart without the data
-// folder does not search the chain for their deploy block.
-const KNOWN_DEPLOYS: Record<string, bigint> = {
-  '0x200d4df847203762e390d55078adae4a5c8c6acc': 134079251n, // Robinhood Chain
-  '0xdff1392ec5ea2fe39bd6cbaed7ed1934647e6acc': 21031886n, // Elysium
-}
 const ZERO = NATIVE
 const HOUR = 3600
 const KEEP_HOURS = 24 * 7
@@ -155,13 +149,15 @@ export class IndexService {
 
   // ---------- reading the chain ----------
 
-  /** The block the launcher was deployed in: INDEX_LAUNCHER_BLOCK_<CHAIN>, else a search on its code. */
+  /** The block the launcher was deployed in: INDEX_LAUNCHER_BLOCK_<CHAIN> (the current launcher
+   *  only), else the deploy's record, else a known launcher's block, else a search on its code. */
   private async deployBlock(): Promise<bigint> {
     const set = env('INDEX_LAUNCHER_BLOCK')
-    if (/^\d+$/.test(set)) return BigInt(set)
+    if (!this.fixed && /^\d+$/.test(set)) return BigInt(set)
     const d = readDeployed()
     if (d && d.launcher.toLowerCase() === this.launcher && /^\d+$/.test(d.block)) return BigInt(d.block)
-    if (this.launcher && KNOWN_DEPLOYS[this.launcher]) return KNOWN_DEPLOYS[this.launcher]
+    const known = this.launcher ? knownDeployBlock(this.launcher) : null
+    if (known !== null) return known
     const head = await pub.getBlockNumber()
     try {
       let lo = 0n

@@ -8,6 +8,7 @@
 //   POST /api/admin {"action":"indexTerms","chain":"elysium","args":{"feeBps":100,"protocolBps":3000,"creationFeeWei":"0","send":true}}
 //   POST /api/admin {"action":"indexPause","chain":"elysium","args":{"paused":true,"send":true}}
 //   POST /api/admin {"action":"indexClaimProtocol","chain":"elysium","args":{"send":true}}
+//     indexPause and indexClaimProtocol take "launcher":"first" to act on the first launcher (Bellows Core)
 //   POST /api/admin {"action":"indexLaunch","chain":"robinhood","args":{"name":"…","symbol":"…","about":"…",
 //        "assets":[{"asset":"native","pct":50},{"asset":"stable","pct":50}],"fdvUsd":25000,"holdersPct":100,"buyUsd":0,"send":true}}
 //     (a first buy is buyUsd split by weight, or each asset's own "buyUsd")
@@ -22,7 +23,7 @@ import { ADDR, NET, adminPub as pub, erc20Abi, treasury } from '../agent/chain.t
 import { CONFIG } from '../agent/config.ts'
 import type { Tx } from '../agent/v4.ts'
 import { run } from '../propamm/admin.ts'
-import { readDeployed, writeDeployed } from './deployed.ts'
+import { firstLauncher, knownDeployBlock, readDeployed, writeDeployed } from './deployed.ts'
 import { CREATE2_DEPLOYER, NATIVE, ZERO_SALT, deployCalldata, factoryInitcode, launcherAbi, plannedLauncher } from './launcher.ts'
 
 const ownerAbi = parseAbi([
@@ -43,6 +44,18 @@ const call = (label: string, to: Address, fn: string, args: unknown[]): Tx => ({
 function planned() {
   if (!treasury) throw new Error('no treasury key on this chain')
   return plannedLauncher(ADDR.poolManager, treasury.address)
+}
+
+/** Every asset a launcher ever reviewed since a block, read in ranges a public node accepts. */
+async function reviewedAssets(launcher: Address, from: bigint): Promise<Address[]> {
+  const head = await pub.getBlockNumber()
+  const seen = new Set<string>()
+  for (let lo = from; lo <= head; lo += 5_000_000n) {
+    const hi = lo + 4_999_999n < head ? lo + 4_999_999n : head
+    const logs = await pub.getContractEvents({ address: launcher, abi: ownerAbi, eventName: 'AssetReviewed', fromBlock: lo, toBlock: hi })
+    for (const l of logs) seen.add(String(l.args.asset).toLowerCase())
+  }
+  return [...seen] as Address[]
 }
 
 async function configured(): Promise<Address> {
@@ -75,11 +88,16 @@ export async function indexAdmin(action: string, a: Args) {
       factory: p.factory,
       owner: treasury.address,
       fromBlock: String(block),
-      next: r.sent ? `the site finds it within a minute; to keep the first read short after a redeploy, set INDEX_LAUNCHER_BLOCK_${CONFIG.chain.toUpperCase()}=${block}` : undefined,
+      next: r.sent ? `the site switches to it within a minute and keeps the earlier launcher's indexes beside it; add it to LIVE in server/indexes/deployed.ts (block ${block}) so a lost data folder keeps it` : undefined,
     }
   }
 
-  const launcher = await configured()
+  // the first launcher still holds Bellows Core: its brakes and its protocol share stay reachable
+  const first = a.launcher === 'first' && (action === 'indexPause' || action === 'indexClaimProtocol')
+  if (a.launcher !== undefined && !first) throw new Error('"launcher" takes only "first", and only with indexPause or indexClaimProtocol')
+  const was = firstLauncher()
+  if (first && !(was && isAddress(was))) throw new Error('there is no first launcher on this chain')
+  const launcher = first ? (was as Address) : await configured()
 
   if (action === 'indexAsset') {
     const asset = String(a.asset ?? '').toLowerCase()
@@ -103,9 +121,9 @@ export async function indexAdmin(action: string, a: Args) {
 
   if (action === 'indexClaimProtocol') {
     // every asset ever allowed, from the launcher's own log of reviews
-    const from = process.env[`INDEX_LAUNCHER_BLOCK_${CONFIG.chain.toUpperCase()}`] || readDeployed()?.block || '0'
-    const logs = await pub.getContractEvents({ address: launcher, abi: ownerAbi, eventName: 'AssetReviewed', fromBlock: BigInt(from) })
-    const assets = [...new Set(logs.map((l) => String((l.args as { asset: string }).asset).toLowerCase()))] as Address[]
+    const d = readDeployed()
+    const from = knownDeployBlock(launcher) ?? (d?.launcher.toLowerCase() === launcher && /^\d+$/.test(d.block) ? BigInt(d.block) : 0n)
+    const assets = await reviewedAssets(launcher, from)
     const owed = await Promise.all(assets.map((x) => pub.readContract({ address: launcher, abi: ownerAbi, functionName: 'protocolOwed', args: [x] })))
     const txs = assets.filter((_, i) => owed[i] > 0n).map((x) => call(`pay the protocol share in ${x} to the treasury`, launcher, 'claimProtocol', [x]))
     if (!txs.length) return { sent: false, note: 'nothing owed to the protocol yet' }

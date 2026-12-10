@@ -283,6 +283,7 @@ export class Taker {
       this.reason = ''
       const fee = p.fee / 1e6
       const edge = PROP.takerEdgeBps / 1e4
+      this.errors.delete('tick')
       if (Math.abs(dev) <= fee + edge) return
       await this.trade(dev > 0 ? 'sell' : 'buy', s, Number(L), fair, fee, edge)
     } catch (e) {

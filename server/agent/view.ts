@@ -95,7 +95,7 @@ function positionOf(pos: PosRec, p: PoolRec, E: number, mine: number): Position 
     id: pid(pos.id), tokenId: tid(pos.poolId), chain: CH, dex: 'Uniswap v4', strategy: pos.strategy, kind: 'join', pair: NET.native,
     poolAddress: pos.poolId, volShare: 1, rivalLiq: Math.max(0, liqUsd - mine),
     venue: { kind: 'join', joinApr: 0 }, feeTier: p.fee / 1e6, openedAt: pos.openedAt, closedAt: pos.closedAt, status: pos.status,
-    scoreAtEntry: pos.scoreAtEntry, score: pos.score, thesis: pos.thesis, depositedUsd: pos.depositedUsd,
+    scoreAtEntry: pos.scoreAtEntry, score: pos.score, thesis: pos.thesis.replace(/\bBellows Pick/g, 'Ratchet Pick'), depositedUsd: pos.depositedUsd,
     L: range ? rungs[0].L : 0, lo: range ? rungs[0].lo : rungs[0]?.lo ?? 0, hi: range ? rungs[0].hi : rungs[rungs.length - 1]?.hi ?? 0,
     rungs: range ? [] : rungs,
     entryPrice: pos.entryPriceEth * pos.ethUsdAtEntry,

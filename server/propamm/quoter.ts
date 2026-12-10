@@ -520,7 +520,18 @@ export class PropAmm {
     if (!this.gasLog.length) return ''
     const perDay = (this.lossLimit() * PROP.gasBudgetPct) / 100
     const hour = this.gasLog.reduce((a, g) => a + g.usd, 0)
-    if (hour >= perDay / 24) return `gas budget for the hour spent (${usd2(hour)} of ${usd2(perDay / 24)}); quoting resumes as it frees up`
+    if (hour >= perDay / 24) {
+      // The hour frees up as its oldest sends drop out of it.
+      let left = hour
+      for (const g of this.gasLog) {
+        left -= g.usd
+        if (left < perDay / 24) {
+          this.paceNextAt = g.at + 3_600_000
+          break
+        }
+      }
+      return `gas budget for the hour spent (${usd2(hour)} of ${usd2(perDay / 24)}); quoting resumes as it frees up`
+    }
     if (urgent) return ''
     const recent = this.gasLog.slice(-20)
     const gap = recent.reduce((a, g) => a + g.usd, 0) / recent.length / (perDay / 86_400)

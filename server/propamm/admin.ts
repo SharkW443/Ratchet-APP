@@ -218,6 +218,23 @@ export async function propammAdmin(amm: PropAmm, action: string, a: Args) {
     const viaSafe = send === 'safe'
     const payer = viaSafe ? SAFE_ADDRESS : treasury!.address
     const who = viaSafe ? 'the multisig' : 'the treasury'
+    if (a.all === true) {
+      // Everything the multisig holds goes into the hook, to the last wei: nothing left behind by rounding.
+      if (!viaSafe) throw new Error('"all" deposits what the multisig holds: give "via":"safe" too')
+      const [wei, held, allowance] = await Promise.all([
+        pub.getBalance({ address: payer }),
+        pub.readContract({ address: ADDR.stable, abi: erc20Abi, functionName: 'balanceOf', args: [payer] }),
+        pub.readContract({ address: ADDR.stable, abi: erc20Abi, functionName: 'allowance', args: [payer, hook] }),
+      ])
+      if (wei === 0n && held === 0n) throw new Error(`the multisig holds no ${NET.native} or stablecoin yet; send it the coins first`)
+      const all: Tx[] = []
+      if (wei > 0n) all.push(call(`deposit ${Number(wei) / 1e18} ${NET.native} ($${((Number(wei) / 1e18) * fair).toFixed(2)})`, hook, 'deposit', [NATIVE, wei], wei))
+      if (held > 0n) {
+        if (allowance < held) all.push({ label: 'approve stablecoin', to: ADDR.stable, value: 0n, data: encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [hook, held] }) })
+        all.push(call(`deposit $${(Number(held) / 10 ** D1).toFixed(2)} of stablecoin`, hook, 'deposit', [ADDR.stable, held]))
+      }
+      return run(all, send)
+    }
     const txs: Tx[] = []
     if (nativeUsd > 0) txs.push(call(`deposit $${nativeUsd} of ${NET.native}`, hook, 'deposit', [NATIVE, toWei(nativeUsd / fair)], toWei(nativeUsd / fair)))
     if (stableUsd > 0) {

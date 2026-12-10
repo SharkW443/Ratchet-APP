@@ -25,6 +25,12 @@ const PLAIN = [
   { title: 'All out in the open', text: 'Every position, decision and burn is on the blockchain and shown on this site. The agent only uses its own treasury, never your money, and each chain has a spending cap.' },
 ]
 
+const PROP = [
+  { title: 'It sets its own prices', text: 'On Robinhood Chain, Ratchet runs a pool of its own for ETH and dollars where it is the only buyer and seller. Instead of a formula, it posts a buy price and a sell price taken from the live market price on Binance. Anyone who swaps there gets exactly that price.' },
+  { title: 'It fixes prices that drift', text: 'On Elysium, big swaps sometimes leave the public HYPE and dollar pool priced wrong for a few seconds. The agent trades it back to the right price and keeps the difference, only when that difference is bigger than the pool fee and the network cost.' },
+  { title: 'Small, with hard limits', text: 'It runs on about $10 to $25 a chain while it proves itself. Its prices expire after a minute, it stops by itself after a small loss in a day, and every trade is compared with just holding the coins.' },
+]
+
 function strategyMix(w: World) {
   const groups: { key: string; label: string; note: string; match: (p: Position) => boolean }[] = [
     { key: 'join', label: 'Existing pools', note: 'Money added to a pool that already trades', match: (p) => p.strategy === 'range' && p.kind === 'join' },
@@ -124,6 +130,30 @@ export function Home() {
         <SectionTitle kicker="In plain words" title="What Ratchet does" />
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {PLAIN.map((x) => (
+            <div key={x.title} className="panel p-5">
+              <p className="font-display text-[20px] leading-tight">{x.title}</p>
+              <p className="mt-2 text-[14px] leading-relaxed text-muted">{x.text}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* ---- prop AMM ---- */}
+      <section className="mt-14">
+        <SectionTitle
+          kicker="Also built in"
+          title="The Prop AMM"
+          right={
+            <Link to="/docs?s=propamm" className="btn btn-ghost !min-h-[40px]">
+              How it works →
+            </Link>
+          }
+        />
+        <p className="mb-5 max-w-[720px] text-[15px] leading-relaxed text-muted">
+          Besides putting money into other people's pools, {APP_NAME} runs its own small trading desk for each chain's main coin against dollars. The gap between the price it buys at and the price it sells at is what it earns, and that money stays in the treasury the agent works with.
+        </p>
+        <div className="grid gap-3 md:grid-cols-3">
+          {PROP.map((x) => (
             <div key={x.title} className="panel p-5">
               <p className="font-display text-[20px] leading-tight">{x.title}</p>
               <p className="mt-2 text-[14px] leading-relaxed text-muted">{x.text}</p>

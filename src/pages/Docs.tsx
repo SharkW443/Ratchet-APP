@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { APP_NAME, LAUNCH_VENUE, TOKEN } from '../lib/config'
 import { CHAINS } from '../lib/chains'
 import { fmtUsd } from '../lib/format'
@@ -81,6 +81,10 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
             ['Holding', 'Just keeping the two tokens instead of putting them in a pool. The agent checks that it does better than that.'],
             ['Burn', 'Sending tokens to an address nobody controls, so they can never be used again.'],
             ['Treasury', 'The agent’s own wallet on each chain. It never holds anyone else’s money.'],
+            ['Gas', 'The small fee every blockchain transaction pays to the network.'],
+            ['Prop AMM', 'A pool where Ratchet sets the price itself, from the live market price, instead of a formula setting it.'],
+            ['Spread', 'The gap between the price it buys at and the price it sells at. That gap is what it earns on each trade.'],
+            ['Arbitrage', 'Trading a pool whose price has drifted from the market back to the right price, and keeping the difference.'],
           ]}
         />
         <P>The rest of this page explains each part in detail.</P>
@@ -311,10 +315,23 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <P>
-          Ratchet also trades each chain’s native coin against its dollar stablecoin, on small capital while it proves itself. On Robinhood Chain a Uniswap v4 pool fills swaps through a hook instead of a curve: the agent posts a bid and an ask from Binance’s live price plus a spread, and every swap fills at that quote. On Elysium the treasury trades the public wrapped-HYPE/USDC pool back toward the fair price whenever a swap pushes it away, only when the trade beats the fair price after gas.
+          Besides putting money into other pools, {APP_NAME} trades each chain’s main coin against dollars on its own: ETH on Robinhood Chain and HYPE on Elysium. It does this with small amounts while it proves itself.
         </P>
+        <List
+          items={[
+            <>
+              <B>Robinhood Chain: its own prices.</B> Ratchet runs a Uniswap v4 pool where it is the only market maker. A piece of code attached to the pool, a hook, fills every swap at the buy or sell price the agent posted: Binance’s live price plus a small gap, the spread. The spread is what it earns. A posted price expires after 60 seconds, so if the agent stops, no old price stays open.
+            </>,
+            <>
+              <B>Elysium: fixing prices that drift.</B> Swaps in the public HYPE and USDC pool sometimes leave its price off the market for a few seconds. The agent trades the pool back to the right price and keeps the difference. It only trades when the difference beats the pool fee and the network cost, at most $25 at a time.
+            </>,
+            <>
+              <B>Hard limits.</B> Each one stops by itself after a small loss in a day (about $1 to $1.50 at today’s sizes), when it has no fresh market price, and when the chain’s price and Binance’s disagree too much. Only the treasury can take money out of the hook.
+            </>,
+          ]}
+        />
         <P>
-          Every fill and trade is scored against simply holding the coins. The live figures are on the <Link to="/propamm" className="text-ink underline underline-offset-4">Prop AMM page</Link>.
+          What it earns stays in the treasury, the money the agent puts into pools. Every trade is compared with simply holding the coins, and the live figures are on the <Link to="/propamm" className="text-ink underline underline-offset-4">Prop AMM page</Link>.
         </P>
       </>
     ),
@@ -386,6 +403,12 @@ export function Docs() {
     return () => docsSpy.disconnect()
   }, [])
   const go = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  // A link such as /docs?s=propamm opens the page at that section.
+  const { search } = useLocation()
+  useEffect(() => {
+    const id = new URLSearchParams(search).get('s')
+    if (id && SECTIONS.some((s) => s.id === id)) requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: 'start' }))
+  }, [search])
 
   return (
     <div className="pt-4">

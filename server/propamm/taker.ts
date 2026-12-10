@@ -83,6 +83,8 @@ export class Taker {
   private errors = new Map<string, string>()
   readonly feed = new FairFeed(PROP.symbol)
   private timers: ReturnType<typeof setInterval>[] = []
+  /** Set by stop(); a start() still awaiting its setup then never starts its loops. */
+  private stopped = false
   private pool?: { address: Address; fee: number; nativeIs0: boolean }
   private v4Id?: Hex
   private ratios: { t: number; r: number }[] = []
@@ -123,6 +125,7 @@ export class Taker {
     this.v4Id = keccak256(encodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'uint24' }, { type: 'int24' }, { type: 'address' }], [ETH, ADDR.stable, 3000, 60, ZERO]))
     console.log(`[taker] ${NET.name}: v3 ${PROP.takerPoolFee / 1e4}% pool ${address}, edge ${PROP.takerEdgeBps} bp, at most ${usd(PROP.takerMaxTradeUsd)} a trade`)
     // Once a second: the public RPC counts every call, and gaps in this pool last seconds.
+    if (this.stopped) return
     this.timers.push(setInterval(() => void this.tick(), 1_000))
     this.timers.push(setInterval(() => void this.slow().then(() => this.errors.delete('slow'), (e) => this.errors.set('slow', msg(e))), 15_000))
     this.timers.push(setInterval(() => this.save(), 30_000))
@@ -130,10 +133,15 @@ export class Taker {
   }
 
   async stop() {
+    this.stopped = true
     for (const t of this.timers) clearInterval(t)
     this.timers = []
     this.feed.stop()
     this.save()
+    if (this.enabled) {
+      this.status = 'off'
+      this.reason = 'stopped'
+    }
   }
 
   // ------------------------------------------------------------------ setup and housekeeping

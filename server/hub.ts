@@ -187,7 +187,7 @@ export async function adminAction(action: string, chain?: string, args: Record<s
     }
     const id = ++seq
     // exitAll may close several positions, one transaction each; prop AMM actions wait for a tick
-    const ms = action === 'exitAll' ? 15 * 60_000 : action.startsWith('propamm') || action.startsWith('index') ? 6 * 60_000 : 60_000
+    const ms = action === 'exitAll' ? 15 * 60_000 : action.startsWith('propamm') || action.startsWith('index') || action === 'stopAll' ? 6 * 60_000 : 60_000
     out[w.chain] = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         w.pending.delete(id)

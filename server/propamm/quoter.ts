@@ -101,6 +101,8 @@ export class PropAmm {
   private gasPerPushUsd = 0
   private book: Book
   private timers: ReturnType<typeof setInterval>[] = []
+  /** Set by stop(); a start() still awaiting its setup then never starts its loops. */
+  private stopped = false
   private file: string
   // live
   operator?: PrivateKeyAccount
@@ -176,16 +178,23 @@ export class PropAmm {
     this.timers.push(setInterval(() => void this.flowLoop().then(() => this.ok('flow'), (e) => this.fail('flow', e)), 2_000))
     this.timers.push(setInterval(() => void this.slowLoop().then(() => this.ok('chain read'), (e) => this.fail('chain read', e)), 10_000))
     this.timers.push(setInterval(() => this.save(), 30_000))
+    if (this.stopped) {
+      for (const t of this.timers) clearInterval(t)
+      this.timers = []
+      return
+    }
     void this.slowLoop().then(() => this.ok('chain read'), (e) => this.fail('chain read', e))
     console.log(`[propamm] ${this.mode} on ${NET.name}: ${PROP.symbol}, ±${PROP.halfSpreadBps} bp, push at ${PROP.pushBps} bp, ${this.pools.length} pools watched`)
   }
 
   /** Stops quoting. Live: pulls the quote off the hook first, so nothing stale stays tradable. */
   async stop() {
+    this.stopped = true
     for (const t of this.timers) clearInterval(t)
     this.timers = []
     this.feed.stop()
     this.save()
+    this.status = 'off'
     if (this.mode !== 'live' || !this.sender || !this.operator || !this.hook) return
     const c = this.onChain
     const mine = this.lastPosted()

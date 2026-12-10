@@ -27,7 +27,7 @@ async function findActivePools(max = 3): Promise<PoolKey[]> {
     for (const s of swaps) n.set(s.args.id!, (n.get(s.args.id!) ?? 0) + 1)
   }
   // busiest first, skipping drained pools (price pinned at a tick limit, no liquidity, or no quote)
-  for (const [id, count] of [...n.entries()].sort((a, b) => b[1] - a[1])) {
+  for (const [id, count] of process.env.SELFTEST_ESTABLISHED ? [] : [...n.entries()].sort((a, b) => b[1] - a[1])) {
     const key = keys.get(id)!
     const s0 = await slot0(id)
     if (s0.liquidity === 0n || Math.abs(s0.tick) > 800_000) continue
@@ -48,24 +48,26 @@ async function findActivePools(max = 3): Promise<PoolKey[]> {
     }
     console.log(`candidate pool ${id} (${count} swaps in the last 30k blocks)`)
     found.push(key)
-    if (found.length >= max) return found
+    if (found.length >= max) break
   }
-  if (found.length) return found
-  // Launches come in waves; between them, run the same lifecycle on an established hookless pool.
+  // Launches come in waves, and some launch tokens refuse a step; an established hookless pool is
+  // always the last candidate, so the run does not depend on what launched this week.
   const fallback = ESTABLISHED[NET.name]
   if (fallback) {
     const key: PoolKey = { currency0: ETH, currency1: fallback.token, fee: fallback.fee, tickSpacing: fallback.tickSpacing, hooks: ETH }
     const s0 = await slot0(poolId(key))
     if (s0.liquidity > 0n) {
-      console.log(`no recent launch pool; using the established ${fallback.label} pool ${poolId(key)}`)
-      return [key]
+      console.log(`candidate pool ${poolId(key)} (the established ${fallback.label} pool)`)
+      found.push(key)
     }
   }
+  if (found.length) return found
   throw new Error(`no active hookless ${NET.native} launch pool found on ${NET.name} recently`)
 }
 
 /** Hookless pools against the gas coin that trade every day (the Ratchet Picks), by chain name. */
 const ESTABLISHED: Record<string, { label: string; token: Address; fee: number; tickSpacing: number }> = {
+  'Robinhood Chain': { label: 'ETH/USDG 0.05%', token: '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168', fee: 500, tickSpacing: 10 },
   Elysium: { label: 'HYPE/KNTQ', token: '0xe45a355d9e9cad2ad85f2d03e3ee3102a036acf0', fee: 3000, tickSpacing: 60 },
 }
 

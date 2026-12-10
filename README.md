@@ -143,6 +143,12 @@ Close every position and sell the tokens; this also pauses:
 curl -X POST https://YOUR-APP/api/admin -H "Authorization: Bearer $ADMIN_TOKEN" -H "content-type: application/json" -d '{"action":"exitAll"}'
 ```
 
+Emergency stop: the prop AMM cancels its live quote and stops, the pool arbitrage stops, and the agent opens nothing new. Open positions are kept and their exits still run. Without `"chain"` it stops every chain; it lasts until the server restarts (set `PROPAMM_MODE=off`, `PROPAMM_TAKER=off` and `PAUSED=true` to keep it after one):
+
+```bash
+curl -X POST https://YOUR-APP/api/admin -H "Authorization: Bearer $ADMIN_TOKEN" -H "content-type: application/json" -d '{"action":"stopAll"}'
+```
+
 ### Bridging Elysium fees to the burn
 
 Elysium fees are paid in HYPE and $RATCHET trades on Robinhood Chain, so they cross a bridge by hand for now:

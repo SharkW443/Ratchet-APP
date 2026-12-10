@@ -11,6 +11,8 @@ import { Taker } from './propamm/taker.ts'
 type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'picks'; picks: PickFeed[] } | { type: 'shutdown' }
 
 let exiting = false
+/** Set by the stopAll admin action: the prop AMM and the pool arbitrage stay stopped until the server restarts. */
+let killed = false
 
 // The prop AMM runs beside the agent: in shadow until its hook is deployed and funded, then live.
 let amm = new PropAmm()
@@ -18,7 +20,7 @@ let amm = new PropAmm()
 const taker = new Taker(() => amm)
 // A quoter that started in shadow restarts live once its hook is deployed (by hand or by itself).
 setInterval(() => {
-  if (!amm.upgrade || exiting) return
+  if (!amm.upgrade || exiting || killed) return
   const old = amm
   old.upgrade = false
   void old.stop().then(() => {
@@ -50,12 +52,26 @@ process.on('message', (m: Msg) => {
   if (m?.type === 'picks') return setPicks(m.picks)
   if (m?.type !== 'admin') return
   const args = m.args ?? {}
-  const run = m.action.startsWith('propamm') ? propammAdmin(amm, m.action, args) : m.action.startsWith('index') ? indexAdmin(m.action, args) : adminAction(m.action, args as { amount?: number })
+  const run = m.action === 'stopAll' ? stopAll() : m.action.startsWith('propamm') ? propammAdmin(amm, m.action, args) : m.action.startsWith('index') ? indexAdmin(m.action, args) : adminAction(m.action, args as { amount?: number })
   run.then(
     (value) => process.send?.({ type: 'result', id: m.id, ok: true, value }),
     (e: Error) => process.send?.({ type: 'result', id: m.id, ok: false, error: e.message }),
   )
 })
+
+/** Emergency stop for this chain: the prop AMM cancels its live quote and stops, the pool arbitrage
+ *  stops, and the agent opens no new positions. Open positions are kept and their exits still run. */
+async function stopAll() {
+  killed = true
+  const [q, t] = await Promise.allSettled([amm.stop(), taker.stop()])
+  const paused = await adminAction('pause', {}).then(() => true, () => false)
+  return {
+    propamm: q.status === 'fulfilled' ? 'stopped' : `stop failed: ${(q.reason as Error)?.message}`,
+    taker: t.status === 'fulfilled' ? 'stopped' : `stop failed: ${(t.reason as Error)?.message}`,
+    agent: paused ? 'paused: no new positions; exits still run' : 'could not pause (halted or shutting down)',
+    note: 'Until the server restarts. To keep them off after a restart, set PROPAMM_MODE=off, PROPAMM_TAKER=off and PAUSED=true.',
+  }
+}
 
 // The server is stopping or went away: stop too, so no orphan agent keeps trading. The prop AMM
 // pulls its quote off the hook and the taker stops at once; an agent tick in the middle of a plan

@@ -958,6 +958,12 @@ export class PropAmm {
     this.book.startedAt = Date.now()
   }
 
+  /** For the burn (server/agent/propProfit.ts): live books only, once the hook has been read. */
+  profitBook() {
+    if (this.mode !== 'live' || !this.onChain || !this.fair()) return null
+    return { startedAt: this.book.startedAt, realizedUsd: this.book.edgeUsd - this.book.gasUsd, vsHoldUsd: this.pnl() }
+  }
+
   view() {
     this.seedShadow()
     const fair = this.fair()

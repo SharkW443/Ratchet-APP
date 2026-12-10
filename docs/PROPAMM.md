@@ -38,6 +38,17 @@ The hook has had no outside fills: the routers do not find it. Meanwhile ordinar
 - **Robinhood Chain.** It is off there: bots close every gap within a second.
 - **Dashboard.** The Elysium panel's "Pool arbitrage" block shows the pool against fair, the trades with their edge over fair, gas, and the result against holding.
 
+## Profit to the burn
+
+Every hour the agent moves the prop AMM's new profit into the $RATCHET buyback vault (`server/agent/propProfit.ts`), for the hook on Robinhood Chain and the pool arbitrage on Elysium alike.
+
+- **What counts.** The smaller of two figures, both after all gas: what the trades made over the fair price at the time, and how far the book is ahead of simply holding its starting coins. A gain from the coin's price alone never counts, and trading profit does not count while the book is behind holding.
+- **High-water mark.** Only profit past what the book already gave is due. A loss after a payout is never paid out again, and nothing given is taken back. A new book (a new hook, or the arbitrage starting over) counts from zero.
+- **Where the money comes from.** The treasury sets the same amount of the native coin aside in its vault, as fees are; the hook's or the arbitrage's own coins stay where they are as its capital, so the capital grows with what it keeps. Deposits and withdrawals change the capital, not the profit. If the treasury holds too little native coin past its gas reserve and the fees already waiting, the payout waits for the next hour.
+- **Then.** On Robinhood Chain it burns with the next buyback. Elysium's share waits in Elysium's vault until it is bridged, like its pool fees.
+- **Limits.** At least $0.25 at a time; live books only; each payout is an event in the decision feed, and the Prop AMM page shows the total each book has given.
+- **Getting the capital back.** The hook's coins answer to the multisig: `propammWithdraw` with `"via":"safe"` returns them to the treasury once two owners approve.
+
 ## Safety
 
 The contract:

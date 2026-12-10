@@ -150,7 +150,7 @@ export function Home() {
           }
         />
         <p className="mb-5 max-w-[720px] text-[15px] leading-relaxed text-muted">
-          Besides putting money into other people's pools, {APP_NAME} runs its own small trading desk for each chain's main coin against dollars. The gap between the price it buys at and the price it sells at is what it earns, and that money stays in the treasury the agent works with.
+          Besides putting money into other people's pools, {APP_NAME} runs its own small trading desk for each chain's main coin against dollars. The gap between the price it buys at and the price it sells at is what it earns. Its profit after gas goes to the ${TOKEN} burn every hour, and the money it trades with stays in place.
         </p>
         <div className="grid gap-3 md:grid-cols-3">
           {PROP.map((x) => (

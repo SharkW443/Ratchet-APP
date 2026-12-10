@@ -1,7 +1,8 @@
 // One agent per chain, run as a child of the web server (server/hub.ts) with CHAIN set.
 // It sends its dashboard state after every tick and runs admin actions it is sent.
-import { adminAction, agent, setPicks, startAgent, stopAgent } from './agent/agent.ts'
+import { adminAction, agent, setPicks, setPropBooks, startAgent, stopAgent } from './agent/agent.ts'
 import type { PickFeed } from './agent/pickFeed.ts'
+import type { PropBook } from './agent/propProfit.ts'
 import { buildWorld } from './agent/view.ts'
 import { propammAdmin } from './propamm/admin.ts'
 import { indexAdmin } from './indexes/admin.ts'
@@ -29,9 +30,25 @@ setInterval(() => {
     return amm.start()
   }).catch((e: Error) => console.error('[propamm] could not restart live:', e.message))
 }, 5_000)
+// Their profit goes to the buyback vault every hour (server/agent/propProfit.ts).
+setPropBooks(() => {
+  const books: PropBook[] = []
+  const q = amm.profitBook()
+  if (q) books.push({ source: 'quoter', ...q })
+  const t = taker.profitBook()
+  if (t) books.push({ source: 'taker', ...t })
+  return books
+})
+/** What a book has given the burn so far, while it is still the current book. */
+const given = (source: 'quoter' | 'taker', startedAt?: number) => {
+  const g = agent.s.propGiven?.[source]
+  return g && g.startedAt === startedAt ? g.usd : 0
+}
 setInterval(() => {
   try {
-    process.send?.({ type: 'propamm', view: { ...amm.view(), taker: taker.view() } })
+    const v = amm.view()
+    const t = taker.view()
+    process.send?.({ type: 'propamm', view: { ...v, toBurnUsd: given('quoter', v.startedAt), taker: t ? { ...t, toBurnUsd: given('taker', t.startedAt) } : t } })
   } catch (e) {
     console.error('[worker] could not send prop AMM state:', (e as Error).message)
   }

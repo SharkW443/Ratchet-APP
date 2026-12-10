@@ -1,0 +1,33 @@
+// The prop AMM's profit goes to the $RATCHET burn; the money it trades with stays where it is.
+// Every hour the agent moves what a prop AMM book has newly made into the buyback vault: the
+// treasury sets that much of the native coin aside, and the hook's (or the pool arbitrage's) coins
+// stay in place as its capital. The owners can still take the capital back at any time.
+
+/** One prop AMM book on this chain, as the worker reads it (null while it is not ready). */
+export interface PropBook {
+  /** 'quoter': the hook on Robinhood Chain. 'taker': the pool arbitrage on Elysium. */
+  source: 'quoter' | 'taker'
+  /** When the book started; a new book counts from zero again. */
+  startedAt: number
+  /** What its trades made against the fair price at the time, after all gas. */
+  realizedUsd: number
+  /** How far it is ahead of simply holding its starting coins, after gas. */
+  vsHoldUsd: number
+}
+
+/** What one book has already given the burn. */
+export interface PropGiven {
+  startedAt: number
+  usd: number
+}
+
+/** Dollars of new profit to give the burn. Counted the cautious way: the smaller of what the trades
+ *  made and how far the book is ahead of holding, so a gain from the coin's price alone never counts,
+ *  and trading profit never counts while the book is behind. Only what is past the most it ever gave
+ *  is due: a loss after a payout is never paid out again, and nothing is ever taken back. */
+export function profitDue(b: PropBook, given?: PropGiven): number {
+  const made = Math.min(b.realizedUsd, b.vsHoldUsd)
+  const before = given && given.startedAt === b.startedAt ? given.usd : 0
+  const due = made - before
+  return Number.isFinite(due) && due > 0 ? due : 0
+}

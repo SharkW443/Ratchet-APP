@@ -413,6 +413,12 @@ export class Taker {
     }
   }
 
+  /** For the burn (server/agent/propProfit.ts): null until the starting coins and a fair price are known. */
+  profitBook() {
+    if (!this.enabled || this.status === 'off' || !this.book.start || !this.last?.fair) return null
+    return { startedAt: this.book.startedAt, realizedUsd: this.book.profitUsd - this.book.revertGasUsd, vsHoldUsd: this.pnl() }
+  }
+
   view() {
     if (!this.enabled) return null
     const fair = this.last?.fair ?? 0

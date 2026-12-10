@@ -15,6 +15,7 @@ import { capacityFor, exitReason, plannedSizeUsd, type ExitIn } from './agent/ru
 import { sizeForImpact } from './agent/trader.ts'
 import { clientIp } from './clientip.ts'
 import { parseIndexKey } from '../src/lib/indexKey.ts'
+import { profitDue } from './agent/propProfit.ts'
 
 let passed = 0
 let failed = 0
@@ -115,6 +116,17 @@ check('a buy that moves a deep pool under 1% goes in whole', deep.amountIn === 1
 const shallow = await sizeForImpact(pool(10n * E, 10_000n * E), 2n * E, 100)
 const impact = 1 - Number(shallow.out) / Number(((shallow.amountIn * 99n) / 100n) * 1000n)
 check('a buy that would move a shallow pool ~17% is cut to under 1%', shallow.amountIn < 2n * E && impact <= 0.0101, `${Number(shallow.amountIn) / 1e18} ETH, ${(impact * 100).toFixed(2)}%`)
+
+// ---------------------------------------------------------------- prop AMM profit to the burn
+
+const book = (realizedUsd: number, vsHoldUsd: number, startedAt = 1) => ({ source: 'quoter' as const, startedAt, realizedUsd, vsHoldUsd })
+check('prop AMM profit: the smaller of trade profit and the lead over holding is due', profitDue(book(5, 3)) === 3 && profitDue(book(2, 4)) === 2)
+check('prop AMM profit: nothing while behind holding, whatever the trades made', profitDue(book(5, -1)) === 0)
+check('prop AMM profit: a gain from the price alone is not due', profitDue(book(-0.5, 4)) === 0)
+check('prop AMM profit: only what is past the earlier payouts is due', profitDue(book(5, 5), { startedAt: 1, usd: 3 }) === 2)
+check('prop AMM profit: a loss after a payout is never paid out again', profitDue(book(2, 2), { startedAt: 1, usd: 3 }) === 0)
+check('prop AMM profit: a new book counts from zero', profitDue(book(1, 1, 2), { startedAt: 1, usd: 3 }) === 1)
+check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) === 0)
 
 // ---------------------------------------------------------------- admin lockout, on a real server
 

@@ -273,6 +273,9 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
           Every {POLICY.collectEveryHours} hours the agent collects the fees from its open positions; fees paid in the token are sold for ETH. The ETH buys ${TOKEN} in its pool, and the router sends it straight to the burn address in the same transaction. Each buyback is in the burn log with its transaction. Until ${TOKEN}’s address is configured, fees wait in a fee vault that is kept apart from the principal and shown on the dashboard; the first buyback spends all of it. ${TOKEN} trades on Robinhood Chain, so fees earned on Elysium (in HYPE) wait in Elysium’s vault until they are bridged to Robinhood Chain; each transfer is logged, and they burn with the next buyback there.
         </P>
         <P>
+          The Prop AMM’s profit joins the same vault. Every hour, whatever it has newly made after gas goes to the burn: the treasury sets that much aside, and the coins the Prop AMM trades with stay in place as its capital. Profit counts the cautious way, the smaller of what its trades made over the fair price and how far it is ahead of simply holding its coins, so a gain from the price alone never counts and a loss is never paid out.
+        </P>
+        <P>
           Fees never go back into the treasury and none go to the team. The principal stays in the treasury and keeps working; what it earns is spent entirely on ${TOKEN}.
         </P>
       </>
@@ -331,7 +334,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
           ]}
         />
         <P>
-          What it earns stays in the treasury, the money the agent puts into pools. Every trade is compared with simply holding the coins, and the live figures are on the <Link to="/propamm" className="text-ink underline underline-offset-4">Prop AMM page</Link>.
+          Its profit after gas goes to the ${TOKEN} burn every hour; the money it trades with stays in place, and the multisig can take it back at any time. Every trade is compared with simply holding the coins, and the live figures are on the <Link to="/propamm" className="text-ink underline underline-offset-4">Prop AMM page</Link>.
         </P>
       </>
     ),

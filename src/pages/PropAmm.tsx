@@ -59,6 +59,8 @@ interface View {
   flow: { trades: number; usd: number }
   startedAt: number
   perDay: { volumeUsd: number; pnlUsd: number }
+  /** Profit this book has given the $RATCHET burn so far. */
+  toBurnUsd?: number
   recent: Fill[]
   series: { t: number; fair: number; bid: number; ask: number }[]
   taker?: TakerView | null
@@ -93,6 +95,8 @@ interface TakerView {
   trades: number
   reverts: number
   volumeUsd: number
+  /** Profit this book has given the $RATCHET burn so far. */
+  toBurnUsd?: number
   startedAt: number
   perDay: { pnlUsd: number }
   recent: TakerTrade[]
@@ -161,7 +165,7 @@ export function PropAmm() {
   return (
     <div>
       <PageHead eyebrow="Prop AMM" title={<>Our own quotes, on chain.</>}>
-        A Uniswap v4 pool where Ratchet is the only market maker. Instead of a curve, a hook fills every swap at a bid or ask the agent posts from Binance's live price plus a spread, and re-posts as the price moves. The spread is what it earns, and it stays in the treasury the agent puts into pools.
+        A Uniswap v4 pool where Ratchet is the only market maker. Instead of a curve, a hook fills every swap at a bid or ask the agent posts from Binance's live price plus a spread, and re-posts as the price moves. The spread is what it earns. Every hour its new profit after gas goes to the $RATCHET burn; the coins it trades with stay in the hook as its capital.
       </PageHead>
       {!data && failed && <Empty title="The prop AMM reports from the agent server">It is not reachable right now.</Empty>}
       {data && failed && (
@@ -185,7 +189,7 @@ export function PropAmm() {
             <span className="text-ink">Live.</span> The hook holds the inventory; only its owner, a multisig where two of three people must approve, can withdraw it. A separate operator key posts quotes and holds nothing but gas. Each quote has a size per side and expires on its own after a few seconds, so a stalled server leaves nothing stale to pick off.
           </p>
           <p>
-            <span className="text-ink">Scored honestly.</span> Every fill is marked against the fair price 5 seconds, 30 seconds and 2 minutes later. Profit is measured against simply holding the starting inventory, after gas. Quoting stops on a 24-hour loss limit or when Binance and the chain disagree.
+            <span className="text-ink">Scored honestly.</span> Every fill is marked against the fair price 5 seconds, 30 seconds and 2 minutes later. Profit is measured against simply holding the starting inventory, after gas. Only profit that holds up both ways (over fair at each trade and against holding) goes to the burn, and a loss is never paid out. Quoting stops on a 24-hour loss limit or when Binance and the chain disagree.
           </p>
         </div>
       </Card>
@@ -262,6 +266,7 @@ function ChainPanel({ v, now, ops }: { v: View; now: number; ops: boolean }) {
           <Row k="Worth now" v={fmtUsd(v.inventory.totalUsd, { compact: false })} />
           <Row k={v.mode === 'shadow' ? 'Simulated capital' : 'Deposited'} v={`${fmtAmount(v.start.native, v.native)} + ${fmtUsd(v.start.stable, { compact: false })}`} />
           <Row k="Edge at fill" v={<Signed value={v.edgeUsd} f={fine} />} />
+          {v.mode === 'live' && <Row k="Profit given to the burn" v={fine(v.toBurnUsd ?? 0)} />}
           <Row k="Markout 5 s · 2 min" v={<><Signed value={v.markouts.m5.usd} f={fine} /> · <Signed value={v.markouts.m120.usd} f={fine} /></>} />
           <Row k="Swaps seen on chain" v={`${v.flow.trades.toLocaleString('en-US')} · ${fmtUsd(v.flow.usd)}`} />
           <Row k="Spread" v={`±${v.config.halfSpreadBps} bp, re-quoted at ${v.config.pushBps} bp or every ${v.config.heartbeatSec}s`} />
@@ -333,6 +338,7 @@ function TakerPanel({ t, chain, native, now, ops }: { t: TakerView; chain: Chain
         <Row k="Worth now" v={fmtUsd(t.inventory.totalUsd, { compact: false })} />
         {t.start && <Row k="At the start" v={`${fmtAmount(t.start.native, `W${native}`)} + ${fmtUsd(t.start.stable, { compact: false })}`} />}
         <Row k="Gas" v={fine(t.gasUsd)} />
+        <Row k="Profit given to the burn" v={fine(t.toBurnUsd ?? 0)} />
         {t.pool && <Row k="Pool" v={<a className="underline underline-offset-2" href={`${explorer(chain)}/address/${t.pool.address}`} target="_blank" rel="noreferrer">{shortAddr(t.pool.address)}</a>} />}
         {ops && t.error && <p className="text-[12px] text-dim md:col-span-2">Last error: {t.error}</p>}
       </div>

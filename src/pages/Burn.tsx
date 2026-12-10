@@ -22,7 +22,7 @@ export function Burn() {
   return (
     <div>
       <PageHead eyebrow={`$${TOKEN}`} title={<>Fees in, ${TOKEN} out. Burned for good.</>}>
-        Every few hours the agent collects what its pools earned, buys ${TOKEN} on the open market and sends it to the burn address. There is no team allocation from fees and nothing is held back: the more volume the pools see, the faster supply shrinks.
+        Every few hours the agent collects what its pools earned, adds the Prop AMM’s profit, buys ${TOKEN} on the open market and sends it to the burn address. There is no team allocation from fees and nothing is held back: the more volume the pools see, the faster supply shrinks.
       </PageHead>
 
       <div className="grid gap-3 lg:grid-cols-[1fr_1.6fr]">

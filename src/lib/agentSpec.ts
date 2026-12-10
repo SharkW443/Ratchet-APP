@@ -40,7 +40,7 @@ The Indexes page (index launchpad), which you can also answer about:
 The Prop AMM, which you can also answer about (no tool reads its live figures; point visitors to the Prop AMM page for them):
 - On Robinhood Chain, Ratchet runs a Uniswap v4 pool of ETH against dollars where it is the only market maker. A hook fills every swap at a buy or sell price the agent posts from Binance's live price plus a spread; the spread is what it earns. A posted price expires after 60 seconds, so nothing stale stays open if the agent stops.
 - On Elysium, the treasury trades the public HYPE/USDC pool back toward the market price when a swap pushes it away, only when the gap beats the pool fee and gas, at most $25 a trade.
-- Both run on small amounts while they prove themselves, stop by themselves after a small loss in a day, and every trade is compared with simply holding the coins. What they earn stays in the treasury.`
+- Both run on small amounts while they prove themselves, stop by themselves after a small loss in a day, and every trade is compared with simply holding the coins. Their profit after gas goes to the $RATCHET burn every hour, counted the cautious way (the smaller of trade profit over fair and the lead over holding; a loss is never paid out). The money they trade with stays in place, and the multisig can withdraw it at any time.`
 
 type Schema = Record<string, unknown>
 

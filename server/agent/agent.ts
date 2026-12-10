@@ -13,6 +13,7 @@ import { reviewEntry } from './review.ts'
 import { freshState, loadState, saveState, type AgentState, type EventRec, type Leftover, type PoolRec, type PosRec, archiveState } from './state.ts'
 import { actor, buyAndBurn, closeNfts, collectFees, errText, isLive, keyOf, openBetween, openRange, openUpOnly, owedFees, pickTicks, restoreUnsettled, sellTokens, settled, transientError, unsettledTxs, walletEth, blockLive, liveBlocked, type Opened } from './trader.ts'
 import type { PickFeed } from './pickFeed.ts'
+import { profitDue, type PropBook } from './propProfit.ts'
 import { PROP } from '../propamm/config.ts'
 import { slot0, type PoolKey, simulate } from './v4.ts'
 
@@ -64,6 +65,14 @@ export function setPicks(list: PickFeed[]) {
   picks = { at: now(), list }
 }
 const PICKS_FRESH_MS = 6 * HOUR
+
+/** The prop AMM books on this chain, as the worker reads them (server/worker.ts). */
+let propBooks: () => PropBook[] = () => []
+export function setPropBooks(read: () => PropBook[]) {
+  propBooks = read
+}
+/** Smaller amounts of new prop AMM profit wait for the next hour. */
+const PROP_MIN_USD = 0.25
 const picksFresh = () => now() - picks.at < PICKS_FRESH_MS
 /** After a failed pick entry, wait this long before trying that pool again. */
 const pickRetry = new Map<string, number>()
@@ -187,6 +196,7 @@ async function tick() {
       async () => { if (!st.paused && !st.reconcile) await enterPicks() },
       async () => { if (!st.paused && !st.reconcile) await evaluatePools() },
       maybeCollect,
+      maybeBookPropProfit,
       maybeBuyback,
       async () => { if (st.cycle % 20 === 0) await refreshRatchet() },
     ]
@@ -924,6 +934,40 @@ async function maybeCollect() {
   }
   if (ix?.error) {
     event({ kind: 'buyback', title: 'Collecting index fees failed', detail: ix.error }, t)
+  }
+}
+
+/** Every hour the prop AMM's new profit joins the buyback vault (server/agent/propProfit.ts). The
+ *  treasury sets that much of the native coin aside for the burn; the hook's or the arbitrage's own
+ *  coins stay where they are as its capital, and its owners can still take them back. Live only:
+ *  a simulated book has no profit to give. */
+async function maybeBookPropProfit() {
+  const st = s()
+  const t = now()
+  if (!isLive() || !st.ethUsd || t - (st.lastPropBook ?? 0) < HOUR) return
+  const books = propBooks()
+  if (!books.length) return
+  st.lastPropBook = t
+  for (const b of books) {
+    const given = st.propGiven?.[b.source]
+    const due = profitDue(b, given)
+    if (due < PROP_MIN_USD) continue
+    // only what the wallet holds past the gas reserve and the fees already waiting
+    const room = idleWei()
+    const want = toWei(due / st.ethUsd)
+    const wei = want < room ? want : room
+    const usdIn = eth(wei) * st.ethUsd
+    if (usdIn < PROP_MIN_USD) {
+      console.log(`[agent] prop AMM profit ${usd(due)} waits: the treasury has ${usd(eth(room) * st.ethUsd)} of ${NET.native} to set aside`)
+      continue
+    }
+    st.feeEth = (BigInt(st.feeEth) + wei).toString()
+    const before = given && given.startedAt === b.startedAt ? given.usd : 0
+    st.propGiven = { ...st.propGiven, [b.source]: { startedAt: b.startedAt, usd: before + usdIn } }
+    const what = b.source === 'quoter' ? 'prop AMM' : 'pool arbitrage'
+    const where = b.source === 'quoter' ? 'in the hook' : 'in the treasury'
+    const later = CONFIG.ratchetAddress ? 'It burns with the next buyback.' : `It burns once ${NET.name}'s fees are bridged to Robinhood Chain.`
+    event({ kind: 'buyback', title: `Added ${usd(usdIn)} of ${what} profit to the burn`, detail: `New profit after gas, past what it already gave. Its capital stays ${where}; the treasury set the same amount aside. ${later}` }, t)
   }
 }
 

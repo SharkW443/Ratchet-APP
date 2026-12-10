@@ -175,15 +175,15 @@ export class PropAmm {
     this.head = { number: head.number, time: Number(head.timestamp), blockMs: this.head.blockMs }
     if (!this.book.lastBlock || this.mode === 'shadow') this.book.lastBlock = head.number.toString()
     this.timers.push(setInterval(() => this.quoteLoop(), 250))
-    this.timers.push(setInterval(() => void this.flowLoop().then(() => this.ok('flow'), (e) => this.fail('flow', e)), 2_000))
-    this.timers.push(setInterval(() => void this.slowLoop().then(() => this.ok('chain read'), (e) => this.fail('chain read', e)), 10_000))
+    this.timers.push(setInterval(() => this.step('flow', () => this.flowLoop()), 2_000))
+    this.timers.push(setInterval(() => this.step('chain read', () => this.slowLoop()), 10_000))
     this.timers.push(setInterval(() => this.save(), 30_000))
     if (this.stopped) {
       for (const t of this.timers) clearInterval(t)
       this.timers = []
       return
     }
-    void this.slowLoop().then(() => this.ok('chain read'), (e) => this.fail('chain read', e))
+    this.step('chain read', () => this.slowLoop())
     console.log(`[propamm] ${this.mode} on ${NET.name}: ${PROP.symbol}, ±${PROP.halfSpreadBps} bp, push at ${PROP.pushBps} bp, ${this.pools.length} pools watched`)
   }
 
@@ -211,6 +211,34 @@ export class PropAmm {
 
   private ok(what: string) {
     this.errors.delete(what)
+  }
+
+  private running = new Set<string>()
+  private failures = new Map<string, number>()
+  /** Block span of one flow read; halved when the node times out on it, grown back after. */
+  private flowSpan = 2_000n
+
+  /** One run of a timed loop. A run still waiting on a slow node is not joined by another (they
+   *  would only repeat its reads and take the agent's share of the RPC), and a single failed read
+   *  is routine: it is reported once it fails three times in a row. */
+  private step(what: string, run: () => Promise<void>) {
+    if (this.running.has(what)) return
+    this.running.add(what)
+    void run()
+      .then(
+        () => {
+          this.failures.delete(what)
+          if (what === 'flow' && this.flowSpan < 2_000n) this.flowSpan = this.flowSpan * 2n > 2_000n ? 2_000n : this.flowSpan * 2n
+          this.ok(what)
+        },
+        (e) => {
+          const n = (this.failures.get(what) ?? 0) + 1
+          this.failures.set(what, n)
+          if (what === 'flow' && this.flowSpan > 50n) this.flowSpan /= 2n
+          if (n >= 3) this.fail(what, e)
+        },
+      )
+      .finally(() => this.running.delete(what))
   }
 
   // ------------------------------------------------------------------ prices
@@ -378,7 +406,7 @@ export class PropAmm {
     this.skewMs = Number(head.timestamp) * 1000 - Date.now()
     const from = BigInt(this.book.lastBlock) + 1n
     if (from > n) return
-    const to = n - from > 2_000n ? from + 2_000n : n
+    const to = n - from > this.flowSpan ? from + this.flowSpan : n
     // Block times are whole seconds; place each block by its distance from the head instead.
     const timeOf = (b: bigint) => this.head.time * 1000 + 500 - Number(n - b) * this.head.blockMs
 

@@ -92,6 +92,7 @@ export class Taker {
   private inv = { native: 0n, stable: 0n }
   private ready = false
   private ticking = false
+  private slowRunning = false
   private ticks = 0
   private trading = false
   private pauseUntil = 0
@@ -127,7 +128,16 @@ export class Taker {
     // Once a second: the public RPC counts every call, and gaps in this pool last seconds.
     if (this.stopped) return
     this.timers.push(setInterval(() => void this.tick(), 1_000))
-    this.timers.push(setInterval(() => void this.slow().then(() => this.errors.delete('slow'), (e) => this.errors.set('slow', msg(e))), 15_000))
+    this.timers.push(
+      setInterval(() => {
+        // a read still waiting on a slow node is not joined by another
+        if (this.slowRunning) return
+        this.slowRunning = true
+        void this.slow()
+          .then(() => this.errors.delete('slow'), (e) => this.errors.set('slow', msg(e)))
+          .finally(() => (this.slowRunning = false))
+      }, 15_000),
+    )
     this.timers.push(setInterval(() => this.save(), 30_000))
     void this.slow().catch((e) => this.errors.set('slow', msg(e)))
   }

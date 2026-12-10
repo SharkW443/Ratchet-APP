@@ -1,7 +1,7 @@
 // The agent loop: read the chain, score new pools, enter, manage, collect, buy back RATCHET.
 import { BaseError, formatEther, MethodNotFoundRpcError, MethodNotSupportedRpcError, parseEther, type Address } from 'viem'
 import { checkGates, POLICY, rangeHalfWidth, scoreFactors, sizePct, totalScore, upOnlyTopPct, type Gates, type Signals } from '../../src/lib/policy.ts'
-import { ADDR, DEAD, ETH, erc20Abi, pub, treasury, NET } from './chain.ts'
+import { ADDR, DEAD, ETH, erc20Abi, positionManagerAbi, pub, treasury, NET } from './chain.ts'
 import { runChecks, ethBalanceCall } from './checks.ts'
 import { CONFIG } from './config.ts'
 import { activeLiquidityEth, dailyVol, ingest, isDrained, refreshEthUsd, startCursor, windowStats } from './market.ts'
@@ -180,10 +180,11 @@ async function tick() {
     }
     flagRugs()
     const steps: (() => Promise<unknown>)[] = [
+      async () => { if (!reconciled || st.cycle % 30 === 0 || st.reconcile) { await reconcile(); reconciled = true } },
       managePositions,
       sweepLeftovers,
-      async () => { if (!st.paused) await enterPicks() },
-      async () => { if (!st.paused) await evaluatePools() },
+      async () => { if (!st.paused && !st.reconcile) await enterPicks() },
+      async () => { if (!st.paused && !st.reconcile) await evaluatePools() },
       maybeCollect,
       maybeBuyback,
       async () => { if (st.cycle % 20 === 0) await refreshRatchet() },
@@ -847,6 +848,47 @@ async function recentrePick(pos: PosRec, p: PoolRec, t: number, f?: PickFeed) {
   pos.outSince = undefined
   pos.events.push({ t, kind: 'rebalance', text: `Re-centred around ${(o.priceEth * st.ethUsd).toPrecision(4)} USD (${plan.label}).`, tx: o.hashes[0] })
   event({ kind: 'rebalance', title: `Re-centred ${plan.pair}`, detail: `The price was out of the range for ${outMin} min; moved it back around the price.`, tokenId: p.id, positionId: pos.id, tx: o.hashes[0] }, t)
+}
+
+// ---------------------------------------------------------------- reconciliation
+
+/** Live: the PositionManager NFTs the treasury holds must be the ones the books call open. An NFT the
+ *  books do not know (a mint that landed late, books restored from an old copy) or a booked one the
+ *  treasury no longer holds stops new entries until the two agree again; exits keep running. Runs at
+ *  start and every 30 ticks, and every tick while they disagree. A read that fails proves nothing. */
+let reconciled = false
+export async function reconcile() {
+  const st = s()
+  if (!isLive()) { st.reconcile = undefined; return }
+  const me = actor().toLowerCase()
+  const booked = activePositions().flatMap((pos) => pos.nfts.filter((n) => n.filledAt === undefined).map((n) => ({ pos, id: n.tokenId })))
+  let held: bigint
+  try {
+    held = await pub.readContract({ address: ADDR.positionManager, abi: erc20Abi, functionName: 'balanceOf', args: [actor()] })
+  } catch {
+    return
+  }
+  const gone: string[] = []
+  let ours = 0
+  for (const b of booked) {
+    if (!b.id) { gone.push(`an NFT of ${b.pos.id} with no token id`); continue }
+    const owner = await pub.readContract({ address: ADDR.positionManager, abi: positionManagerAbi, functionName: 'ownerOf', args: [BigInt(b.id)] }).then((o) => o.toLowerCase(), (e: Error) => (/revert|NOT_MINTED|nonexistent/i.test(errText(e)) ? 'none' : undefined))
+    if (owner === undefined) return
+    if (owner === me) ours++
+    else gone.push(`#${b.id} (${b.pos.id})`)
+  }
+  const unknown = Number(held) - ours
+  const issues: string[] = []
+  if (unknown > 0) issues.push(`the treasury holds ${unknown} position NFT${unknown > 1 ? 's' : ''} the books do not list`)
+  if (gone.length) issues.push(`the books list ${gone.join(', ')} as open but the treasury does not hold ${gone.length > 1 ? 'them' : 'it'}`)
+  const text = issues.length ? `${issues.join('; ')}. No new positions until the books and the chain agree; exits still run.` : undefined
+  if (text && text !== st.reconcile) {
+    console.error(`[agent] books and chain disagree: ${text}`)
+    event({ kind: 'reject', title: 'Books and chain disagree', detail: text })
+  } else if (!text && st.reconcile) {
+    event({ kind: 'enter', title: 'Books and chain agree again', detail: 'New positions are allowed again.' })
+  }
+  st.reconcile = text
 }
 
 // ---------------------------------------------------------------- fees and buyback

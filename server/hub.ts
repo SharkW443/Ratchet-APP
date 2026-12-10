@@ -225,6 +225,7 @@ export function health() {
       liveBlocked: live?.liveBlocked ?? null,
       leftovers: leftovers.length,
       unsettled: ((live?.unsettled ?? []) as unknown[]).length,
+      reconcile: (live?.reconcile as string | null | undefined) ?? null,
       propamm: (workers.get(c)?.propamm?.error as string | null | undefined) ?? null,
     }
   })
@@ -253,6 +254,7 @@ function problems() {
       if (l.tries >= 3) out.set(`${c}:leftover:${l.symbol}`, `${c}: ${l.symbol} tokens still unsold after ${l.tries} tries (${l.lastError ?? 'no reason'})`)
     for (const u of (live.unsettled ?? []) as { hash: string; label: string; at: number }[])
       out.set(`${c}:unsettled:${u.hash}`, `${c}: ${u.label} (${u.hash}) has no receipt after ${Math.round((Date.now() - u.at) / 60_000)} min; the agent sends nothing until it settles`)
+    if (live.reconcile) out.set(`${c}:reconcile`, `${c}: ${live.reconcile}`)
     if (w?.propamm?.error) out.set(`${c}:propamm`, `${c}: prop AMM error: ${w.propamm.error}`)
   }
   return out

@@ -81,6 +81,11 @@ A deploy restarts the server, which takes about a minute. Three things keep the 
 - `/api/health?strict` is for an uptime monitor (UptimeRobot, Better Stack and the like): it also answers 503 while any agent is stale, refuses live mode, keeps erroring, holds unsold tokens or its prop AMM reports an error. Its `problems` field says which.
 - With `ALERT_WEBHOOK_URL` set, the server posts the same problems to Slack or Discord itself, once each, and says when each clears.
 
+Two guards stop the agent rather than let its books drift from the chain:
+
+- **A transaction with no receipt** (none within 3 minutes) is not taken as unsent. Its hash is kept with the books, and the agent sends nothing else until it lands, reverts, is replaced or is dropped. The outcome goes to the activity feed, and `unsettled` in the health shows it meanwhile. A buyback whose swap has no receipt counts its fees as spent, so they are never spent twice.
+- **Reconciliation.** On the first tick after a start, and every 30 ticks, the agent compares the treasury's PositionManager NFTs with the positions the books list as open. If the treasury holds one the books don't know, or the books list one the treasury no longer holds, the agent opens no new positions until the two agree; exits keep running. Health reports it as `reconcile`.
+
 ### One wallet, three strategies
 
 On each chain the agent, the pool arbitrage and the owner actions sign with the same treasury key, in the same process. They take turns: each holds the agent's lock while it sends, so two transactions never race for one nonce. The prop AMM signs its quotes with its own operator key.

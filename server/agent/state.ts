@@ -175,6 +175,8 @@ export interface AgentState {
   /** Tokens a sale could not sell (an exit, or the sell-back after a failed entry), by pool id.
    *  Every tick retries the ones that are due, waiting longer after each failure. */
   leftovers?: Record<string, Leftover>
+  /** Live: why the treasury's position NFTs and the books disagree; new entries wait while set. */
+  reconcile?: string
   /** Live transactions sent whose receipt never came; nothing else is sent until each settles. */
   unsettled?: { hash: string; label: string; nonce: number; at: number }[]
   seq: number

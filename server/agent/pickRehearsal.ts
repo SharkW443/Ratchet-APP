@@ -147,13 +147,14 @@ await fork('hardhat_setBalance', [treasury.address, toHex(10n * 10n ** 18n)])
 // the best pick the site lists for this chain, with its re-centre wait cut to 5 s
 const site = (await (await fetch(`${SITE}/api/pools/picks?chain=${CHAIN}`)).json()) as { picks: Record<string, unknown>[] }
 const feeds = site.picks.filter((x) => x.chain === CHAIN).map((x) => toFeed(x)).filter((f) => !!f)
-const pick = feeds.filter((f) => f.verdict === 'provide' && f.confidence === 'high' && f.spec?.width).sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0]
+// PICK=KNTQ rehearses that pair when the agent would take it; otherwise the best-scored pick
+const pick = feeds.filter((f) => f.verdict === 'provide' && f.confidence === 'high' && f.spec?.width && (!process.env.PICK || f.pair.toUpperCase().includes(process.env.PICK.toUpperCase()))).sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0]
 if (!pick) throw new Error(`no pick on ${CHAIN} the agent would take: ${feeds.map((f) => `${f.pair} ${f.verdict}/${f.confidence}`).join(', ')}`)
 pick.spec = { ...pick.spec!, rebalanceAfterSec: 5 }
 console.log(`pick: ${pick.pair} ${pick.poolId.slice(0, 10)} · ${pick.spec.label.replace(/after .*? out/, 'after 5 s out')} · score ${pick.score?.toFixed(3)}`)
 
 const agentMod = await import('./agent.ts')
-const { agent, setPicks, startAgent } = agentMod
+const { agent, reconcile, setPicks, startAgent } = agentMod
 setPicks([pick])
 await startAgent()
 
@@ -217,6 +218,8 @@ if (!PAPER) {
   const spare = await tok(treasury.address)
   console.log(`  books: spare ${pos.spareTokens} fee ${pos.feeTokens} in LP ${pos.base.tokens} · wallet ${spare}`)
   check(spare <= BigInt(pos.spareTokens) + BigInt(pos.feeTokens) && BigInt(pos.spareTokens) + BigInt(pos.feeTokens) - spare < 10n, `${pick.symbol} in the wallet matches the books to a few wei (${spare})`)
+  await reconcile()
+  check(!agent.s.reconcile, `the treasury's position NFTs match the books (${agent.s.reconcile ?? 'agree'})`)
 }
 
 // 3. the pick turns to avoid: the agent leaves

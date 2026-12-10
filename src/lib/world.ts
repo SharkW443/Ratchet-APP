@@ -209,6 +209,7 @@ export interface LiveInfo {
   /** Tokens the agent could not sell yet and keeps trying to (see sweepLeftovers in server/agent/agent.ts). */
   leftovers?: { symbol: string; since: number; tries: number; lastError: string | null }[]
   unsettled?: { hash: string; label: string; at: number }[]
+  reconcile?: string | null
   cursor: string
   watching: number
 }

@@ -169,8 +169,9 @@ export async function approvalTxs(token: Address, owner: Address): Promise<Tx[]>
 
 // ---------- reads ----------
 
-export async function quoteExactIn(key: PoolKey, zeroForOne: boolean, amountIn: bigint): Promise<bigint> {
+export async function quoteExactIn(key: PoolKey, zeroForOne: boolean, amountIn: bigint, blockNumber?: bigint): Promise<bigint> {
   const { result } = await pub.simulateContract({
+    blockNumber,
     address: ADDR.v4Quoter,
     abi: quoterAbi,
     functionName: 'quoteExactInputSingle',
@@ -179,10 +180,10 @@ export async function quoteExactIn(key: PoolKey, zeroForOne: boolean, amountIn: 
   return result[0]
 }
 
-export async function slot0(id: Hex) {
+export async function slot0(id: Hex, blockNumber?: bigint) {
   const [s, L] = await Promise.all([
-    pub.readContract({ address: ADDR.stateView, abi: stateViewAbi, functionName: 'getSlot0', args: [id] }),
-    pub.readContract({ address: ADDR.stateView, abi: stateViewAbi, functionName: 'getLiquidity', args: [id] }),
+    pub.readContract({ address: ADDR.stateView, abi: stateViewAbi, functionName: 'getSlot0', args: [id], blockNumber }),
+    pub.readContract({ address: ADDR.stateView, abi: stateViewAbi, functionName: 'getLiquidity', args: [id], blockNumber }),
   ])
   return { sqrtP: s[0], tick: s[1], lpFee: s[3], liquidity: L }
 }
@@ -192,7 +193,8 @@ export async function slot0(id: Hex) {
 export interface SimCall { status: boolean; returnData: Hex; logs: { address: Address; topics: Hex[]; data: Hex }[]; gasUsed: bigint; error?: string }
 
 /** Run txs in order on current state, as `from`. State carries over between calls. */
-export async function simulate(from: Address, txs: Tx[], overrides: Record<string, { balance?: bigint }> = {}, client: { request: typeof pub.request } = pub): Promise<SimCall[]> {
+/** `block` pins the simulation to one block (tests that must see the same state twice); default latest. */
+export async function simulate(from: Address, txs: Tx[], overrides: Record<string, { balance?: bigint }> = {}, client: { request: typeof pub.request } = pub, block?: bigint): Promise<SimCall[]> {
   const stateOverrides: Record<string, { balance?: Hex }> = {}
   for (const [a, o] of Object.entries(overrides)) stateOverrides[a] = { balance: o.balance !== undefined ? toHex(o.balance) : undefined }
   const res = (await client.request({
@@ -200,7 +202,7 @@ export async function simulate(from: Address, txs: Tx[], overrides: Record<strin
     params: [{
       blockStateCalls: [{ stateOverrides, calls: txs.map((t) => ({ from, to: t.to, data: t.data, value: toHex(t.value) })) }],
       validation: false,
-    }, 'latest'] as never,
+    }, block !== undefined ? toHex(block) : 'latest'] as never,
   })) as unknown as { calls: { status: Hex; returnData: Hex; logs: SimCall['logs']; gasUsed: Hex; error?: { message: string; data?: Hex } }[] }[]
   return res[0].calls.map((c) => ({
     status: c.status === '0x1',

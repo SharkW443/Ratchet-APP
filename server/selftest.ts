@@ -102,16 +102,20 @@ async function lifecycle(key: PoolKey) {
     pub.readContract({ address: token, abi: erc20Abi, functionName: 'symbol' }),
     pub.readContract({ address: token, abi: erc20Abi, functionName: 'decimals' }),
   ])
-  const s0 = await slot0(id)
+  // Every read and simulation below is pinned to one block: the price, the quote, the next NFT id
+  // and the simulations see the same state, however fast the chain moves in between.
+  const at = await pub.getBlockNumber()
+  const s0 = await slot0(id, at)
   const price = priceFromSqrt(s0.sqrtP, decimals)
   console.log(`${symbol}: ${price.toExponential(4)} ${NET.native}, tick ${s0.tick}, fee ${key.fee}, spacing ${key.tickSpacing}`)
+  const sim = (txs: Parameters<typeof simulate>[1]) => simulate(ME, txs, { [ME]: { balance: parseEther('5') } }, pub, at)
 
   // 1. buy
   const SIZE = NET.native === 'ETH' ? '0.01' : '0.25'
   const ethIn = parseEther(SIZE)
-  const quoted = await quoteExactIn(key, true, ethIn)
+  const quoted = await quoteExactIn(key, true, ethIn, at)
   const buy = swapTx(key, true, ethIn, slippageMin(quoted))
-  const r1 = await simulate(ME, [buy, balanceOfCall(token, ME)], { [ME]: { balance: parseEther('5') } })
+  const r1 = await sim([buy, balanceOfCall(token, ME)])
   check(`buy ${SIZE} ${NET.native}`, r1[0])
   const bought = BigInt(r1[1].returnData)
   console.log(`     quoted ${quoted}, received ${bought} ${symbol}`)
@@ -134,12 +138,14 @@ async function lifecycle(key: PoolKey) {
   const Lr = (liquidityForAmounts(s0.sqrtP, lo, hi, ethSide, half) * 99n) / 100n
   const need = amountsFor(s0.sqrtP, lo, hi, Lr)
   const approvals = await approvalTxs(token, ME)
-  const next = await pub.readContract({ address: ADDR.positionManager, abi: positionManagerAbi, functionName: 'nextTokenId' })
+  const next = await pub.readContract({ address: ADDR.positionManager, abi: positionManagerAbi, functionName: 'nextTokenId', blockNumber: at })
   const ids = [0n, 1n, 2n, 3n, 4n].map((i) => next + i)
   const mintAll = mintTx(key, [...mints, { tickLower: lo, tickUpper: hi, liquidity: Lr, amount0Max: need[0] + need[0] / 50n, amount1Max: half }], ME)
   const collect = collectTx(key, ids, ME)
   const burn = burnTx(key, ids.map((tokenId) => ({ tokenId, amount0Min: 0n, amount1Min: 0n })), ME)
-  const r2 = await simulate(ME, [buy, ...approvals, mintAll, collect, burn, balanceOfCall(token, ME)], { [ME]: { balance: parseEther('5') } })
+  // 3. sell back, in the same simulation
+  const sell = swapTx(key, false, bought / 2n, 0n)
+  const r2 = await sim([buy, ...approvals, mintAll, collect, burn, balanceOfCall(token, ME), sell])
   check('buy', r2[0])
   approvals.forEach((t, i) => check(t.label, r2[1 + i]))
   const mi = 1 + approvals.length
@@ -154,13 +160,8 @@ async function lifecycle(key: PoolKey) {
   const after = BigInt(r2[mi + 3].returnData)
   console.log(`     tokens back in wallet after burn: ${after} (bought ${bought})`)
 
-  // 3. sell everything back
-  const sellQuote = await quoteExactIn(key, false, bought).catch(() => 0n)
-  // the pool trades between simulations (0.1s blocks) and a launch token can move several percent in
-  // between: the rerun's buy may bring fewer tokens, so sell half of what the first run got back
-  const sell = swapTx(key, false, after / 2n, 0n)
-  const r3 = await simulate(ME, [buy, ...approvals, mintAll, burn, sell], { [ME]: { balance: parseEther('5') } })
-  check(`sell back to ${NET.native}`, r3[r3.length - 1])
+  check(`sell back to ${NET.native}`, r2[mi + 4])
+  const sellQuote = await quoteExactIn(key, false, bought, at).catch(() => 0n)
   const bal = await pub.getBalance({ address: ME })
   console.log(`     sell quote for the full buy: ${formatEther(sellQuote)} ${NET.native}; wallet balance unchanged on chain: ${formatEther(bal)} ${NET.native}`)
 }

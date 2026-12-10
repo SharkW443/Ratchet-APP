@@ -296,7 +296,8 @@ export class Fleet {
     const p = b.pos!
     const meta = this.svc.dir.meta(p.poolId) ?? p.meta
     if (!meta) throw new Error('the pool is no longer listed')
-    const days = Math.min(14, Math.max(1, Math.ceil((Date.now() / 1000 - p.t0) / 86_400 + 0.05)))
+    // a day more than the position's age, so the swap that set the entry price is in the series
+    const days = Math.min(14, Math.ceil((Date.now() / 1000 - p.t0) / 86_400) + 1)
     const series = await this.svc.hist.get(meta, days, MARK_MS)
     const qUsd = this.svc.dir.usd(p.info.quoteIs1 ? meta.t1 : meta.t0) ?? p.quoteUsd
     const r = run(series, p.info, p.spec, p.t0, Math.floor(Date.now() / 1000), p.depositQ, p.gasUsd / p.quoteUsd)

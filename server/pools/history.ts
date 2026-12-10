@@ -15,6 +15,20 @@ export interface Loaded extends Series {
 }
 
 const MAX_SWAPS = 2_000_000
+
+/** The swaps of the last `days` of a longer series (the same object when it is no longer). */
+function lastDays(x: Loaded, days: number): Loaded {
+  if (x.days <= days || !x.t.length) return x
+  const cut = Math.floor((x.loadedAt || Date.now()) / 1000) - days * 86_400
+  let lo = 0
+  let hi = x.t.length
+  while (lo < hi) {
+    const m = (lo + hi) >> 1
+    if (x.t[m] < cut) lo = m + 1
+    else hi = m
+  }
+  return { ...x, days, t: x.t.slice(lo), s: x.s.slice(lo), L: x.L.slice(lo), f0: x.f0.slice(lo), f1: x.f1.slice(lo) }
+}
 const clock = new BlockClock()
 
 export class Histories {
@@ -34,16 +48,17 @@ export class Histories {
     return c
   }
 
-  /** The pool's swaps over the last `days`, from cache when fresh enough. Loads run one at a time. */
+  /** The pool's swaps over the last `days` (no more), from cache when fresh enough. Loads run one at a time. */
   get(meta: PoolMeta, days: number, maxAgeMs = 5 * 60_000): Promise<Loaded> {
     // never shrink a cached window: a short read (a fleet mark, a 3-day search) topping up a pool
     // the picks read over 7 days would otherwise drop the older swaps and force a full reload
-    days = Math.max(days, this.cache.get(meta.id)?.days ?? 0)
-    const hit = this.cached(meta.id, days, maxAgeMs)
-    if (hit) return Promise.resolve(hit)
-    const job = this.chain.then(() => this.cached(meta.id, days, maxAgeMs) ?? this.load(meta, days))
+    const keep = Math.max(days, this.cache.get(meta.id)?.days ?? 0)
+    const hit = this.cached(meta.id, keep, maxAgeMs)
+    if (hit) return Promise.resolve(lastDays(hit, days))
+    const job = this.chain.then(() => this.cached(meta.id, keep, maxAgeMs) ?? this.load(meta, keep))
     this.chain = job.catch(() => undefined)
-    return job
+    // a 3-day replay must not quietly run over the 7 days kept for the picks
+    return job.then((x) => lastDays(x, days))
   }
 
   private async load(meta: PoolMeta, days: number): Promise<Loaded> {

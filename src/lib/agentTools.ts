@@ -2,7 +2,7 @@
 // Every tool is read-only.
 
 import type { Pick, PoolRow, StrategyAnswer } from './pools'
-import type { IndexDetail, IndexSummary, LaunchpadChain } from './indexes'
+import { INDEX_KEY, indexKey, type IndexDetail, type IndexSummary, type LaunchpadChain } from './indexes'
 import type { AgentToolName } from './agentSpec'
 import { CHAINS, getChain } from './chains'
 import { FACTORS, GATES, POLICY } from './policy'
@@ -321,7 +321,7 @@ function reportBrief(a: StrategyAnswer) {
 function indexBrief(x: IndexSummary) {
   return {
     chain: x.chain,
-    index_id: x.id,
+    index_id: indexKey(x),
     symbol: x.symbol,
     name: x.name,
     about_by_creator: x.about || undefined,
@@ -335,7 +335,7 @@ function indexBrief(x: IndexSummary) {
     fee_split_pct: { ratchet_treasury: x.split.protocolPct, holders: r4(x.split.holdersPct), creator: r4(x.split.creatorPct) },
     holders: x.holders,
     launched_at: new Date(x.launchedAt).toISOString(),
-    page: `#/indexes/${x.chain}/${x.id}`,
+    page: `#/indexes/${x.chain}/${indexKey(x)}`,
   }
 }
 
@@ -389,7 +389,8 @@ export async function runAsyncTool(name: string, input: Record<string, unknown>)
       })
     }
     case 'get_index': {
-      const id = Math.floor(Number(input.index_id))
+      const id = String(input.index_id ?? '').trim()
+      if (!INDEX_KEY.test(id)) return JSON.stringify({ error: 'index_id must be the index_id from list_indexes, such as "0" or "v1-0"' })
       const x: IndexDetail = await getJson(`./api/indexes/index?chain=${encodeURIComponent(chain)}&id=${id}`)
       return JSON.stringify({
         ...indexBrief(x),

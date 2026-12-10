@@ -8,7 +8,7 @@ import { Empty, toast } from '../components/ui'
 import { getChain, type ChainId } from '../lib/chains'
 import { fmtNum, fmtPrice, fmtUsd, shortAddr, timeAgo } from '../lib/format'
 import { quoteTrade } from '../lib/indexMath'
-import { TOKEN_DECIMALS, poolState, type IndexAccount, type IndexDetail, type IndexPool } from '../lib/indexes'
+import { INDEX_KEY, TOKEN_DECIMALS, indexKey, onFirstLauncher, poolState, type IndexAccount, type IndexDetail, type IndexPool } from '../lib/indexes'
 import { claimCreatorTx, claimTx, tradeTx, type PoolKey } from '../lib/indexTx'
 import { approvals, balance } from '../lib/lp'
 import { signedPct, usePoolsApi } from '../lib/pools'
@@ -21,7 +21,7 @@ const human = (raw: bigint | string, decimals: number) => Number(BigInt(raw)) / 
 
 export function IndexPage() {
   const { chain, id } = useParams()
-  const url = chain && id && /^\d+$/.test(id) ? `./api/indexes/index?chain=${chain}&id=${id}` : null
+  const url = chain && id && INDEX_KEY.test(id) ? `./api/indexes/index?chain=${chain}&id=${id}` : null
   const { data: x, error } = usePoolsApi<IndexDetail>(url, 15_000)
   if (!url) return <Empty title="No such index" />
   if (!x) return error ? <Empty title="This index is not available">{error}</Empty> : <Empty title="Loading the index…" />
@@ -31,7 +31,7 @@ export function IndexPage() {
       <Link to="/indexes" className="mb-4 inline-flex items-center gap-1.5 text-[13px] text-muted hover:text-ink">
         <ArrowLeft size={14} /> All indexes
       </Link>
-      <PageHead eyebrow={`Index #${x.id} · ${ch.name}`} title={<>${x.symbol} <span className="text-muted">· {x.name}</span></>}>
+      <PageHead eyebrow={`Index #${x.id}${onFirstLauncher(x) ? ' · first launchpad' : ''} · ${ch.name}`} title={<>${x.symbol} <span className="text-muted">· {x.name}</span></>}>
         {x.about || `An index of ${x.pools.map((p) => p.asset.symbol).join(', ')}.`}
       </PageHead>
       <div className="mb-6 max-w-[560px]">
@@ -292,7 +292,7 @@ function Rewards({ x }: { x: IndexDetail }) {
   const load = useCallback(async () => {
     if (!owner) return
     try {
-      const res = await fetch(`./api/indexes/account?chain=${x.chain}&id=${x.id}&account=${owner}`, { cache: 'no-store' })
+      const res = await fetch(`./api/indexes/account?chain=${x.chain}&id=${indexKey(x)}&account=${owner}`, { cache: 'no-store' })
       const body = await res.json()
       if (!res.ok) throw new Error(body?.error ?? `The server answered ${res.status}`)
       setAcct(body as IndexAccount)
@@ -300,7 +300,7 @@ function Rewards({ x }: { x: IndexDetail }) {
     } catch (e) {
       setErr((e as Error).message)
     }
-  }, [owner, x.chain, x.id])
+  }, [owner, x.chain, x.id, x.key])
   useEffect(() => {
     void load()
     const t = setInterval(() => void load(), 20_000)

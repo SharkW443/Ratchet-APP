@@ -35,7 +35,13 @@ export interface IndexPool {
 
 export interface IndexSummary {
   chain: ChainId
+  /** The index number on its launcher. */
   id: number
+  /** What the site and the chat call it: the number, or v1-<number> for an index on the first
+   *  launcher once a newer one is live. */
+  key?: string
+  /** The launcher (Uniswap v4 hook) it trades through and claims from. */
+  launcher?: string
   token: string
   name: string
   symbol: string
@@ -74,7 +80,11 @@ export interface LaunchpadChain {
   terms?: { feePct: number; protocolPct: number; creationFee: string; paused: boolean }
   assets?: IndexAsset[]
   indexes: IndexSummary[]
+  /** Earlier launchers still read for their indexes (none launch there any more). */
+  earlier?: { launcher: string; ready?: boolean; lastError?: string | null }[]
 }
+
+export { INDEX_KEY, indexKey, onFirstLauncher, parseIndexKey } from './indexKey'
 
 export interface IndexAccount {
   balance: string

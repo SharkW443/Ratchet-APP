@@ -4,7 +4,7 @@ import { ChainBadge, PageHead, Tag } from '../components/kit'
 import { Empty } from '../components/ui'
 import { getChain } from '../lib/chains'
 import { fmtPrice, fmtUsd, timeAgo } from '../lib/format'
-import type { IndexSummary, LaunchpadChain } from '../lib/indexes'
+import { indexKey, type IndexSummary, type LaunchpadChain } from '../lib/indexes'
 import { signedPct, usePoolsApi } from '../lib/pools'
 
 export function Indexes() {
@@ -40,7 +40,7 @@ export function Indexes() {
         ) : (
           <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
             {list.map((x) => (
-              <IndexCard key={`${x.chain}-${x.id}`} x={x} />
+              <IndexCard key={`${x.chain}-${indexKey(x)}`} x={x} />
             ))}
           </div>
         )}
@@ -76,7 +76,7 @@ export function Weights({ x }: { x: Pick<IndexSummary, 'pools'> }) {
 
 function IndexCard({ x }: { x: IndexSummary }) {
   return (
-    <Link to={`/indexes/${x.chain}/${x.id}`} className="panel group flex flex-col p-5 transition-colors hover:border-line-2">
+    <Link to={`/indexes/${x.chain}/${indexKey(x)}`} className="panel group flex flex-col p-5 transition-colors hover:border-line-2">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="truncate font-display text-[26px] leading-none">${x.symbol}</p>

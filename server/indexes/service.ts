@@ -3,7 +3,9 @@
 // Runs inside that chain's pool finder (server/pools/worker.ts), which prices the assets.
 // Sends nothing and holds no keys. The launcher is INDEX_LAUNCHER_<CHAIN> if set, else the one this
 // server deployed, else the treasury's planned launcher address once it has code. Until then it
-// answers "not deployed" and checks again every minute.
+// answers "not deployed" and checks again every minute. A second reader, given a fixed launcher and
+// a tag, keeps showing the indexes of an earlier launcher after a new one is deployed: their keys
+// carry the tag (v1-0), so they never clash with the new launcher's numbers.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { decodeEventLog, isAddress, parseAbi, type Address, type Hex, type Log } from 'viem'
@@ -84,19 +86,30 @@ export class IndexService {
   private byToken = new Map<string, number>()
   private terms = { feeBps: 100, protocolBps: 3000, creationFee: '0', paused: false, treasury: '' }
   private head = { block: 0n, at: 0, blockTime: 1 }
-  private file: string
+  private dir: string
+  private file = ''
   private stopped = false
   private timer?: NodeJS.Timeout
   private step = 50_000n
   status = { ready: false, lastError: null as string | null }
 
   private pools: PoolService
+  /** A launcher to read whatever the settings say (an earlier one, kept on the site). */
+  private fixed: Address | null
+  /** Put before every index number in keys: '' for the current launcher, 'v1-' for the first. */
+  readonly tag: string
 
-  constructor(pools: PoolService) {
+  constructor(pools: PoolService, opts: { launcher?: string; tag?: string } = {}) {
     this.pools = pools
-    const dir = join(CONFIG.dataDir, 'indexes')
-    mkdirSync(dir, { recursive: true })
-    this.file = join(dir, `${CONFIG.chain}.json`)
+    this.fixed = opts.launcher && isAddress(opts.launcher) ? (opts.launcher.toLowerCase() as Address) : null
+    this.tag = opts.tag ?? ''
+    this.dir = join(CONFIG.dataDir, 'indexes')
+    mkdirSync(this.dir, { recursive: true })
+  }
+
+  /** The key the site and the chat use for an index of this launcher. */
+  key(id: number) {
+    return `${this.tag}${id}`
   }
 
   async start() {
@@ -106,7 +119,9 @@ export class IndexService {
       this.timer = setTimeout(() => void this.start(), 60_000)
       return
     }
-    console.log(`[indexes] ${CONFIG.chain}: reading the launcher at ${this.launcher}`)
+    console.log(`[indexes] ${CONFIG.chain}: reading the launcher at ${this.launcher}${this.tag ? ` (${this.tag.replace(/-$/, '')})` : ''}`)
+    // one file per launcher, so two readers never write over each other
+    this.file = join(this.dir, `${CONFIG.chain}-${this.launcher.slice(2, 10)}.json`)
     this.restore()
     // the block time, to date logs without asking for every block
     const head = await pub.getBlock()
@@ -124,6 +139,10 @@ export class IndexService {
 
   /** Where the launcher is, if it is deployed. */
   private async find(): Promise<Address | null> {
+    if (this.fixed) {
+      const code = await pub.getCode({ address: this.fixed })
+      return code && code !== '0x' ? this.fixed : null
+    }
     const set = env('INDEX_LAUNCHER').toLowerCase()
     if (isAddress(set)) return set as Address
     const d = readDeployed()
@@ -337,6 +356,15 @@ export class IndexService {
         for (const key of Object.keys(rec.feeHours)) if (Number(key) < cut) delete rec.feeHours[key]
         return true
       }
+      case 'HolderShareToCreator': {
+        // a sell's holder share that waited, then found too few holders: the creator's after all
+        const rec = this.indexes.get(Number(a.id))
+        if (!rec) return false
+        const k = Number(a.k)
+        const left = big(rec.feesHolders[k]) - (a.amount as bigint)
+        rec.feesHolders[k] = String(left > 0n ? left : 0n)
+        return true
+      }
       case 'AssetReviewed':
         this.assets.set(String(a.asset).toLowerCase(), Boolean(a.allowed))
         return true
@@ -365,9 +393,14 @@ export class IndexService {
   }
 
   private restore() {
+    // the file of this launcher, else the one file every launcher shared before there were two
+    for (const f of [this.file, join(this.dir, `${CONFIG.chain}.json`)]) if (this.restoreFrom(f)) return
+  }
+
+  private restoreFrom(f: string): boolean {
     try {
-      const s = JSON.parse(readFileSync(this.file, 'utf8')) as Saved
-      if (s.v !== 1 || s.launcher !== this.launcher) return
+      const s = JSON.parse(readFileSync(f, 'utf8')) as Saved
+      if (s.v !== 1 || s.launcher !== this.launcher) return false
       this.block = BigInt(s.block)
       for (const r of s.indexes) {
         this.indexes.set(r.id, r)
@@ -375,8 +408,9 @@ export class IndexService {
       }
       for (const [k, v] of Object.entries(s.assets)) this.assets.set(k, v)
       for (const [t, m] of Object.entries(s.balances)) this.balances.set(t, new Map(Object.entries(m).map(([h, v]) => [h, BigInt(v)])))
+      return true
     } catch {
-      /* nothing saved yet */
+      return false // nothing saved yet
     }
   }
 
@@ -481,6 +515,8 @@ export class IndexService {
     return {
       chain: CONFIG.chain,
       id: rec.id,
+      key: this.key(rec.id),
+      launcher: this.launcher!,
       token: rec.token,
       name: rec.name,
       symbol: rec.symbol,
@@ -528,16 +564,16 @@ export class IndexService {
   async get(id: number) {
     if (!this.launcher) throw new Error('the index launchpad is not deployed on this chain yet')
     const rec = this.indexes.get(id)
-    if (!rec) throw new Error(`no index ${id} on ${CONFIG.chain}`)
+    if (!rec) throw new Error(`no index ${this.key(id)} on ${CONFIG.chain}`)
     const states = await this.poolStates([rec])
-    return { ...this.summarize(rec, states), topHolders: this.holders(rec).top, launcher: this.launcher }
+    return { ...this.summarize(rec, states), topHolders: this.holders(rec).top }
   }
 
   /** What an account holds of an index and the fees it can claim (raw asset units, per pool). */
   async account(id: number, who: string) {
     if (!this.launcher) throw new Error('the index launchpad is not deployed on this chain yet')
     const rec = this.indexes.get(id)
-    if (!rec) throw new Error(`no index ${id} on ${CONFIG.chain}`)
+    if (!rec) throw new Error(`no index ${this.key(id)} on ${CONFIG.chain}`)
     if (!isAddress(who)) throw new Error('account must be an address')
     const res = await pub.multicall({
       contracts: [

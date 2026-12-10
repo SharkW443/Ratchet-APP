@@ -921,7 +921,8 @@ async function maybeCollect() {
   if (ix?.wei) {
     st.feeEth = (BigInt(st.feeEth) + ix.wei).toString()
     event({ kind: 'buyback', title: `Collected ${usd(eth(ix.wei) * st.ethUsd)} of index fees`, detail: "The treasury's share of index trading fees; it burns with the next buyback.", tx: ix.hashes[0] }, t)
-  } else if (ix?.error) {
+  }
+  if (ix?.error) {
     event({ kind: 'buyback', title: 'Collecting index fees failed', detail: ix.error }, t)
   }
 }

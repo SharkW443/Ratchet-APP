@@ -14,6 +14,7 @@ import { adminRefusal, OWNER_ACTIONS, ownerActionsOn } from './adminpolicy.ts'
 import { capacityFor, exitReason, plannedSizeUsd, type ExitIn } from './agent/rules.ts'
 import { sizeForImpact } from './agent/trader.ts'
 import { clientIp } from './clientip.ts'
+import { parseIndexKey } from '../src/lib/indexKey.ts'
 
 let passed = 0
 let failed = 0
@@ -34,6 +35,13 @@ check('one trusted hop: the entry that proxy appended counts, not the caller’s
 check('two trusted hops: the second entry from the right counts', clientIp(req({ 'x-forwarded-for': '6.6.6.6, 203.0.113.7, 10.1.1.1' }), '2') === '203.0.113.7')
 check('fewer entries than trusted hops: the socket counts', clientIp(req({ 'x-forwarded-for': '203.0.113.7' }), '2') === '10.0.0.9')
 check('an unknown setting trusts nothing', clientIp(req(forged), 'yes please') === '10.0.0.9')
+
+// ---------------------------------------------------------------- index keys (two launchers)
+
+const key = (v: unknown) => JSON.stringify(parseIndexKey(v))
+check('index key 3 is index 3 on the current launcher', key('3') === '{"first":false,"id":3}')
+check('index key v1-0 is index 0 on the first launcher', key('v1-0') === '{"first":true,"id":0}')
+check('index keys that are not a number or v1-<number> are refused', ['', 'abc', '-1', '1.5', 'v2-0', 'v1-', 'v1-x', '1e3', '0x1', '1234567890'].every((v) => parseIndexKey(v) === null))
 
 // ---------------------------------------------------------------- admin second step
 

@@ -22,6 +22,11 @@ const FIRST: Record<string, Deployed> = {
   elysium: { launcher: '0xdff1392ec5ea2fe39bd6cbaed7ed1934647e6acc', factory: '', block: '', txs: [], at: 0 },
 }
 
+/** The first launcher on this chain, which stays on the site (read only) once a new one is live. */
+export function firstLauncher(): string | null {
+  return FIRST[CONFIG.chain]?.launcher ?? null
+}
+
 export function readDeployed(): Deployed | null {
   try {
     return JSON.parse(readFileSync(file(), 'utf8')) as Deployed

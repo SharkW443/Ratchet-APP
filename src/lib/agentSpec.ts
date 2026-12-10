@@ -136,7 +136,7 @@ export const AGENT_TOOLS = [
     description: 'One index in full: its pools (asset, weight, token price in that pool, asset paid in, tokens left), fee split, fees earned since launch and by holders, top holders, contract addresses and launch time.',
     input_schema: obj({
       chain: { type: 'string', enum: ['robinhood', 'elysium'] },
-      index_id: { type: 'integer', description: 'The index number from list_indexes.' },
+      index_id: { type: 'string', description: 'The index_id from list_indexes, such as "0", or "v1-0" for an index on the first launchpad.' },
     }),
     strict: true,
   },

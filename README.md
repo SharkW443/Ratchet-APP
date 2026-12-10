@@ -102,7 +102,9 @@ A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIU
 | `AGENT_MODE` | | `paper` | `live` to sign and send transactions. |
 | `AGENT_CHAINS` | | `robinhood,elysium` | Which chains to run. |
 | `ANTHROPIC_API_KEY` | recommended | — | Turns on the entry review and the chat. |
-| `ADMIN_TOKEN` | recommended | — | Bearer token for `/api/admin` (16 characters minimum). Without it, admin is off. |
+| `ADMIN_TOKEN` | recommended | — | Bearer token for `/api/admin` (16 characters minimum). Without it, admin is off. Wrong tokens are slowed down after 20 tries in 10 minutes from one address; the right token is never locked out. |
+| `ADMIN_OWNER_ACTIONS` | | off | `on` lets the admin token *send* owner actions (below). Set it only while you need one, then remove it. |
+| `TRUST_PROXY` | | `railway` on Railway, else `none` | Where per-IP limits read the caller's address: `railway` uses the X-Real-IP the edge sets (it overwrites a caller's own value); a number N trusts N proxies appending to X-Forwarded-For; `none` uses the connection. |
 | `ALERT_WEBHOOK_URL` | recommended | — | A Slack or Discord incoming webhook. The server posts when an agent goes stale or refuses live mode (at once), when an agent error, a prop AMM error or unsold tokens last 3 minutes, and again when each clears. |
 | `MAX_TOTAL_USD` | | `2000` per chain | Most the LP agent keeps in positions on a chain. The prop AMM and the pool arbitrage have their own limits (`PROPAMM_AUTO_FUND_USD`, `PROPAMM_TAKER_MAX_TRADE_USD`, the loss limits; see docs/PROPAMM.md). |
 | `MAX_POSITION_USD` | | `250` | Hard cap per position. |
@@ -117,6 +119,9 @@ A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIU
 | `GAS_RESERVE` | | `0.002` ETH / `0.05` HYPE | Gas coin always left in the wallet. |
 | `MAX_SLIPPAGE_PCT` | | `3` | Slippage bound on every swap. |
 | `BUYBACK_MIN_ETH` / `BUYBACK_EVERY_HOURS` | | `0.002` / `4` | Buyback threshold and cadence. |
+| `BUYBACK_SLIPPAGE_PCT` | | `1` | A buyback reverts if it would get this much less than its quote. |
+| `BUYBACK_MAX_IMPACT_PCT` | | `1` | Each buyback is cut to move the $RATCHET price at most this much; the rest waits 15 minutes for the next one. |
+| `BUYBACK_MAX_SPIKE_PCT` | | `10` | No buyback while $RATCHET is this much above the median of its last six hourly prices; it tries again in 15 minutes. |
 | `ENABLE_RANGE` | | `true` | `false` restricts the agent to up-only launch entries. |
 | `AGENT_PICKS` | | on | `off` stops new positions in the Ratchet Picks; open ones are still managed. |
 | `BACKFILL_HOURS` | | `6` | How far back to read on the first start. |
@@ -130,6 +135,8 @@ A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIU
 ### Admin
 
 All of these need `ADMIN_TOKEN`. Without `"chain"`, an action applies to every chain.
+
+**Owner actions need a second step.** The actions that change what a contract allows or who runs it, or spend treasury money on something new (`indexDeploy`, `indexAsset`, `indexTerms`, `indexLaunch`, `propammDeploy`, `propammFund`, `propammLimits`, `propammSetOperator`) only return their simulated plan with the token alone. Sending one (`"send": true`) also needs `ADMIN_OWNER_ACTIONS=on` in the deployment's variables, which only someone with access to the hosting account can set. The brakes stay on the token alone: pause, resume, `exitAll`, `stopAll`, the prop AMM's pause and withdrawals, and pausing index launches. They only ever stop things or move money back to the treasury.
 
 Pause new entries; exits and fees keep running:
 
@@ -223,10 +230,18 @@ npm run dev
 CHAIN=elysium npm run selftest
 ```
 
-CI (`.github/workflows/ci.yml`) runs on every push: the type-check, the build, the strategy replay tests, a check that the contracts still compile to the committed bytecode (the deployed hooks' addresses depend on it), and the chain simulations (agent lifecycle on both chains, the prop AMM hook, the index launchpad). The simulations use public RPCs and sign nothing.
+CI (`.github/workflows/ci.yml`) runs on every push: the type-check, the build, the unit tests, the site smoke test, the strategy replay tests, a check that the contracts still compile to the committed bytecode (the deployed hooks' addresses depend on it), and the chain simulations (agent lifecycle on both chains, the prop AMM hook, the index launchpad). The simulations use public RPCs and sign nothing.
 
 ```bash
 npm run typecheck
+```
+
+```bash
+npm run unit-test
+```
+
+```bash
+npm run build && npm run smoke-test
 ```
 
 ```bash
@@ -239,6 +254,8 @@ CHAIN=elysium npm run index-test
 
 - `npm run server` starts both chain agents and the API on port 8787, in paper mode unless `AGENT_MODE=live`. It serves `dist/` after `npm run build`.
 - `npm run dev` runs the dashboard with Vite and proxies `/api` to the server.
+- `npm run unit-test` checks the agent's decisions with no chain (gates, score, sizing, every exit trigger), the buyback's size limit, which caller address the rate limits trust, which admin actions need the second step, and on a server it starts itself, that wrong admin tokens never lock out the right one.
+- `npm run smoke-test` opens the built site in headless Chromium with no agents running: every page on a desktop and a phone screen, no script errors, nothing wider than the screen, and the app pages held behind "coming soon" until it opens. It uses the `playwright` dev dependency; run `npx playwright install chromium` once first.
 - `npm run pools-test` checks the range replay against made-up swaps with known answers.
 - `npm run index-test` runs the index launchpad contracts against the chain's real Uniswap v4 in `eth_simulateV1` (no signing): launch, trades in all directions, fee shares, claims and guards. `npm run index-compile` rebuilds them.
 - `npm run selftest` finds an active pool on mainnet and simulates the full cycle on current state, without signing anything: buy, approvals, rungs and a range, collect, close and sell. Use `CHAIN=robinhood` or `CHAIN=elysium` to pick the chain. Both passed on mainnet state before this release.

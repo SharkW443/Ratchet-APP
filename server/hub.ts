@@ -3,6 +3,7 @@
 import { fork, type ChildProcess } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { toFeed } from './agent/pickFeed.ts'
+import { adminRefusal } from './adminpolicy.ts'
 
 type Obj = Record<string, any>
 export type ChainKey = 'robinhood' | 'elysium'
@@ -174,6 +175,8 @@ export function stopAgents(ms = 36_000): Promise<void> {
 
 /** Run an admin action on one chain, or on every chain when none is given. */
 export async function adminAction(action: string, chain?: string, args: Record<string, unknown> = {}) {
+  const refused = adminRefusal(action, args)
+  if (refused) throw new Error(refused)
   const targets = chain ? [workers.get(chain as ChainKey)].filter(Boolean) : [...workers.values()]
   if (!targets.length) throw new Error(`unknown chain ${chain}; running: ${CHAINS.join(', ')}`)
   if ((action === 'feesSent' || action === 'feesArrived') && !chain) throw new Error('name the chain for fee transfers')

@@ -479,17 +479,39 @@ export async function sellTokens(key: PoolKey, amount: bigint, paperEth: bigint)
   return { ok: true, eth: after - before + r.gasWei, hashes: r.hashes, gasWei: r.gasWei }
 }
 
-/** Buy RATCHET with ETH and send it straight to the dead address in the same transaction. */
-export async function buyAndBurn(key: PoolKey, ratchet: Address, ethIn: bigint, paperEth: bigint): Promise<{ ok: boolean; error?: string; burned: bigint; hashes: string[] }> {
+/** The most of `maxIn` that moves the price at most `maxImpactBps`, judged against the price a
+ *  thousandth of it gets (the pool fee is in both, so only the price move counts). Halves until it
+ *  fits; never below a thousandth. */
+export async function sizeForImpact(quote: (amountIn: bigint) => Promise<bigint>, maxIn: bigint, maxImpactBps: number): Promise<{ amountIn: bigint; out: bigint }> {
+  const probe = maxIn / 1000n > 0n ? maxIn / 1000n : 1n
+  const probeOut = await quote(probe)
+  let amountIn = maxIn
+  let out = await quote(amountIn)
+  for (let i = 0; i < 12 && amountIn > probe; i++) {
+    const atProbePrice = (probeOut * amountIn) / probe
+    if (out * 10_000n >= atProbePrice * BigInt(10_000 - maxImpactBps)) break
+    amountIn = amountIn / 2n > probe ? amountIn / 2n : probe
+    out = await quote(amountIn)
+  }
+  return { amountIn, out }
+}
+
+/** Buy RATCHET with up to `maxIn` ETH and send it straight to the dead address in the same
+ *  transaction. The size is cut to keep the price move within BUYBACK_MAX_IMPACT_PCT, and the swap
+ *  reverts below BUYBACK_SLIPPAGE_PCT under the quote. `spent` is what it used; the rest stays. */
+export async function buyAndBurn(key: PoolKey, ratchet: Address, maxIn: bigint, paperEth: bigint): Promise<{ ok: boolean; error?: string; burned: bigint; spent: bigint; hashes: string[] }> {
   const zeroForOne = key.currency1.toLowerCase() === ratchet.toLowerCase()
   const wrapFirst = (zeroForOne ? key.currency0 : key.currency1).toLowerCase() === ADDR.weth.toLowerCase()
-  const q = await quoteExactIn(key, zeroForOne, ethIn)
+  const impactBps = Math.max(1, Math.round(CONFIG.buybackMaxImpactPct * 100))
+  const { amountIn, out: q } = await sizeForImpact((x) => quoteExactIn(key, zeroForOne, x), maxIn, impactBps)
+  const minOut = (q * BigInt(10_000 - Math.max(1, Math.round(CONFIG.buybackSlippagePct * 100)))) / 10_000n
   const ex = new Exec(paperEth)
   const before = await tokenBalance(ratchet, DEAD)
-  const r = await ex.step([swapTx(key, zeroForOne, ethIn, slippageMin(q), { recipient: DEAD, wrapFirst })], [balanceOfCall(ratchet, DEAD)])
-  if (!r.ok) return { ok: false, error: r.error, burned: 0n, hashes: r.hashes }
+  const r = await ex.step([swapTx(key, zeroForOne, amountIn, minOut, { recipient: DEAD, wrapFirst })], [balanceOfCall(ratchet, DEAD)])
+  // sent but not confirmed: what it tried to spend may still land
+  if (!r.ok) return { ok: false, error: r.error, burned: 0n, spent: r.hashes.length ? amountIn : 0n, hashes: r.hashes }
   const after = ex.live ? await tokenBalance(ratchet, DEAD) : big(r.reads[0])
-  return { ok: true, burned: after - before, hashes: r.hashes }
+  return { ok: true, burned: after - before, spent: amountIn, hashes: r.hashes }
 }
 
 /** ETH balance of the actor, from the chain (live) or the paper book. */

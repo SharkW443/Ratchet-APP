@@ -49,6 +49,12 @@ export const CONFIG = {
   ratchetPoolId: onRatchetChain && /^0x[0-9a-fA-F]{64}$/.test(tokenEnv('POOL_ID') ?? '') ? (tokenEnv('POOL_ID') as `0x${string}`) : undefined,
   buybackMinEth: num(env.BUYBACK_MIN_ETH, 0.002),
   buybackEveryHours: num(env.BUYBACK_EVERY_HOURS, 4),
+  /** A buyback sends no more than this much below the quote it was sized on, or reverts. */
+  buybackSlippagePct: num(env.BUYBACK_SLIPPAGE_PCT, 1),
+  /** Each buyback is sized so it moves the price at most this much; the rest waits for the next try. */
+  buybackMaxImpactPct: num(env.BUYBACK_MAX_IMPACT_PCT, 1),
+  /** No buyback while the price is this much above the median of its last six hourly readings. */
+  buybackMaxSpikePct: num(env.BUYBACK_MAX_SPIKE_PCT, 10),
   adminToken: env.ADMIN_TOKEN || '',
   /** Each chain keeps its books in its own folder. */
   dataDir: join(env.DATA_DIR || './data', chain),

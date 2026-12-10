@@ -28,6 +28,12 @@ jobs:
         run: npm run typecheck
       - name: Build the dashboard
         run: npx vite build
+      - name: Unit tests (agent rules, buyback size, admin and rate-limit guards)
+        run: npm run unit-test
+      - name: Install Chromium for the site smoke test
+        run: npx playwright install --with-deps chromium
+      - name: Site smoke test (every page, desktop and phone)
+        run: npm run smoke-test
       - name: Strategy replay tests
         run: npm run pools-test
       - name: Contracts compile to the committed bytecode

@@ -1,6 +1,7 @@
 // The agent loop: read the chain, score new pools, enter, manage, collect, buy back RATCHET.
 import { BaseError, formatEther, MethodNotFoundRpcError, MethodNotSupportedRpcError, parseEther, type Address } from 'viem'
 import { checkGates, POLICY, rangeHalfWidth, scoreFactors, sizePct, totalScore, upOnlyTopPct, type Gates, type Signals } from '../../src/lib/policy.ts'
+import { capacityFor, exitReason, plannedSizeUsd } from './rules.ts'
 import { ADDR, DEAD, ETH, erc20Abi, positionManagerAbi, pub, treasury, NET } from './chain.ts'
 import { runChecks, ethBalanceCall } from './checks.ts'
 import { CONFIG } from './config.ts'
@@ -298,25 +299,20 @@ function reject(p: PoolRec, why: Verdict, reason: string, t: number) {
   event({ kind: 'reject', title: `Passed on ${p.symbol}`, detail: reason, tokenId: p.id }, t)
 }
 
-function plannedSize(score: number, launch: boolean) {
-  const max = CONFIG.maxPositionUsd
-  return launch ? (max * POLICY.upOnlySizePct) / POLICY.maxPositionPct : (max * sizePct(score)) / POLICY.maxPositionPct
-}
+const plannedSize = (score: number, launch: boolean) => plannedSizeUsd(score, launch, CONFIG.maxPositionUsd)
 
 function capacity(wanted: number): { size: number; why?: string } {
-  const st = s()
   const act = activePositions()
-  if (act.length >= POLICY.maxPositions) return { size: 0, why: `${POLICY.maxPositions} positions open, the most allowed` }
-  const deployed = act.reduce((a, p) => a + p.depositedUsd, 0)
-  const room = CONFIG.maxTotalUsd - deployed
-  const idleUsd = eth(idleWei()) * st.ethUsd
-  const reserve = ((idleUsd + deployed) * POLICY.reservePct) / 100
-  const size = Math.min(wanted, CONFIG.maxPositionUsd, room, idleUsd - reserve)
-  if (size < CONFIG.minPositionUsd) {
-    if (room < CONFIG.minPositionUsd) return { size: 0, why: `cap reached: $${Math.round(deployed)} of $${CONFIG.maxTotalUsd} deployed` }
-    return { size: 0, why: `not enough idle ${NET.native} above the ${POLICY.reservePct}% reserve` }
-  }
-  return { size }
+  return capacityFor({
+    wanted,
+    openPositions: act.length,
+    deployedUsd: act.reduce((a, p) => a + p.depositedUsd, 0),
+    idleUsd: eth(idleWei()) * s().ethUsd,
+    maxTotalUsd: CONFIG.maxTotalUsd,
+    maxPositionUsd: CONFIG.maxPositionUsd,
+    minPositionUsd: CONFIG.minPositionUsd,
+    native: NET.native,
+  })
 }
 
 async function evaluatePools() {
@@ -581,19 +577,22 @@ async function reviewExits(pos: PosRec, p: PoolRec, t: number) {
       if (below && t - pos.outSince >= POLICY.belowRangeExitHours * HOUR) return exit(pos, p, `Below the range for ${POLICY.belowRangeExitHours}h: exited instead of chasing it down.`, t)
     } else pos.outSince = undefined
   }
-  if (p.rugged) return exit(pos, p, 'Rug signal: launch liquidity was pulled.', t)
-  const dropPct = (1 - p.price / pos.entryPriceEth) * 100
-  if (dropPct >= POLICY.rugDropPct) return exit(pos, p, `Rug signal: price ${Math.round(dropPct)}% under entry.`, t)
-  const worth = valueUsd(pos, p) + pos.realizedUsd + pos.feesUsd
-  if (worth < pos.depositedUsd * (1 - POLICY.stopLossPct / 100)) return exit(pos, p, `Stop loss: worth $${worth.toFixed(0)} against $${pos.depositedUsd.toFixed(0)} put in.`, t)
-  const ageH = (t - p.createdAt) / HOUR
-  if (ageH > 6 && pos.score < POLICY.exitScore) return exit(pos, p, `Score fell to ${pos.score}, under the exit line of ${POLICY.exitScore}.`, t)
-  if (ageH > 24 && (p.signals?.volume24h ?? 0) < POLICY.minVolume24h) return exit(pos, p, `24h volume under $${POLICY.minVolume24h.toLocaleString('en-US')}.`, t)
-  if (t - pos.openedAt > 2 * DAY) {
-    const days = (t - pos.openedAt) / DAY
-    const apr = ((pos.feesUsd / Math.max(1, pos.depositedUsd)) * 365 * 100) / days
-    if (apr < POLICY.minFeeAprPct) return exit(pos, p, `Fee yield ${Math.round(apr)}% APR is under the ${POLICY.minFeeAprPct}% floor.`, t)
-  }
+  const why = exitReason(
+    {
+      rugged: Boolean(p.rugged),
+      priceEth: p.price,
+      entryPriceEth: pos.entryPriceEth,
+      worthUsd: valueUsd(pos, p) + pos.realizedUsd + pos.feesUsd,
+      depositedUsd: pos.depositedUsd,
+      poolAgeH: (t - p.createdAt) / HOUR,
+      score: pos.score,
+      volume24hUsd: p.signals?.volume24h ?? 0,
+      openedAt: pos.openedAt,
+      feesUsd: pos.feesUsd,
+    },
+    t,
+  )
+  if (why) return exit(pos, p, why, t)
 }
 
 function bookFees(pos: PosRec, p: PoolRec, fee0: bigint, fee1: bigint) {
@@ -957,6 +956,14 @@ async function refreshRatchet() {
   if (r.history.length > 24 * 120) r.history.splice(0, r.history.length - 24 * 120)
 }
 
+/** The middle value, or 0 for none. */
+function median(xs: number[]) {
+  if (!xs.length) return 0
+  const v = [...xs].sort((a, b) => a - b)
+  const m = v.length >> 1
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2
+}
+
 async function maybeBuyback() {
   const st = s()
   const t = now()
@@ -968,10 +975,20 @@ async function maybeBuyback() {
   await refreshRatchet()
   const r = st.ratchet
   if (!r?.poolId) { st.lastError = '$RATCHET pool not found yet; fees stay in the vault'; return }
+  // try again in 15 minutes instead of waiting the full interval
+  const retrySoon = () => { st.lastBuyback = t - Math.max(0, CONFIG.buybackEveryHours * HOUR - 15 * 60_000) }
+  // Do not buy into a spike: compare with the hourly readings before this one.
+  const ref = median(r.history.slice(-7, -1).map((h) => h.p).filter((p) => p > 0))
+  if (ref && r.price > ref * (1 + CONFIG.buybackMaxSpikePct / 100)) {
+    retrySoon()
+    console.log(`[agent] buyback waits: $RATCHET at ${r.price.toPrecision(4)} is over ${CONFIG.buybackMaxSpikePct}% above its 6-hour median ${ref.toPrecision(4)}`)
+    return
+  }
   const key: PoolKey = { currency0: r.c0 as Address, currency1: r.c1 as Address, fee: r.fee, tickSpacing: r.tickSpacing, hooks: r.hooks as Address }
-  const res = await buyAndBurn(key, CONFIG.ratchetAddress, fee, BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: errText(e), burned: 0n, hashes: [] as string[] }))
-  // fees recorded while the swap was out stay in the vault for the next buyback
-  const spend = () => { st.feeEth = (BigInt(st.feeEth) > fee ? BigInt(st.feeEth) - fee : 0n).toString() }
+  const res = await buyAndBurn(key, CONFIG.ratchetAddress, fee, BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: errText(e), burned: 0n, spent: 0n, hashes: [] as string[] }))
+  // fees recorded while the swap was out, and any part the size limit left, stay for the next buyback
+  const used = res.spent
+  const spend = () => { st.feeEth = (BigInt(st.feeEth) > used ? BigInt(st.feeEth) - used : 0n).toString() }
   if (!res.ok) {
     // sent but not confirmed: count the fees as spent, so they can never be spent twice
     if (res.hashes.length) spend()
@@ -979,10 +996,11 @@ async function maybeBuyback() {
     return
   }
   spend()
-  if (!isLive()) st.paperEth = (BigInt(st.paperEth) - fee).toString()
+  if (BigInt(st.feeEth) >= toWei(CONFIG.buybackMinEth)) retrySoon()
+  if (!isLive()) st.paperEth = (BigInt(st.paperEth) - used).toString()
   const burned = units(res.burned, r.decimals)
-  const spentUsd = eth(fee) * st.ethUsd
-  st.buybacks.push({ id: `b${++st.seq}`, t, eth: eth(fee), usd: spentUsd, ratchet: burned, price: burned > 0 ? spentUsd / burned : 0, positions: activePositions().length, tx: res.hashes[0] ?? '', paper: !isLive() })
+  const spentUsd = eth(used) * st.ethUsd
+  st.buybacks.push({ id: `b${++st.seq}`, t, eth: eth(used), usd: spentUsd, ratchet: burned, price: burned > 0 ? spentUsd / burned : 0, positions: activePositions().length, tx: res.hashes[0] ?? '', paper: !isLive() })
   event({ kind: 'buyback', title: `Bought back and burned ${fmt(burned)} RATCHET`, detail: `${usd(spentUsd)} of fees${isLive() ? '' : ' · paper'}`, tx: res.hashes[0] }, t)
   await refreshRatchet()
 }

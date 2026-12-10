@@ -7,6 +7,7 @@
 
 import { createReadStream, existsSync, statSync } from 'node:fs'
 import { createHash, timingSafeEqual } from 'node:crypto'
+import { clientIp } from './clientip.ts'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { extname, join, normalize } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -67,13 +68,6 @@ function validMessages(x: unknown): x is BetaMessageParam[] {
 /** One line, no URLs: errors shown to visitors must not carry node addresses or keys inside them. */
 export const publicError = (e: unknown) => String((e as Error)?.message ?? e).split('\n')[0].replace(/\b(?:https?|wss?):\/\/\S+/gi, '[node]').slice(0, 300)
 
-/** The visitor's address. Railway's edge sets X-Real-IP itself; X-Forwarded-For can carry a caller's own value first. */
-function clientIp(req: IncomingMessage) {
-  const real = String(req.headers['x-real-ip'] ?? '').trim()
-  if (real) return real
-  const xff = String(req.headers['x-forwarded-for'] ?? '').split(',').map((s) => s.trim()).filter(Boolean)
-  return xff[xff.length - 1] ?? req.socket.remoteAddress ?? '?'
-}
 
 // Per-IP limits on the public chat so nobody can run up the Anthropic bill, and on the pool finder
 // so nobody can tie up the RPC. Each kind of request counts on its own.
@@ -166,7 +160,12 @@ function authorized(req: IncomingMessage) {
 }
 
 async function admin(req: IncomingMessage, res: ServerResponse) {
-  if (limited(req, 20, 10 * 60_000, 'admin') || !authorized(req)) return send(res, 401, { error: 'unauthorized' })
+  // The token is checked first, so wrong guesses from anyone, under any address, never lock out the
+  // right token. Only failures count toward the limit.
+  if (!authorized(req)) {
+    if (limited(req, 20, 10 * 60_000, 'admin')) return send(res, 429, { error: 'rate_limited' })
+    return send(res, 401, { error: 'unauthorized' })
+  }
   try {
     const body = (await readJson(req)) as { action?: string; chain?: string; amount?: number; args?: Record<string, unknown> }
     const args = body.args && typeof body.args === 'object' ? body.args : {}

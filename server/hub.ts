@@ -201,6 +201,8 @@ export function ready() {
 }
 
 const STALE_MS = 5 * 60_000
+/** A server that just started has had no tick yet: count from the start until the first one. */
+const lastTick = (t: number) => Math.max(t || 0, bootAt)
 
 export function health() {
   const chains = CHAINS.map((c) => {
@@ -216,7 +218,7 @@ export function health() {
       propamm: (workers.get(c)?.propamm?.error as string | null | undefined) ?? null,
     }
   })
-  return { ok: chains.every((c) => Date.now() - c.lastTickAt < STALE_MS), problems: [...problems().values()], chains, build }
+  return { ok: chains.every((c) => Date.now() - lastTick(c.lastTickAt) < STALE_MS), problems: [...problems().values()], chains, build }
 }
 
 // ---------------------------------------------------------------- alerts
@@ -233,7 +235,8 @@ function problems() {
       if (Date.now() - bootAt > STALE_MS) out.set(`${c}:nostate`, `${c}: the agent has not reported since the server started`)
       continue
     }
-    if (Date.now() - (live.lastTickAt as number) > STALE_MS) out.set(`${c}:stale`, `${c}: no agent tick for ${Math.round((Date.now() - (live.lastTickAt as number)) / 60_000)} min`)
+    const since = Date.now() - lastTick(live.lastTickAt as number)
+    if (since > STALE_MS) out.set(`${c}:stale`, `${c}: no agent tick for ${Math.round(since / 60_000)} min`)
     if (live.liveBlocked) out.set(`${c}:blocked`, `${c}: live mode refused: ${live.liveBlocked}`)
     if (live.lastError) out.set(`${c}:error`, `${c}: agent error: ${live.lastError}`)
     for (const l of (live.leftovers ?? []) as { symbol: string; tries: number; lastError: string | null }[])

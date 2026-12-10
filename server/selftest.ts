@@ -30,8 +30,15 @@ async function findActivePool(): Promise<PoolKey> {
     const key = keys.get(id)!
     const s0 = await slot0(id)
     if (s0.liquidity === 0n || Math.abs(s0.tick) > 800_000) continue
-    const ok = await quoteExactIn(key, true, parseEther(NET.native === 'ETH' ? '0.01' : '0.25')).then(() => true, () => false)
-    if (!ok) continue
+    const ethIn = parseEther(NET.native === 'ETH' ? '0.01' : '0.25')
+    const quoted = await quoteExactIn(key, true, ethIn).catch(() => 0n)
+    if (quoted === 0n) continue
+    // a token with a transfer tax delivers less than the pool quotes; the agent's gates refuse those
+    const r = await simulate(ME, [swapTx(key, true, ethIn, 0n), balanceOfCall(key.currency1, ME)], { [ME]: { balance: parseEther('5') } }).catch(() => [])
+    if (!r[0]?.status || BigInt(r[1]?.returnData ?? '0x0') * 100n < quoted * 99n) {
+      console.log(`skipping ${id}: the buy does not deliver what the pool quotes (transfer tax or a blocked token)`)
+      continue
+    }
     console.log(`pool ${id} (${count} swaps in the last 30k blocks)`)
     return key
   }

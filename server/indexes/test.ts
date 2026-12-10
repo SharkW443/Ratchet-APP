@@ -64,6 +64,7 @@ const FACTORY = factoryAddress()
 const initcode = launcherInitcode(PM, FACTORY, OWNER, TREASURY)
 const t0 = Date.now()
 const { salt, address: LAUNCHER } = mineLauncherSalt(initcode)
+const FACTORY_ON_CHAIN = ((await pub.getCode({ address: factoryAddress() })) ?? '0x').length > 2
 const mineMs = Date.now() - t0
 const routerInit = (a: { abi: Abi; bytecode: Hex }) => encodeDeployData({ abi: a.abi, bytecode: a.bytecode, args: [PM] })
 const SWAP_ROUTER = getCreate2Address({ from: CREATE2_DEPLOYER, salt: ZERO_SALT, bytecodeHash: keccak256(routerInit(swapArt)) })
@@ -125,7 +126,9 @@ function define(name: string, build: () => void): Suite {
 function deployed(lpRouter = false) {
   call({ label: 'deploy swap router', from: OWNER, to: CREATE2_DEPLOYER, data: deployCalldata(ZERO_SALT, routerInit(swapArt)), quiet: true })
   if (lpRouter) call({ label: 'deploy liquidity router', from: OWNER, to: CREATE2_DEPLOYER, data: deployCalldata(ZERO_SALT, routerInit(lpArt)), quiet: true })
-  call({ label: 'deploy token factory', from: OWNER, to: CREATE2_DEPLOYER, data: deployCalldata(ZERO_SALT, factoryInitcode()), quiet: true })
+  // The live launchpad already deployed this factory at its CREATE2 address (same bytecode, same salt):
+  // a second deploy there reverts, so the tests use the one on chain.
+  if (!FACTORY_ON_CHAIN) call({ label: 'deploy token factory', from: OWNER, to: CREATE2_DEPLOYER, data: deployCalldata(ZERO_SALT, factoryInitcode()), quiet: true })
   call({ label: 'deploy launcher (CREATE2, hook bits in the address)', from: OWNER, to: CREATE2_DEPLOYER, data: deployCalldata(salt, initcode), gas: true, check: (r) => (r.returnData.toLowerCase() === LAUNCHER.toLowerCase() ? undefined : `deployed at ${r.returnData}`) })
   launcher(OWNER, 'setAsset', [NATIVE, true], { quiet: true })
   launcher(OWNER, 'setAsset', [STABLE, true], { quiet: true })

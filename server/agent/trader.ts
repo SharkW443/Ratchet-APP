@@ -340,6 +340,8 @@ const toWei18 = (x: number) => BigInt(Math.floor(x * 1e18))
 
 export interface Closed { ok: boolean; error?: string; eth: bigint; tokens: bigint; fee0: bigint; fee1: bigint; hashes: string[]; gasWei: bigint }
 
+const scaleSqrt = (sqrtP: bigint, f: number) => (sqrtP * BigInt(Math.round(f * 1e12))) / 1_000_000_000_000n
+
 /** Remove liquidity and fees from NFTs (burn). Amounts come back to the treasury. */
 export async function closeNfts(poolId: Hex, key: PoolKey, nfts: Nft[], paperEth: bigint): Promise<Closed> {
   const st = await slot0(poolId)
@@ -353,8 +355,21 @@ export async function closeNfts(poolId: Hex, key: PoolKey, nfts: Nft[], paperEth
   const fee0 = owed.reduce((s, x) => s + x[0], 0n)
   const fee1 = owed.reduce((s, x) => s + x[1], 0n)
   if (!isLive() || nfts.some((n) => !n.tokenId)) return { ok: true, eth, tokens, fee0, fee1, hashes: [], gasWei: 0n }
+  // Minimums: what each position would return if the price moved MAX_SLIPPAGE_PCT either way from the
+  // price just read. ETH (currency0) falls as the price rises and the token rises with it, so each
+  // bound comes from the opposite edge. A price-based bound holds for narrow ranges, where a small
+  // move swings the split between the two coins far more than the slippage itself.
+  const x = CONFIG.maxSlippagePct / 100
+  const up = scaleSqrt(st.sqrtP, Math.sqrt(1 + x))
+  const down = scaleSqrt(st.sqrtP, Math.sqrt(1 - x))
+  const shave = (v: bigint) => (v * 999n) / 1000n
+  const ids = nfts.map((n) => ({
+    tokenId: BigInt(n.tokenId!),
+    amount0Min: shave(amountsFor(up, n.tickLower, n.tickUpper, BigInt(n.liquidity))[0]),
+    amount1Min: shave(amountsFor(down, n.tickLower, n.tickUpper, BigInt(n.liquidity))[1]),
+  }))
   const ex = new Exec(paperEth)
-  const r = await ex.step([burnTx(key, nfts.map((n) => ({ tokenId: BigInt(n.tokenId!), amount0Min: 0n, amount1Min: 0n })), ex.from)])
+  const r = await ex.step([burnTx(key, ids, ex.from)])
   if (!r.ok) return { ok: false, error: r.error, eth: 0n, tokens: 0n, fee0: 0n, fee1: 0n, hashes: r.hashes, gasWei: r.gasWei }
   return { ok: true, eth, tokens, fee0, fee1, hashes: r.hashes, gasWei: r.gasWei }
 }

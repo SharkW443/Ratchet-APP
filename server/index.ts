@@ -276,7 +276,13 @@ function route(req: IncomingMessage, res: ServerResponse) {
   if (url.pathname === '/api/state') return state(req, res)
   if (url.pathname.startsWith('/api/pools/')) return guard(res, pools(req, res, url))
   if (url.pathname === '/api/indexes' || url.pathname.startsWith('/api/indexes/')) return guard(res, indexes(req, res, url))
-  if (url.pathname === '/api/health') return send(res, ready() ? 200 : 503, { ready: ready(), ...health() })
+  if (url.pathname === '/api/health') {
+    // Railway's deploy check reads the plain form. ?strict is for an uptime monitor: it also fails
+    // while any agent is stale, refused live mode, keeps erroring or holds unsold tokens.
+    const h = health()
+    const up = ready() && (!url.searchParams.has('strict') || (h.ok && h.problems.length === 0))
+    return send(res, up ? 200 : 503, { ready: ready(), ...h })
+  }
   if (url.pathname === '/api/propamm') {
     const chains = propammViews()
     return send(res, chains.length ? 200 : 503, chains.length ? { now: Date.now(), chains } : { starting: true })

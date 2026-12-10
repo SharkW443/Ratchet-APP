@@ -1,5 +1,5 @@
 import './lib/translateSafe'
-import { StrictMode } from 'react'
+import { StrictMode, type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createHashRouter, RouterProvider } from 'react-router-dom'
 import './index.css'
@@ -8,18 +8,10 @@ import { OpeningGate } from './components/Countdown'
 import { Layout } from './components/Layout'
 import { Empty } from './components/ui'
 import { startLiveMarket } from './lib/store'
-import { Agent } from './pages/Agent'
-import { Burn } from './pages/Burn'
-import { Docs } from './pages/Docs'
-import { Explore } from './pages/Explore'
 import { Home } from './pages/Home'
-import { IndexBuild } from './pages/IndexBuild'
-import { IndexPage } from './pages/IndexPage'
-import { Indexes } from './pages/Indexes'
-import { Pool } from './pages/Pool'
-import { PoolReport } from './pages/PoolReport'
-import { Pools } from './pages/Pools'
-import { PropAmm } from './pages/PropAmm'
+
+/** A page loaded on first visit, so the first download carries only the home page. */
+const page = <M,>(load: () => Promise<M>, name: keyof M) => async () => ({ Component: (await load())[name] as ComponentType })
 
 // Hash routing keeps every page reachable from any static host without rewrites.
 const router = createHashRouter([
@@ -32,17 +24,17 @@ const router = createHashRouter([
         errorElement: <Crash />,
         children: [
           { path: '/', element: <Home /> },
-          { path: '/explore', element: <Explore /> },
-          { path: '/explore/:chain/:id', element: <PoolReport /> },
-          { path: '/indexes', element: <Indexes /> },
-          { path: '/indexes/new', element: <IndexBuild /> },
-          { path: '/indexes/:chain/:id', element: <IndexPage /> },
-          { path: '/pools', element: <Pools /> },
-          { path: '/pool/:id', element: <Pool /> },
-          { path: '/agent', element: <Agent /> },
-          { path: '/propamm', element: <PropAmm /> },
-          { path: '/burn', element: <Burn /> },
-          { path: '/docs', element: <Docs /> },
+          { path: '/explore', lazy: page(() => import('./pages/Explore'), 'Explore') },
+          { path: '/explore/:chain/:id', lazy: page(() => import('./pages/PoolReport'), 'PoolReport') },
+          { path: '/indexes', lazy: page(() => import('./pages/Indexes'), 'Indexes') },
+          { path: '/indexes/new', lazy: page(() => import('./pages/IndexBuild'), 'IndexBuild') },
+          { path: '/indexes/:chain/:id', lazy: page(() => import('./pages/IndexPage'), 'IndexPage') },
+          { path: '/pools', lazy: page(() => import('./pages/Pools'), 'Pools') },
+          { path: '/pool/:id', lazy: page(() => import('./pages/Pool'), 'Pool') },
+          { path: '/agent', lazy: page(() => import('./pages/Agent'), 'Agent') },
+          { path: '/propamm', lazy: page(() => import('./pages/PropAmm'), 'PropAmm') },
+          { path: '/burn', lazy: page(() => import('./pages/Burn'), 'Burn') },
+          { path: '/docs', lazy: page(() => import('./pages/Docs'), 'Docs') },
           { path: '*', element: <div className="pt-10"><Empty title="Page not found" /></div> },
         ],
       },

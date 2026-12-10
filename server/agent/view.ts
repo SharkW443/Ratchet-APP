@@ -50,6 +50,8 @@ export interface LiveInfo {
   lastTickMs: number
   lastError: string | null
   liveBlocked: string | null
+  /** Tokens the agent could not sell yet and keeps trying to (see sweepLeftovers in server/agent/agent.ts). */
+  leftovers?: { symbol: string; since: number; tries: number; lastError: string | null }[]
   cursor: string
   watching: number
   /** Ratchet Picks the agent received and the ones it provides to. */
@@ -171,6 +173,7 @@ export function buildWorld(): LiveWorld {
       lastTickMs: agent.lastTickMs,
       lastError: st.lastError ?? null,
       liveBlocked: liveBlocked() ?? keyProblem,
+      leftovers: Object.entries(st.leftovers ?? {}).map(([id, l]) => ({ symbol: st.pools[id]?.symbol ?? id.slice(0, 10), since: l.since, tries: l.tries, lastError: l.lastError ?? null })),
       cursor: st.cursor,
       watching: Object.values(st.pools).filter((p) => p.status === 'watch' && !p.verdict).length,
       picks: pickStatus(),

@@ -206,6 +206,8 @@ export interface LiveInfo {
   lastError: string | null
   /** Why live mode was asked for but refused (the agent then runs in paper mode). */
   liveBlocked: string | null
+  /** Tokens the agent could not sell yet and keeps trying to (see sweepLeftovers in server/agent/agent.ts). */
+  leftovers?: { symbol: string; since: number; tries: number; lastError: string | null }[]
   cursor: string
   watching: number
 }

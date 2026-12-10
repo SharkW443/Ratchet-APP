@@ -37,7 +37,7 @@ const bootAt = Date.now()
 /** The pool finder reads public chain data only: it gets no keys at all. */
 function poolsEnv(chain: ChainKey) {
   const env: NodeJS.ProcessEnv = {}
-  for (const [k, v] of Object.entries(process.env)) if (!/KEY|TOKEN|SECRET|PASSWORD|MNEMONIC|ANTHROPIC/i.test(k)) env[k] = v
+  for (const [k, v] of Object.entries(process.env)) if (!/KEY|TOKEN|SECRET|PASSWORD|MNEMONIC|ANTHROPIC|WEBHOOK/i.test(k)) env[k] = v
   return { ...env, CHAIN: chain, [`RPC_RPS_${chain.toUpperCase()}`]: POOLS_RPC_RPS }
 }
 
@@ -200,13 +200,88 @@ export function ready() {
   return !ws.length || ws.every((w) => w.world) || Date.now() - bootAt > 100_000
 }
 
+const STALE_MS = 5 * 60_000
+
 export function health() {
   const chains = CHAINS.map((c) => {
     const live = workers.get(c)?.world?.live
-    return { chain: c, mode: live?.mode ?? 'starting', lastTickAt: live?.lastTickAt ?? 0, error: live?.lastError ?? null, liveBlocked: live?.liveBlocked ?? null }
+    const leftovers = (live?.leftovers ?? []) as { tries: number }[]
+    return {
+      chain: c,
+      mode: live?.mode ?? 'starting',
+      lastTickAt: live?.lastTickAt ?? 0,
+      error: live?.lastError ?? null,
+      liveBlocked: live?.liveBlocked ?? null,
+      leftovers: leftovers.length,
+      propamm: (workers.get(c)?.propamm?.error as string | null | undefined) ?? null,
+    }
   })
-  return { ok: chains.every((c) => Date.now() - c.lastTickAt < 5 * 60_000), chains, build }
+  return { ok: chains.every((c) => Date.now() - c.lastTickAt < STALE_MS), problems: [...problems().values()], chains, build }
 }
+
+// ---------------------------------------------------------------- alerts
+
+/** What needs a person, keyed so the same problem is reported once. A tick error, a prop AMM error or
+ *  unsold tokens can pass on their own, so they count only once they last; a stale agent or a
+ *  refused live mode count at once. */
+function problems() {
+  const out = new Map<string, string>()
+  for (const c of CHAINS) {
+    const w = workers.get(c)
+    const live = w?.world?.live
+    if (!live) {
+      if (Date.now() - bootAt > STALE_MS) out.set(`${c}:nostate`, `${c}: the agent has not reported since the server started`)
+      continue
+    }
+    if (Date.now() - (live.lastTickAt as number) > STALE_MS) out.set(`${c}:stale`, `${c}: no agent tick for ${Math.round((Date.now() - (live.lastTickAt as number)) / 60_000)} min`)
+    if (live.liveBlocked) out.set(`${c}:blocked`, `${c}: live mode refused: ${live.liveBlocked}`)
+    if (live.lastError) out.set(`${c}:error`, `${c}: agent error: ${live.lastError}`)
+    for (const l of (live.leftovers ?? []) as { symbol: string; tries: number; lastError: string | null }[])
+      if (l.tries >= 3) out.set(`${c}:leftover:${l.symbol}`, `${c}: ${l.symbol} tokens still unsold after ${l.tries} tries (${l.lastError ?? 'no reason'})`)
+    if (w?.propamm?.error) out.set(`${c}:propamm`, `${c}: prop AMM error: ${w.propamm.error}`)
+  }
+  return out
+}
+
+const ALERT_URL = process.env.ALERT_WEBHOOK_URL || ''
+/** Problems seen, with how many checks in a row they have lasted and whether they were reported. */
+const seen = new Map<string, { text: string; checks: number; sent: boolean }>()
+const LASTING = 3
+const instant = (k: string) => k.endsWith(':stale') || k.endsWith(':blocked') || k.endsWith(':nostate')
+
+async function postAlert(text: string) {
+  console.log(`[alert] ${text}`)
+  if (!ALERT_URL) return
+  try {
+    // Slack reads `text`, Discord reads `content`.
+    const r = await fetch(ALERT_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, content: text }), signal: AbortSignal.timeout(10_000) })
+    if (!r.ok) console.error(`[alert] the webhook answered ${r.status}`)
+  } catch (e) {
+    console.error('[alert] could not reach the webhook:', (e as Error).message)
+  }
+}
+
+/** Once a minute: report problems that appear and last, and say when each one clears. */
+function checkAlerts() {
+  if (stopping) return
+  const now = problems()
+  for (const [k, text] of now) {
+    const s = seen.get(k) ?? { text, checks: 0, sent: false }
+    s.checks++
+    s.text = text
+    seen.set(k, s)
+    if (!s.sent && (instant(k) || s.checks >= LASTING)) {
+      s.sent = true
+      void postAlert(`Ratchet ⚠ ${text}`)
+    }
+  }
+  for (const [k, s] of seen) {
+    if (now.has(k)) continue
+    seen.delete(k)
+    if (s.sent) void postAlert(`Ratchet ✓ resolved: ${s.text}`)
+  }
+}
+setInterval(checkAlerts, 60_000).unref()
 
 /** Which code is running and since when: a deploy changes both, while the saved state carries over. */
 const build = {

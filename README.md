@@ -49,6 +49,8 @@ A redeploy sends SIGTERM. Each agent then starts no new tick, lets the step it i
 4. **Provide.** A launch-stage token with a score of 76 or more gets an up-only range: the agent buys a little supply and places it in rungs above the price, so the pool sells it into the gas coin as the price climbs. Other tokens get a two-sided range. Positions are sized by score, under hard dollar caps per chain.
    - **Ratchet Picks.** The agent also provides to established pools from the Ratchet Picks (below) when the replay of their real swaps says provide, with high confidence, in a range narrower than full that beat holding even on its bad days. It must be a Uniswap v4 pool with the gas coin on one side and no hook. The chain's stablecoin is left out while the pool arbitrage trades it from the same wallet. Today that is HYPE/KNTQ on Elysium; no Robinhood Chain pick qualifies. It opens the replay's range around the price, re-centres after the replay's time out of range (in either direction, swapping only the difference to the new mix), follows the latest replay when it re-centres, and leaves when the replay turns to avoid or the stop loss hits. Each position takes up to `MAX_POSITION_USD`. Fees join the buyback like any other position's. `AGENT_PICKS=off` stops new pick positions.
 5. **Exit.** A position is closed on any of these: the launch liquidity is pulled, the price falls 70% under entry, the stop loss, a score under 45, volume under the floor, too long below the range, a fee yield under the floor, or no fill within 48h for up-only.
+   - The burn that removes the liquidity sets minimum amounts: what the position would return if the price moved `MAX_SLIPPAGE_PCT` either way from the price just read. A burn that would get less reverts in simulation, is not sent, and is tried again next tick.
+   - Tokens that do not sell (on an exit, or in the sell-back after a failed entry) are not forgotten. They wait in the books as leftovers, and every tick retries those that are due: 10 minutes after a failure, doubling up to twice a day. A sale credits the exit value of the position they came from, and the fee share joins the buyback. After 8 failed sales the decision feed says so and an alert goes out.
 6. **Burn.** Every 4 hours each chain collects its fees and sells any fee tokens for its gas coin.
    - **Robinhood Chain:** the ETH buys $RATCHET, which goes to `0x…dEaD` in the same transaction. Until `RATCHET_ADDRESS` is set, fees wait in the fee vault and the first buyback spends all of it.
    - **Elysium:** the HYPE fees wait in Elysium's fee vault, kept apart from the principal, until you bridge them (below).
@@ -73,6 +75,16 @@ A deploy restarts the server, which takes about a minute. Three things keep the 
 - **The browser keeps the last figures.** It shows them with their time and a "Reconnecting" notice, and calls the agent offline only after 3 minutes without an answer.
 - **A service worker** (`public/sw.js`) opens the page even when the server is down. It always tries the network first, so a live server is always what you see.
 
+### Monitoring
+
+- `/api/health` is Railway's deploy check: 200 once every chain's agent has reported.
+- `/api/health?strict` is for an uptime monitor (UptimeRobot, Better Stack and the like): it also answers 503 while any agent is stale, refuses live mode, keeps erroring, holds unsold tokens or its prop AMM reports an error. Its `problems` field says which.
+- With `ALERT_WEBHOOK_URL` set, the server posts the same problems to Slack or Discord itself, once each, and says when each clears.
+
+### One wallet, three strategies
+
+On each chain the agent, the pool arbitrage and the owner actions sign with the same treasury key, in the same process. They take turns: each holds the agent's lock while it sends, so two transactions never race for one nonce. The prop AMM signs its quotes with its own operator key.
+
 ### Variables
 
 A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIUM` to set it for one chain only (for example `MAX_TOTAL_USD_ELYSIUM=1000`).
@@ -85,6 +97,7 @@ A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIU
 | `AGENT_CHAINS` | | `robinhood,elysium` | Which chains to run. |
 | `ANTHROPIC_API_KEY` | recommended | — | Turns on the entry review and the chat. |
 | `ADMIN_TOKEN` | recommended | — | Bearer token for `/api/admin` (16 characters minimum). Without it, admin is off. |
+| `ALERT_WEBHOOK_URL` | recommended | — | A Slack or Discord incoming webhook. The server posts when an agent goes stale or refuses live mode (at once), when an agent error, a prop AMM error or unsold tokens last 3 minutes, and again when each clears. |
 | `MAX_TOTAL_USD` | | `2000` per chain | Hard cap on everything deployed on a chain. |
 | `MAX_POSITION_USD` | | `250` | Hard cap per position. |
 | `MIN_POSITION_USD` | | `10` on Robinhood Chain, `20` on Elysium | Smaller entries are skipped. |
@@ -197,6 +210,8 @@ npm run dev
 ```bash
 CHAIN=elysium npm run selftest
 ```
+
+CI (`.github/workflows/ci.yml`) runs on every push: the type-check, the build, the strategy replay tests, a check that the contracts still compile to the committed bytecode (the deployed hooks' addresses depend on it), and the chain simulations (agent lifecycle on both chains, the prop AMM hook, the index launchpad). The simulations use public RPCs and sign nothing.
 
 ```bash
 npm run typecheck

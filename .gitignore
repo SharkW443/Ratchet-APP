@@ -7,3 +7,5 @@ data
 .env
 .env.*
 contracts/out/test
+# Claude Code worktrees
+.claude/worktrees/

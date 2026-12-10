@@ -1,0 +1,61 @@
+# Every push and pull request: type-check, build, and the tests that need no keys.
+# The chain tests simulate against public RPCs (eth_simulateV1): nothing is signed or sent.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Type-check app and server
+        run: npm run typecheck
+      - name: Build the dashboard
+        run: npx vite build
+      - name: Strategy replay tests
+        run: npm run pools-test
+      - name: Contracts compile to the committed bytecode
+        # The deployed hooks' CREATE2 addresses depend on this bytecode: it must not drift.
+        run: |
+          npm run propamm-compile
+          npm run index-compile
+          git diff --exit-code -- contracts/out
+
+  chain:
+    # Simulations on current mainnet state through public RPCs. Nothing is signed or sent.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        test:
+          - { name: Agent lifecycle (Robinhood Chain), run: 'CHAIN=robinhood npm run selftest' }
+          - { name: Agent lifecycle (Elysium), run: 'CHAIN=elysium npm run selftest' }
+          - { name: Prop AMM hook, run: 'npm run propamm-hooktest' }
+          - { name: Index launchpad, run: 'npm run index-compile && npm run index-test' }
+    name: ${{ matrix.test.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: ${{ matrix.test.run }}

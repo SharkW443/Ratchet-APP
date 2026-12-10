@@ -1,6 +1,6 @@
 // The agent's memory, saved as one JSON file (Railway: put DATA_DIR on a volume).
 // bigints are stored as decimal strings.
-import { mkdirSync, readFileSync, renameSync, writeFileSync, copyFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Address, Hex } from 'viem'
 import type { FactorKey, Gates, Signals } from '../../src/lib/policy.ts'
@@ -172,19 +172,46 @@ export interface AgentState {
   lastCollect: number
   lastBuyback: number
   ratchet?: { address: string; poolId?: Hex; c0: string; c1: string; fee: number; tickSpacing: number; hooks: string; decimals: number; supply: number; burned: number; price: number; history: { t: number; p: number; burned: number }[] }
+  /** Tokens a sale could not sell (an exit, or the sell-back after a failed entry), by pool id.
+   *  Every tick retries the ones that are due, waiting longer after each failure. */
+  leftovers?: Record<string, Leftover>
   seq: number
   cycle: number
   lastError?: string
 }
 
-const file = () => join(CONFIG.dataDir, 'agent-state.json')
+export interface Leftover {
+  /** Token units (wei) still to sell. Live, a sale never takes more than the wallet holds. */
+  amount: string
+  /** Share of the amount that was fees: that part of the sale goes to the buyback vault. */
+  feeShare: number
+  /** The exited position the tokens came from, if any: its exit value grows by the sale. */
+  positionId?: string
+  since: number
+  tries: number
+  nextAt: number
+  lastError?: string
+}
 
+const file = () => join(CONFIG.dataDir, 'agent-state.json')
+const backup = () => file() + '.bak'
+
+/** The saved books, or the copy from the save before if the file is damaged. With no file this is a
+ *  first start. A file that exists but cannot be read, with no readable copy, stops the agent: starting
+ *  fresh over it would forget live positions. */
 export function loadState(): AgentState | undefined {
-  try {
-    return migrate(JSON.parse(readFileSync(file(), 'utf8')))
-  } catch {
-    return undefined
+  for (const f of [file(), backup()]) {
+    if (!existsSync(f)) continue
+    try {
+      const s = migrate(JSON.parse(readFileSync(f, 'utf8')))
+      if (f !== file()) console.error(`[state] ${file()} could not be read; loaded the copy from the save before`)
+      return s
+    } catch (e) {
+      console.error(`[state] ${f} could not be read: ${(e as Error).message.slice(0, 160)}`)
+    }
   }
+  if (existsSync(file())) throw new Error(`the saved books in ${file()} cannot be read and no copy can; refusing to start fresh over them`)
+  return undefined
 }
 
 /** Books saved while the project was called Bellows name the token's fields `bellows`. */
@@ -208,10 +235,13 @@ export function archiveState(tag: string) {
   }
 }
 
+/** Writes a temp file and renames it over the books, so a crash never leaves half a file. The books
+ *  being replaced are kept as a copy first, for loadState to fall back on. */
 export function saveState(s: AgentState) {
   mkdirSync(CONFIG.dataDir, { recursive: true })
   const tmp = file() + '.tmp'
   writeFileSync(tmp, JSON.stringify(s))
+  if (existsSync(file())) copyFileSync(file(), backup())
   renameSync(tmp, file())
 }
 

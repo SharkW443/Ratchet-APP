@@ -9,7 +9,7 @@ import { amountsFor, priceFromSqrt, units } from './math.ts'
 import { findRatchetPool } from './ratchetPool.ts'
 import { claimIndexFees } from '../indexes/fees.ts'
 import { reviewEntry } from './review.ts'
-import { freshState, loadState, saveState, type AgentState, type EventRec, type PoolRec, type PosRec, archiveState } from './state.ts'
+import { freshState, loadState, saveState, type AgentState, type EventRec, type Leftover, type PoolRec, type PosRec, archiveState } from './state.ts'
 import { actor, buyAndBurn, closeNfts, collectFees, errText, isLive, keyOf, openBetween, openRange, openUpOnly, owedFees, pickTicks, sellTokens, transientError, walletEth, blockLive, liveBlocked, type Opened } from './trader.ts'
 import type { PickFeed } from './pickFeed.ts'
 import { PROP } from '../propamm/config.ts'
@@ -171,6 +171,7 @@ async function tick() {
     flagRugs()
     const steps: (() => Promise<unknown>)[] = [
       managePositions,
+      sweepLeftovers,
       async () => { if (!st.paused) await enterPicks() },
       async () => { if (!st.paused) await evaluatePools() },
       maybeCollect,
@@ -422,7 +423,69 @@ function bookOpen(p: PoolRec, o: Opened, strategy: 'upOnly' | 'range', score: nu
 /** After a failed live entry, sell back whatever token the buy left in the wallet. */
 async function sweepToken(p: PoolRec) {
   const bal = await pub.readContract({ address: p.token, abi: erc20Abi, functionName: 'balanceOf', args: [actor()] }).catch(() => 0n)
-  if (bal > 0n) await sellTokens(key(p), bal, BigInt(s().paperEth)).catch(() => undefined)
+  if (bal > 0n) await sellBack(p, bal)
+}
+
+/** Sell back tokens a failed entry bought; what does not sell now is retried by sweepLeftovers. */
+async function sellBack(p: PoolRec, amount: bigint) {
+  const r = await sellTokens(key(p), amount, BigInt(s().paperEth)).catch((e: Error) => ({ ok: false as const, error: errText(e) }))
+  if (!r.ok) addLeftover(p, amount, 0, now(), r.error)
+}
+
+function addLeftover(p: PoolRec, amount: bigint, feeShare: number, t: number, error?: string, positionId?: string) {
+  const st = s()
+  st.leftovers ??= {}
+  const had = st.leftovers[p.id]
+  st.leftovers[p.id] = {
+    amount: ((had ? BigInt(had.amount) : 0n) + amount).toString(),
+    feeShare: had ? Math.min(had.feeShare, feeShare) : feeShare,
+    positionId: positionId ?? had?.positionId,
+    since: had?.since ?? t,
+    tries: had?.tries ?? 0,
+    nextAt: t + LEFTOVER_FIRST_WAIT,
+    lastError: error,
+  }
+  st.pools[p.id] ??= p
+}
+
+const LEFTOVER_FIRST_WAIT = 5 * 60_000
+const LEFTOVER_MAX_WAIT = 12 * HOUR
+/** After this many failed tries the operator is told once; the agent keeps trying twice a day. */
+const LEFTOVER_WARN_TRIES = 8
+
+/** Retry the sale of every leftover that is due. Live, the wallet balance caps each sale. */
+async function sweepLeftovers() {
+  const st = s()
+  const t = now()
+  for (const [id, l] of Object.entries(st.leftovers ?? {})) {
+    if (agent.stopping) return
+    if (l.nextAt > t) continue
+    const p = st.pools[id]
+    if (!p) { delete st.leftovers![id]; continue }
+    const sold = await sellTokens(key(p), BigInt(l.amount), BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: errText(e), eth: 0n, hashes: [] as string[] }))
+    if (sold.ok) {
+      delete st.leftovers![id]
+      const feePart = toWei(eth(sold.eth) * l.feeShare)
+      st.feeEth = (BigInt(st.feeEth) + feePart).toString()
+      if (!isLive()) st.paperEth = (BigInt(st.paperEth) + sold.eth).toString()
+      const principal = eth(sold.eth) - eth(feePart)
+      const pos = l.positionId ? st.positions[l.positionId] : undefined
+      if (pos) {
+        pos.spareTokens = '0'
+        pos.exitValueEth = (pos.exitValueEth ?? 0) + principal
+        pos.exitValueUsd = (pos.exitValueEth ?? 0) * st.ethUsd
+        pos.txs.push(...sold.hashes)
+        pos.events.push({ t, kind: 'exit', text: `Sold the tokens left from the exit for ${usd(eth(sold.eth) * st.ethUsd)}.`, tx: sold.hashes[0] })
+      }
+      event({ kind: 'exit', title: `Sold leftover ${p.symbol}`, detail: `${usd(eth(sold.eth) * st.ethUsd)} after ${l.tries + 1} ${l.tries ? 'tries' : 'try'}.`, tokenId: p.id, positionId: pos?.id, tx: sold.hashes[0] }, t)
+      continue
+    }
+    l.tries++
+    l.lastError = sold.error
+    l.nextAt = t + Math.min(LEFTOVER_MAX_WAIT, LEFTOVER_FIRST_WAIT * 2 ** l.tries)
+    if (l.tries === LEFTOVER_WARN_TRIES)
+      event({ kind: 'reject', title: `${p.symbol} tokens still unsold`, detail: `${LEFTOVER_WARN_TRIES} sales failed (${sold.error ?? 'no reason'}). The agent keeps trying twice a day; the operator may need to sell them by hand.`, tokenId: p.id }, t)
+  }
 }
 
 const fmt = (x: number) => (x >= 1e9 ? (x / 1e9).toFixed(2) + 'B' : x >= 1e6 ? (x / 1e6).toFixed(2) + 'M' : x >= 1e3 ? (x / 1e3).toFixed(1) + 'K' : x.toFixed(2))
@@ -575,7 +638,8 @@ async function exit(pos: PosRec, p: PoolRec, reason: string, t: number, opts: { 
   if (opts.rebalance) return principalEth
   pos.status = 'exited'
   pos.closedAt = t
-  pos.exitReason = reason + (sold.ok ? '' : ` Tokens could not be sold yet (${sold.error}).`)
+  pos.exitReason = reason + (sold.ok ? '' : ` Tokens could not be sold yet (${sold.error}); the agent keeps trying.`)
+  if (!sold.ok && tokens > 0n) addLeftover(p, tokens, feeShare, t, sold.error, pos.id)
   pos.exitValueEth = principalEth
   pos.exitValueUsd = principalEth * st.ethUsd
   pos.pendingUsd = 0
@@ -671,7 +735,7 @@ async function enterPick(f: PickFeed, sizeUsd: number, t: number) {
     if (live) {
       // sell back only what this entry bought; other coins in the wallet are not the agent's
       const after = await balance().catch(() => before)
-      if (after > before) await sellTokens(key(p), after - before, BigInt(st.paperEth)).catch(() => undefined)
+      if (after > before) await sellBack(p, after - before)
     }
     return
   }

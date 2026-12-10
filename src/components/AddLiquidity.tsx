@@ -169,7 +169,7 @@ export function AddLiquidity({ pool: p, suggestion }: { pool: PoolRow; suggestio
       {plan && (
         <div className="mt-4 space-y-2 text-[13px]">
           <p>
-            Puts in about {fmtNum(human(plan.plan.amount0, p.token0.decimals), 6)} {p.token0.symbol} and {fmtNum(human(plan.plan.amount1, p.token1.decimals), 6)} {p.token1.symbol}, in the range {fmtNum(s0, 5)} to {fmtNum(s1, 5)} {p.token1.symbol} per {p.token0.symbol}.
+            Puts in about {fmtNum(human(plan.plan.amount0, p.token0.decimals), 6)} {p.token0.symbol} and {fmtNum(human(plan.plan.amount1, p.token1.decimals), 6)} {p.token1.symbol}, {plan.tickLower <= -887000 ? 'over the full price range' : <>in the range {fmtNum(s0, 5)} to {fmtNum(s1, 5)} {p.token1.symbol} per {p.token0.symbol}</>}.
           </p>
           <ul className="space-y-1">
             {plan.sim.calls.map((c, i) => (

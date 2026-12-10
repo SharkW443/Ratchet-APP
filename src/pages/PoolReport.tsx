@@ -125,7 +125,7 @@ export function PoolReport() {
                 <p className="text-[17px]">{best.spec.label}</p>
                 {r.suggestion && (
                   <p className="mt-2 text-[14px] text-muted">
-                    Placed around today’s price: {fmtNum(r.suggestion.priceLower, 5)} to {fmtNum(r.suggestion.priceUpper, 5)} {p.token1.symbol} per {p.token0.symbol}
+                    {best.spec.width === null ? 'Covers every price, so it never goes out of range.' : <>Placed around today’s price: {fmtNum(r.suggestion.priceLower, 5)} to {fmtNum(r.suggestion.priceUpper, 5)} {p.token1.symbol} per {p.token0.symbol}</>}
                   </p>
                 )}
                 <div className="mt-4 grid grid-cols-2 gap-4">

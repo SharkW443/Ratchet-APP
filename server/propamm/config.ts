@@ -14,7 +14,10 @@ const addr = (v: string | undefined) => (v && /^0x[0-9a-fA-F]{40}$/.test(v.trim(
 const rh = CONFIG.chain === 'robinhood'
 
 export type PropMode = 'off' | 'shadow' | 'live'
-const mode = (pick('PROPAMM_MODE') || 'live').toLowerCase()
+/** The prop AMM and the pool arbitrage send transactions only when the chain's agent is live
+ *  (AGENT_MODE=live): in paper mode nothing on the chain signs anything. */
+const asked = (pick('PROPAMM_MODE') || 'live').toLowerCase()
+const mode = !CONFIG.live && asked === 'live' ? 'shadow' : asked
 const flag = (name: string, d: boolean) => {
   const v = (pick(name) || '').trim().toLowerCase()
   return v === '' ? d : ['1', 'true', 'yes', 'on'].includes(v)
@@ -36,7 +39,7 @@ export const PROP = {
   testTradeUsd: Math.min(5, num('PROPAMM_TEST_TRADE_USD', 1)),
   /** Pool arbitrage (taker.ts): trades the public v3 pool back toward fair after swaps push it away.
    *  On by default on Elysium, where gaps last seconds; off on Robinhood Chain, where bots close them. */
-  taker: (pick('PROPAMM_TAKER') || (rh ? 'off' : 'live')).toLowerCase() === 'live',
+  taker: CONFIG.live && (pick('PROPAMM_TAKER') || (rh ? 'off' : 'live')).toLowerCase() === 'live',
   takerPoolFee: num('PROPAMM_TAKER_POOL_FEE', 500),
   /** Trade once the pool is this far past its fee from fair. */
   takerEdgeBps: num('PROPAMM_TAKER_EDGE_BPS', 5),

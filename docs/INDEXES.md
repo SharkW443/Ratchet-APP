@@ -85,7 +85,7 @@ CHAIN=elysium npm run index-test
 CHAIN=robinhood npm run index-test
 ```
 
-Each suite is one `eth_simulateV1` request against the chain's real PoolManager. Nothing is sent. The five suites cover 118 checks; both chains pass:
+Each suite is one `eth_simulateV1` request against the chain's real PoolManager. Nothing is sent. The five suites cover 113 checks; both chains pass:
 
 1. **Launch.** Deploy, launch a $1M index of the gas coin and the stablecoin, check the supply, the pools, the opening prices and that the launcher keeps only rounding dust.
 2. **Trading.** All four directions through Uniswap's own test router (exact in and out, buy and sell, in both pools), the fee in claims, and a partial fill that must revert.

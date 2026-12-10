@@ -263,8 +263,8 @@ export function Home() {
           <circle cx="27" cy="16" r="2.6" fill="#0b0b0c" />
         </svg>
         <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#0b0b0c]/70">${TOKEN}</p>
-        <h2 className="font-display relative mt-3 max-w-[640px] text-[48px] leading-[0.95] sm:text-[72px]">Every fee burns ${TOKEN}.</h2>
-        <p className="relative mt-5 max-w-[520px] text-[17px] text-[#0b0b0c]/80">The agent earns trading fees on new tokens and spends every one of them buying ${TOKEN} back and sending it to the burn address.</p>
+        <h2 className="font-display relative mt-3 max-w-[640px] text-[48px] leading-[0.95] sm:text-[72px]">LP fees buy back and burn ${TOKEN}.</h2>
+        <p className="relative mt-5 max-w-[520px] text-[17px] text-[#0b0b0c]/80">The agent's liquidity positions earn trading fees. They collect in a fee vault, and once ${TOKEN} trades the vault buys it back and sends it to the burn address. Every buyback is in the burn log.</p>
         <div className="relative mt-8 flex flex-wrap gap-3">
           <Link to="/burn" className="btn border-black bg-[#0b0b0c] text-ink shadow-[0_3px_0_#000,0_10px_24px_-10px_rgb(0_0_0/0.8)] hover:bg-[#1a1b1e]">
             See the burn log →

@@ -3,3 +3,6 @@ dist
 data
 .git
 *.tsbuildinfo
+.env
+.env.*
+.claude

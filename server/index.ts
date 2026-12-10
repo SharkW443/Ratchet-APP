@@ -99,7 +99,6 @@ function chatBudgetSpent() {
 
 async function chat(req: IncomingMessage, res: ServerResponse) {
   if (limited(req, 20, 10 * 60_000)) return send(res, 429, { error: 'rate_limited', detail: 'Too many questions; try again in a few minutes.' })
-  if (chatBudgetSpent()) return send(res, 429, { error: 'rate_limited', detail: 'The agent is answering a lot of people right now; try again in a few minutes.' })
   let body: { messages?: unknown }
   try {
     body = await readJson(req, MAX_CHAT_BODY)
@@ -107,6 +106,7 @@ async function chat(req: IncomingMessage, res: ServerResponse) {
     return send(res, 400, { error: (e as Error).message })
   }
   if (!validMessages(body.messages)) return send(res, 400, { error: 'Expected { messages: [...] } with user and assistant turns.' })
+  if (chatBudgetSpent()) return send(res, 429, { error: 'rate_limited', detail: 'The agent is answering a lot of people right now; try again in a few minutes.' })
   try {
     const message = await client.beta.messages.create({
       model: AGENT_MODEL,
@@ -236,7 +236,7 @@ async function pools(req: IncomingMessage, res: ServerResponse, url: URL) {
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
-  'Content-Security-Policy': "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+  'Content-Security-Policy': "script-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
   'Strict-Transport-Security': 'max-age=31536000',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
 }

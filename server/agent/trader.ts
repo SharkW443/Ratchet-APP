@@ -22,7 +22,52 @@ export const liveBlocked = () => liveBlock || null
 export const isLive = () => CONFIG.live && Boolean(wallet && treasury) && !liveBlock
 export const keyOf = (token: Address, fee: number, tickSpacing: number): PoolKey => ({ currency0: ETH, currency1: token, fee, tickSpacing, hooks: ETH })
 
-export interface StepResult { ok: boolean; error?: string; calls: SimCall[]; reads: SimCall[]; hashes: string[]; gasWei: bigint }
+export interface StepResult { ok: boolean; error?: string; calls: SimCall[]; reads: SimCall[]; hashes: string[]; gasWei: bigint; unsettled?: boolean }
+
+/** A live transaction that was sent but whose receipt did not come within the wait. */
+export interface Unsettled { hash: string; label: string; nonce: number; at: number }
+/** Until each of these settles nothing else is sent: a swap, mint or burn that lands late would
+ *  otherwise go unbooked, or the same step would be sent a second time. Saved with the books. */
+const unsettled = new Map<string, Unsettled>()
+const sentNonce = new Map<string, number>()
+export const unsettledTxs = (): Unsettled[] => [...unsettled.values()]
+export function restoreUnsettled(list: Unsettled[] | undefined) {
+  for (const u of list ?? []) unsettled.set(u.hash, u)
+}
+export type SettleOutcome = 'landed' | 'reverted' | 'replaced' | 'dropped'
+/** Told about each unsettled transaction once its outcome is known (the agent logs it for the operator). */
+export const settled: { notify?: (u: Unsettled, outcome: SettleOutcome) => void } = {}
+const DROPPED_AFTER = 30 * 60_000
+
+/** Settle what can be settled. Returns why sending must still wait, or undefined when nothing is open. */
+export async function settleUnsettled(): Promise<string | undefined> {
+  for (const u of [...unsettled.values()]) {
+    const hash = u.hash as Hex
+    const receipt = () => pub.getTransactionReceipt({ hash }).catch(() => undefined)
+    let rc = await receipt()
+    if (!rc) {
+      const used = await pub.getTransactionCount({ address: actor(), blockTag: 'latest' }).catch(() => undefined)
+      if (used !== undefined && used > u.nonce) rc = await receipt() // it may have landed between the two reads
+      if (!rc && used !== undefined && used > u.nonce) {
+        unsettled.delete(u.hash)
+        settled.notify?.(u, 'replaced')
+        continue
+      }
+      if (!rc) {
+        const known = await pub.getTransaction({ hash }).then(() => true, () => false)
+        if (!known && Date.now() - u.at > DROPPED_AFTER) {
+          unsettled.delete(u.hash)
+          settled.notify?.(u, 'dropped')
+          continue
+        }
+        return `${u.label} (${u.hash}) was sent ${Math.round((Date.now() - u.at) / 60_000)} min ago and has no receipt yet; nothing else is sent until it settles`
+      }
+    }
+    unsettled.delete(u.hash)
+    settled.notify?.(u, rc.status === 'success' ? 'landed' : 'reverted')
+  }
+  return undefined
+}
 
 /** One plan (e.g. an entry): in paper mode earlier steps are replayed before each new one. */
 export class Exec {
@@ -50,11 +95,22 @@ export class Exec {
     const hashes: string[] = []
     const calls: SimCall[] = []
     let gasWei = 0n
+    const wait = await settleUnsettled()
+    if (wait) return { ok: false, error: wait, calls, reads: [], hashes, gasWei }
     for (let i = 0; i < txs.length; i++) {
       const t = txs[i]
       const hash = await sendOne(t, (own[i].gasUsed * 14n) / 10n + 60_000n)
       hashes.push(hash)
-      const rc = await receiptOf(hash)
+      let rc: Awaited<ReturnType<typeof receiptOf>>
+      try {
+        rc = await receiptOf(hash)
+      } catch (e) {
+        // Sent, outcome unknown. Not "not sent": hold every later send until this one settles.
+        unsettled.set(hash, { hash, label: t.label, nonce: sentNonce.get(hash) ?? Number.MAX_SAFE_INTEGER, at: Date.now() })
+        sentNonce.delete(hash)
+        return { ok: false, error: `${t.label} was sent (${hash}) but no receipt came: ${errText(e)}`, calls, reads: [], hashes, gasWei, unsettled: true }
+      }
+      sentNonce.delete(hash)
       gasWei += rc.gasUsed * rc.effectiveGasPrice
       calls.push({ status: rc.status === 'success', returnData: '0x', logs: rc.logs.map((l) => ({ address: l.address, topics: l.topics as Hex[], data: l.data })), gasUsed: rc.gasUsed })
       if (rc.status !== 'success') return { ok: false, error: `${t.label} reverted on chain (${hash})`, calls, reads: [], hashes, gasWei }
@@ -97,6 +153,7 @@ async function sendOne(t: Tx, gas: bigint): Promise<Hex> {
     const req = await retried(() => wallet!.prepareTransactionRequest({ account: treasury!, chain: chainDef, to: t.to, data: t.data, value: t.value, gas }))
     const raw = await wallet!.signTransaction(req)
     const hash = keccak256(raw)
+    sentNonce.set(hash, Number(req.nonce))
     for (let i = 0; ; i++) {
       try {
         await wallet!.sendRawTransaction({ serializedTransaction: raw })
@@ -254,7 +311,7 @@ export async function openRange(poolId: Hex, key: PoolKey, decimals: number, eth
   const max0 = need[0] + need[0] / 25n > ethLeft ? ethLeft : need[0] + need[0] / 25n
   const approvals = await approvalTxs(key.currency1, ex.from)
   const r2 = await ex.step([...approvals, mintTx(key, [{ tickLower, tickUpper, liquidity: L, amount0Max: max0, amount1Max: bought }], ex.from)])
-  if (!r2.ok) return fail(r2.error!, [...r1.hashes, ...r2.hashes], r1.gasWei + r2.gasWei)
+  if (!r2.ok) return { ...fail(r2.error!, [...r1.hashes, ...r2.hashes], r1.gasWei + r2.gasWei), ethSpent: buyEth, tokensBought: bought }
   const nft: Nft = { tickLower, tickUpper, liquidity: L.toString(), fg0: '0', fg1: '0', tokensFull: amount1For(sqrtAtTick(tickLower), sqrtAtTick(tickUpper), L).toString() }
   if (ex.live) nft.tokenId = mintedIds(r2.calls, ex.from)[0]?.toString()
   const [g0, g1] = await feeGrowthLast(poolId, nft)

@@ -41,9 +41,18 @@ function poolsEnv(chain: ChainKey) {
   return { ...env, CHAIN: chain, [`RPC_RPS_${chain.toUpperCase()}`]: POOLS_RPC_RPS }
 }
 
+/** An agent worker gets its own chain's secrets only: a variable with another chain's suffix
+ *  (TREASURY_PRIVATE_KEY_ELYSIUM in the Robinhood Chain worker) is left out. */
+function agentEnv(chain: ChainKey) {
+  const others = (['robinhood', 'elysium'] as ChainKey[]).filter((c) => c !== chain).map((c) => '_' + c.toUpperCase())
+  const env: NodeJS.ProcessEnv = {}
+  for (const [k, v] of Object.entries(process.env)) if (!(others.some((o) => k.endsWith(o)) && /KEY|TOKEN|SECRET|PASSWORD|MNEMONIC/i.test(k))) env[k] = v
+  return { ...env, CHAIN: chain }
+}
+
 function spawn(w: Worker) {
   const pools = w.role === 'pools'
-  const proc = fork(pools ? POOLS_WORKER : WORKER, [], { env: pools ? poolsEnv(w.chain) : { ...process.env, CHAIN: w.chain }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
+  const proc = fork(pools ? POOLS_WORKER : WORKER, [], { env: pools ? poolsEnv(w.chain) : agentEnv(w.chain), stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
   w.proc = proc
   const tag = pools ? `[${w.chain} pools] ` : `[${w.chain}] `
   const pipe = (from: NodeJS.ReadableStream | null, to: NodeJS.WriteStream) => {
@@ -215,6 +224,7 @@ export function health() {
       error: live?.lastError ?? null,
       liveBlocked: live?.liveBlocked ?? null,
       leftovers: leftovers.length,
+      unsettled: ((live?.unsettled ?? []) as unknown[]).length,
       propamm: (workers.get(c)?.propamm?.error as string | null | undefined) ?? null,
     }
   })
@@ -241,6 +251,8 @@ function problems() {
     if (live.lastError) out.set(`${c}:error`, `${c}: agent error: ${live.lastError}`)
     for (const l of (live.leftovers ?? []) as { symbol: string; tries: number; lastError: string | null }[])
       if (l.tries >= 3) out.set(`${c}:leftover:${l.symbol}`, `${c}: ${l.symbol} tokens still unsold after ${l.tries} tries (${l.lastError ?? 'no reason'})`)
+    for (const u of (live.unsettled ?? []) as { hash: string; label: string; at: number }[])
+      out.set(`${c}:unsettled:${u.hash}`, `${c}: ${u.label} (${u.hash}) has no receipt after ${Math.round((Date.now() - u.at) / 60_000)} min; the agent sends nothing until it settles`)
     if (w?.propamm?.error) out.set(`${c}:propamm`, `${c}: prop AMM error: ${w.propamm.error}`)
   }
   return out

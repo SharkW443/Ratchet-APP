@@ -10,7 +10,7 @@ import { findRatchetPool } from './ratchetPool.ts'
 import { claimIndexFees } from '../indexes/fees.ts'
 import { reviewEntry } from './review.ts'
 import { freshState, loadState, saveState, type AgentState, type EventRec, type Leftover, type PoolRec, type PosRec, archiveState } from './state.ts'
-import { actor, buyAndBurn, closeNfts, collectFees, errText, isLive, keyOf, openBetween, openRange, openUpOnly, owedFees, pickTicks, sellTokens, transientError, walletEth, blockLive, liveBlocked, type Opened } from './trader.ts'
+import { actor, buyAndBurn, closeNfts, collectFees, errText, isLive, keyOf, openBetween, openRange, openUpOnly, owedFees, pickTicks, restoreUnsettled, sellTokens, settled, transientError, unsettledTxs, walletEth, blockLive, liveBlocked, type Opened } from './trader.ts'
 import type { PickFeed } from './pickFeed.ts'
 import { PROP } from '../propamm/config.ts'
 import { slot0, type PoolKey, simulate } from './v4.ts'
@@ -141,6 +141,16 @@ export async function startAgent() {
   st.mode = mode
   st.wallet = who
   st.paused = st.paused || CONFIG.pausedAtBoot
+  if (isLive()) restoreUnsettled(st.unsettled)
+  settled.notify = (u, outcome) => {
+    const what = {
+      landed: 'landed late. Its effect is on chain but was not booked; check the wallet against the books.',
+      reverted: 'reverted on chain; nothing changed but gas.',
+      replaced: 'was replaced by another transaction with the same nonce; it will not land.',
+      dropped: 'was dropped by the network; it will not land.',
+    }[outcome]
+    event({ kind: 'reject', title: `Unsettled transaction ${outcome}`, detail: `${u.label} (${u.hash}) ${what}`, tx: u.hash })
+  }
   await startCursor(st)
   agent.status = mode
   console.log(`[agent] ${agent.status} mode as ${actor()} · caps $${CONFIG.maxTotalUsd} total / $${CONFIG.maxPositionUsd} per position · RATCHET ${CONFIG.ratchetAddress ?? 'not set'}`)
@@ -191,6 +201,7 @@ async function tick() {
     agent.lastTickAt = now()
     agent.lastTickMs = agent.lastTickAt - t0
     agent.busy = false
+    st.unsettled = unsettledTxs()
     try { saveState(st) } catch (e) { console.error('[agent] save failed', (e as Error).message) }
   }
 }
@@ -205,6 +216,7 @@ export async function stopAgent(ms: number) {
   while (agent.busy && now() < until) await sleep(200)
   if (agent.busy) console.error(`[agent] shutdown: a tick was still running after ${ms / 1000}s`)
   else console.log('[agent] shutdown: no tick running, books saved')
+  s().unsettled = unsettledTxs()
   try { saveState(s()) } catch (e) { console.error('[agent] save failed', (e as Error).message) }
 }
 
@@ -621,11 +633,16 @@ async function exit(pos: PosRec, p: PoolRec, reason: string, t: number, opts: { 
     pos.events.push({ t, kind: 'exit', text: `Exit failed, will retry: ${c.error}` })
     return
   }
+  // the NFTs are burned: never treat them as open again, whatever happens below
+  for (const n of active) n.filledAt = t
+  pos.txs.push(...c.hashes)
   bookFees(pos, p, c.fee0, c.fee1)
   if (!isLive()) st.paperEth = (BigInt(st.paperEth) + c.eth).toString()
   const feeTok = BigInt(pos.feeTokens)
   const tokens = c.tokens + BigInt(pos.spareTokens) + feeTok
-  const sold = await sellTokens(key(p), tokens, BigInt(st.paperEth))
+  const sold = tokens > 0n
+    ? await sellTokens(key(p), tokens, BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: errText(e), eth: 0n, hashes: [] as string[] }))
+    : { ok: true as const, error: undefined, eth: 0n, hashes: [] as string[] }
   const soldEth = sold.ok ? sold.eth : 0n
   const feeShare = tokens > 0n ? Number(feeTok) / Number(tokens) : 0
   const feePart = toWei(eth(soldEth) * feeShare)
@@ -634,7 +651,7 @@ async function exit(pos: PosRec, p: PoolRec, reason: string, t: number, opts: { 
   const principalEth = eth(c.eth) + eth(soldEth) - eth(feePart)
   pos.feeTokens = '0'
   pos.spareTokens = sold.ok ? '0' : tokens.toString()
-  pos.txs.push(...c.hashes, ...sold.hashes)
+  pos.txs.push(...sold.hashes)
   if (opts.rebalance) return principalEth
   pos.status = 'exited'
   pos.closedAt = t
@@ -655,8 +672,19 @@ async function rebalance(pos: PosRec, p: PoolRec, t: number) {
   const back = await exit(pos, p, 'Re-centring above the range.', t, { rebalance: true })
   if (back === undefined) return
   const vol = p.signals?.vol ?? 0.8
+  const balance = () => pub.readContract({ address: p.token, abi: erc20Abi, functionName: 'balanceOf', args: [actor()] })
+  const before = isLive() ? await balance().catch(() => undefined) : 0n
   const o = await openRange(p.id, key(p), p.decimals, toWei(back), rangeHalfWidth(vol), BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: errText(e), hashes: [] as string[] }))
   if (!o.ok || !('nfts' in o)) {
+    // tokens the exit could not sell, and whatever the failed re-open bought, go to the leftovers
+    const spare = BigInt(pos.spareTokens)
+    if (spare > 0n) addLeftover(p, spare, 0, t, o.error, pos.id)
+    if (isLive()) {
+      const after = await balance().catch(() => undefined)
+      const bought = before !== undefined && after !== undefined ? after - before : 'tokensBought' in o ? o.tokensBought : 0n
+      if (bought > 0n) await sellBack(p, bought)
+    }
+    pos.txs.push(...o.hashes)
     pos.status = 'exited'
     pos.closedAt = t
     pos.exitReason = `Re-centre failed, position closed in ${NET.native}: ${o.error}`
@@ -831,12 +859,13 @@ async function maybeCollect() {
   for (const pos of activePositions()) {
     if (pos.pendingUsd < POLICY.collectMinUsd) continue
     const p = st.pools[pos.poolId]
-    const c = await collectFees(p.id, key(p), pos.nfts, BigInt(st.paperEth))
+    const c = await collectFees(p.id, key(p), pos.nfts, BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: errText(e), fee0: 0n, fee1: 0n, hashes: [] as string[] }))
     if (!c.ok) { pos.events.push({ t, kind: 'collect', text: `Collect failed: ${c.error}` }); continue }
     bookFees(pos, p, c.fee0, c.fee1)
     const feeTok = BigInt(pos.feeTokens)
     if (units(feeTok, p.decimals) * p.price * st.ethUsd >= 1) {
-      const sold = await sellTokens(key(p), feeTok, BigInt(st.paperEth))
+      const sold = await sellTokens(key(p), feeTok, BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: errText(e), eth: 0n, hashes: [] as string[] }))
+      pos.txs.push(...sold.hashes)
       if (sold.ok) {
         st.feeEth = (BigInt(st.feeEth) + sold.eth).toString()
         if (!isLive()) st.paperEth = (BigInt(st.paperEth) + sold.eth).toString()
@@ -898,9 +927,16 @@ async function maybeBuyback() {
   const r = st.ratchet
   if (!r?.poolId) { st.lastError = '$RATCHET pool not found yet; fees stay in the vault'; return }
   const key: PoolKey = { currency0: r.c0 as Address, currency1: r.c1 as Address, fee: r.fee, tickSpacing: r.tickSpacing, hooks: r.hooks as Address }
-  const res = await buyAndBurn(key, CONFIG.ratchetAddress, fee, BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: e.message.split('\n')[0], burned: 0n, hashes: [] as string[] }))
-  if (!res.ok) { event({ kind: 'buyback', title: 'Buyback failed', detail: res.error ?? 'unknown error' }, t); return }
-  st.feeEth = '0'
+  const res = await buyAndBurn(key, CONFIG.ratchetAddress, fee, BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: errText(e), burned: 0n, hashes: [] as string[] }))
+  // fees recorded while the swap was out stay in the vault for the next buyback
+  const spend = () => { st.feeEth = (BigInt(st.feeEth) > fee ? BigInt(st.feeEth) - fee : 0n).toString() }
+  if (!res.ok) {
+    // sent but not confirmed: count the fees as spent, so they can never be spent twice
+    if (res.hashes.length) spend()
+    event({ kind: 'buyback', title: 'Buyback failed', detail: `${res.error ?? 'unknown error'}${res.hashes.length ? ' The fees it used are taken out of the vault, since the swap may still land.' : ''}`, tx: res.hashes[0] }, t)
+    return
+  }
+  spend()
   if (!isLive()) st.paperEth = (BigInt(st.paperEth) - fee).toString()
   const burned = units(res.burned, r.decimals)
   const spentUsd = eth(fee) * st.ethUsd

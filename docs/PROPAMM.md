@@ -10,6 +10,8 @@ Ratchet quotes its own bid and ask in a Uniswap v4 pool. A hook (`contracts/Bell
 | `shadow` | Nothing is sent. Every real swap in the chain's native/stablecoin pools is checked against the quote we would have had on chain, one posting delay late; when our price beats the trader's, the fill is booked against a simulated book. |
 | `off` | The prop AMM does not run. |
 
+The prop AMM and the pool arbitrage send transactions only on a chain whose agent is live (`AGENT_MODE=live`). On a paper chain `live` runs as `shadow` and the arbitrage is off.
+
 Every variable also takes a chain suffix that wins over the bare name: `PROPAMM_MODE_ROBINHOOD`, `PROPAMM_MODE_ELYSIUM`.
 
 ## Automatic activation

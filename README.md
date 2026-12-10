@@ -19,7 +19,7 @@ The project was called Bellows for a while. Contracts deployed under that name k
 
 | `AGENT_MODE` | What happens |
 |---|---|
-| `paper` (default) | The agent reads the chain and makes every decision as it would live. Each entry is simulated in full on current chain state (`eth_simulateV1`): the buy, the approvals and the mint. Exits are booked from exact pool math and router quotes. Nothing is signed. |
+| `paper` (default) | The agent reads the chain and makes every decision as it would live. Each entry is simulated in full on current chain state (`eth_simulateV1`): the buy, the approvals and the mint. Exits are booked from exact pool math and router quotes. Nothing is signed, by the agent or by anything else on that chain: the prop AMM runs in shadow and the pool arbitrage is off. |
 | `live` | Same decisions. Each transaction is simulated on current state just before it is signed; a step that would revert is never sent. Positions are real Uniswap v4 NFTs owned by the treasury wallet. |
 
 The mode can differ per chain (`AGENT_MODE_ELYSIUM=paper` while Robinhood Chain is live). Live mode is refused, and the chain stays in paper, if any of these fail:
@@ -98,7 +98,7 @@ A variable without a suffix applies to both chains. Add `_ROBINHOOD` or `_ELYSIU
 | `ANTHROPIC_API_KEY` | recommended | — | Turns on the entry review and the chat. |
 | `ADMIN_TOKEN` | recommended | — | Bearer token for `/api/admin` (16 characters minimum). Without it, admin is off. |
 | `ALERT_WEBHOOK_URL` | recommended | — | A Slack or Discord incoming webhook. The server posts when an agent goes stale or refuses live mode (at once), when an agent error, a prop AMM error or unsold tokens last 3 minutes, and again when each clears. |
-| `MAX_TOTAL_USD` | | `2000` per chain | Hard cap on everything deployed on a chain. |
+| `MAX_TOTAL_USD` | | `2000` per chain | Most the LP agent keeps in positions on a chain. The prop AMM and the pool arbitrage have their own limits (`PROPAMM_AUTO_FUND_USD`, `PROPAMM_TAKER_MAX_TRADE_USD`, the loss limits; see docs/PROPAMM.md). |
 | `MAX_POSITION_USD` | | `250` | Hard cap per position. |
 | `MIN_POSITION_USD` | | `10` on Robinhood Chain, `20` on Elysium | Smaller entries are skipped. |
 | `RATCHET_ADDRESS` | after launch | — | $RATCHET contract on Robinhood Chain. Buybacks start once it is set. |
@@ -165,7 +165,7 @@ Each step is logged in the decision feed.
 
 ## Prop AMM
 
-Beside the agent, each chain runs a market maker that quotes its own bid and ask in a Uniswap v4 pool through a hook. It runs live: once the treasury can pay, the server deploys and funds its hook by itself, capped at $10 a side on Robinhood Chain and $20 on Elysium while it is being tested, and quotes in shadow (simulated fills, nothing sent) until then. After each start it makes a $1 test buy and sell with its own hook. `PROPAMM_MODE=shadow` keeps it simulated. On Elysium the hook gets no outside fills, so its coins move to a pool arbitrage instead. The treasury trades the 0.05% v3 pool back toward Binance's price whenever a swap leaves it further than the fee plus 5 bp, never below fair after gas. Activation, the safety design, the tests and the settings are in [docs/PROPAMM.md](docs/PROPAMM.md).
+Beside the agent, each chain runs a market maker that quotes its own bid and ask in a Uniswap v4 pool through a hook. It runs live: once the treasury can pay, the server deploys and funds its hook by itself, capped at $10 a side on Robinhood Chain and $20 on Elysium while it is being tested, and quotes in shadow (simulated fills, nothing sent) until then. After each start it makes a $1 test buy and sell with its own hook. `PROPAMM_MODE=shadow` keeps it simulated, and it never sends anything while the chain's `AGENT_MODE` is not `live`. On Elysium the hook gets no outside fills, so its coins move to a pool arbitrage instead. The treasury trades the 0.05% v3 pool back toward Binance's price whenever a swap leaves it further than the fee plus 5 bp, never below fair after gas. Activation, the safety design, the tests and the settings are in [docs/PROPAMM.md](docs/PROPAMM.md).
 
 ## Explore
 
@@ -189,7 +189,7 @@ Anyone can launch an index token from their wallet: 2 to 5 reviewed assets with 
 - **Trading.** Visitors buy and sell from their wallet through the Universal Router, with an exact quote and a simulation first.
 - **Chat.** The agent can list indexes and read one.
 
-**Status: live on both chains** (launcher `0x200d4Df847203762e390D55078adae4a5C8C6acC` on Robinhood Chain, `0xdFF1392eC5EA2fE39BD6CBAEd7ED1934647E6aCC` on Elysium). The contracts pass 118 simulated checks against the real PoolManager on both chains, plus an end-to-end run of the site's own transactions on a local fork. Owner actions (`indexAsset`, `indexTerms`, `indexPause`, `indexClaimProtocol`) run from the treasury, simulated unless `send: true`. Details, tests and the deploy steps are in [docs/INDEXES.md](docs/INDEXES.md).
+**Status: live on both chains** (launcher `0x200d4Df847203762e390D55078adae4a5C8C6acC` on Robinhood Chain, `0xdFF1392eC5EA2fE39BD6CBAEd7ED1934647E6aCC` on Elysium). The contracts pass 113 simulated checks against the real PoolManager on both chains, plus an end-to-end run of the site's own transactions on a local fork. Owner actions (`indexAsset`, `indexTerms`, `indexPause`, `indexClaimProtocol`) run from the treasury, simulated unless `send: true`. Details, tests and the deploy steps are in [docs/INDEXES.md](docs/INDEXES.md).
 
 ## Develop
 

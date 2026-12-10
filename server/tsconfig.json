@@ -22,6 +22,8 @@
     "propamm/shadow.ts",
     "propamm/rehearsal.ts",
     "pools/worker.ts",
-    "pools/strategytest.ts"
+    "pools/strategytest.ts",
+    "pools/pickRehearsal.ts",
+    "indexes/test.ts"
   ]
 }

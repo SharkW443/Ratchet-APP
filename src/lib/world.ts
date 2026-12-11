@@ -230,7 +230,7 @@ export interface World {
   buybacks: Buyback[]
   events: AgentEvent[]
   /** picksUsd: the dollar picks' positions (server/agent/dollarPicks.ts), outside the wallet. */
-  treasury: { startUsd: number; idleUsd: number; picksUsd?: number }
+  treasury: { startUsd: number; idleUsd: number; picksUsd?: number; ratchetLpUsd?: number }
   ratchet: { supply0: number; burned: number; price: number; L: number; history: { t: number; p: number; burned: number }[] }
   /** Fees earned per hour bucket (key: hour index since epoch). */
   feeHours: Record<number, number>
@@ -351,7 +351,7 @@ export function deployedUsd(w: World) {
 }
 
 export function treasuryValue(w: World) {
-  return w.treasury.idleUsd + (w.treasury.picksUsd ?? 0) + deployedUsd(w)
+  return w.treasury.idleUsd + (w.treasury.picksUsd ?? 0) + (w.treasury.ratchetLpUsd ?? 0) + deployedUsd(w)
 }
 
 /** The coins in the live prop AMM hooks: the multisig's capital, kept apart from the agent's treasury. */

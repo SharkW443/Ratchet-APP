@@ -13,6 +13,7 @@ import { NET, erc20Abi, pub, treasury } from './agent/chain.ts'
 import { SAFE_ADDRESS } from '../src/lib/safe.ts'
 import { Taker } from './propamm/taker.ts'
 import { PROP } from './propamm/config.ts'
+import { RatchetLp } from './propamm/ratchetLp.ts'
 
 type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'picks'; picks: PickFeed[]; raw?: unknown[] } | { type: 'shutdown' }
 
@@ -26,12 +27,14 @@ let amm = new PropAmm()
 const taker = new Taker(() => amm)
 // Ratchet Picks with no native coin in the pool (SPY/USDG), held with the treasury's dollars.
 const dollars = new DollarPicks()
-setOtherNfts(() => dollars.nftIds())
+// Market making in $RATCHET's own pool with the treasury's ETH (propamm/ratchetLp.ts).
+const ratchetLp = new RatchetLp()
+setOtherNfts(() => [...dollars.nftIds(), ...ratchetLp.nftIds()])
 setReservedStable(() => taker.reservedStable())
 // the wallet's wrapped coin and dollars, read every 20 s below, and the dollar picks: new-pool
 // positions are sized on the whole treasury
 let wallet = { wrapped: 0, stable: 0 }
-setOtherEquity(() => wallet.wrapped * (agent.s.ethUsd || 0) + wallet.stable + dollars.treasuryUsd())
+setOtherEquity(() => wallet.wrapped * (agent.s.ethUsd || 0) + wallet.stable + dollars.treasuryUsd() + ratchetLp.treasuryUsd())
 // A quoter that started in shadow restarts live once its hook is deployed (by hand or by itself).
 setInterval(() => {
   if (!amm.upgrade || exiting || killed) return
@@ -51,10 +54,12 @@ setPropBooks(() => {
   if (t) books.push({ source: 'taker', ...t })
   const d = dollars.profitBook()
   if (d) books.push({ source: 'picks', ...d })
+  const r = ratchetLp.profitBook()
+  if (r) books.push({ source: 'ratchetLp', ...r })
   return books
 })
 /** What a book has given the burn so far, while it is still the current book. */
-const given = (source: 'quoter' | 'taker' | 'picks', startedAt?: number) => {
+const given = (source: 'quoter' | 'taker' | 'picks' | 'ratchetLp', startedAt?: number) => {
   const g = agent.s.propGiven?.[source]
   return g && g.startedAt === startedAt ? g.usd : 0
 }
@@ -62,7 +67,7 @@ setInterval(() => {
   try {
     const v = amm.view()
     const t = taker.view()
-    process.send?.({ type: 'propamm', view: { ...v, toBurnUsd: given('quoter', v.startedAt), taker: t ? { ...t, toBurnUsd: given('taker', t.startedAt) } : t } })
+    process.send?.({ type: 'propamm', view: { ...v, toBurnUsd: given('quoter', v.startedAt), taker: t ? { ...t, toBurnUsd: given('taker', t.startedAt) } : t, ratchetLp: ratchetLp.view() } })
   } catch (e) {
     console.error('[worker] could not send prop AMM state:', (e as Error).message)
   }
@@ -104,6 +109,7 @@ setInterval(() => {
     // the dollar picks are the treasury's too: their positions count in its value
     const d = dollars.view()
     world.treasury.picksUsd = dollars.treasuryUsd()
+    world.treasury.ratchetLpUsd = ratchetLp.treasuryUsd()
     world.dollarPicks = d ? [{ chain: process.env.CHAIN ?? '', ...d, toBurnUsd: given('picks', d.startedAt) }] : []
     process.send({ type: 'world', world })
   } catch (e) {
@@ -119,7 +125,7 @@ process.on('message', (m: Msg) => {
   }
   if (m?.type !== 'admin') return
   const args = m.args ?? {}
-  const run = m.action === 'stopAll' ? stopAll() : m.action.startsWith('dollar') ? dollarAdmin(m.action, args) : m.action.startsWith('taker') ? takerAdmin(m.action, args) : m.action.startsWith('propamm') ? propammAdmin(amm, m.action, args) : m.action.startsWith('index') ? indexAdmin(m.action, args) : m.action.startsWith('safe') ? safeAdmin(amm, m.action, args) : adminAction(m.action, args as { amount?: number; id?: string })
+  const run = m.action === 'stopAll' ? stopAll() : m.action.startsWith('dollar') ? dollarAdmin(m.action, args) : m.action.startsWith('taker') ? takerAdmin(m.action, args) : m.action.startsWith('ratchetLp') ? ratchetLpAdmin(m.action, args) : m.action.startsWith('propamm') ? propammAdmin(amm, m.action, args) : m.action.startsWith('index') ? indexAdmin(m.action, args) : m.action.startsWith('safe') ? safeAdmin(amm, m.action, args) : adminAction(m.action, args as { amount?: number; id?: string })
   run.then(
     (value) => process.send?.({ type: 'result', id: m.id, ok: true, value }),
     (e: Error) => process.send?.({ type: 'result', id: m.id, ok: false, error: e.message }),
@@ -136,6 +142,20 @@ async function takerAdmin(action: string, args: Record<string, unknown>) {
   if (action === 'takerLive') {
     if (args.send !== true) return { sent: false, plan: `trade for real now${taker.allocated ? `, on a book of its own of up to $${PROP.takerCapitalUsd} made from the treasury's native coin` : ''}`, note: 'pass "send": true to switch' }
     return taker.setMode('live', 'an owner switched it on', false)
+  }
+  throw new Error(`unknown action ${action}`)
+}
+
+/** ratchetLpStatus: the $RATCHET position. ratchetLpClose: take it out, every coin back to the treasury
+ *  (a brake). ratchetLpOpen {usd}: open again after a close (an owner action: the plan unless "send": true). */
+async function ratchetLpAdmin(action: string, args: Record<string, unknown>) {
+  if (action === 'ratchetLpStatus') return ratchetLp.view() ?? { status: 'off', reason: '$RATCHET market making is off on this chain' }
+  if (action === 'ratchetLpClose') return ratchetLp.askClose(typeof args.why === 'string' ? args.why : undefined)
+  if (action === 'ratchetLpOpen') {
+    const amount = Number(args.usd ?? PROP.ratchetLpUsd)
+    if (!(amount > 0)) throw new Error('give "usd", the dollars of the treasury\'s ETH to use')
+    if (args.send !== true) return { sent: false, plan: `open a $RATCHET position with up to $${amount} of the treasury's ETH: buy the range's $RATCHET share in its pool, wrap the rest, put both in a range of ±${PROP.ratchetLpWidthPct}% around the price`, note: 'pass "send": true to open' }
+    return ratchetLp.openNow(amount)
   }
   throw new Error(`unknown action ${action}`)
 }
@@ -172,7 +192,7 @@ function shutdown() {
   exiting = true
   const done = () => process.exit(0)
   setTimeout(done, AGENT_STOP_MS + 3_000).unref()
-  Promise.allSettled([amm.stop(), taker.stop(), dollars.stop(), stopAgent(AGENT_STOP_MS)]).then(done, done)
+  Promise.allSettled([amm.stop(), taker.stop(), dollars.stop(), ratchetLp.stop(), stopAgent(AGENT_STOP_MS)]).then(done, done)
 }
 process.on('disconnect', shutdown)
 process.on('SIGTERM', shutdown)
@@ -181,3 +201,4 @@ void startAgent()
 amm.start().catch((e: Error) => console.error('[propamm] did not start:', e.message))
 taker.start().catch((e: Error) => console.error('[taker] did not start:', e.message))
 dollars.start()
+ratchetLp.start()

@@ -193,6 +193,7 @@ export async function adminAction(action: string, chain?: string, args: Record<s
   if (action.startsWith('propamm') && action !== 'propammStatus' && !chain) throw new Error('name the chain for prop AMM actions')
   if (action.startsWith('index') && !chain) throw new Error('name the chain for index launchpad actions')
   if (action.startsWith('taker') && action !== 'takerStatus' && !chain) throw new Error('name the chain for pool arbitrage actions')
+  if (action.startsWith('ratchetLp') && action !== 'ratchetLpStatus' && !chain) throw new Error('name the chain for $RATCHET market-making actions')
   if (action.startsWith('safe') && action !== 'safeStatus' && !chain) throw new Error('name the chain for multisig actions')
   if (action === 'safeExec') {
     // the agent gets the stored proposal with the owners' approvals; it checks them again on chain
@@ -400,7 +401,7 @@ export function mergedWorld(): Obj {
     positionOrder: Object.values(positions as Record<string, Obj>).sort((a, b) => a.openedAt - b.openedAt).map((p) => p.id),
     buybacks: money.flatMap((w) => w.buybacks).sort((a, b) => b.t - a.t),
     events: ws.flatMap((w) => w.events).sort((a, b) => b.t - a.t).slice(0, 900),
-    treasury: { startUsd: sum(money.map((w) => w.treasury.startUsd || 0)), idleUsd: sum(money.map((w) => w.treasury.idleUsd || 0)), picksUsd: sum(money.map((w) => w.treasury.picksUsd || 0)) },
+    treasury: { startUsd: sum(money.map((w) => w.treasury.startUsd || 0)), idleUsd: sum(money.map((w) => w.treasury.idleUsd || 0)), picksUsd: sum(money.map((w) => w.treasury.picksUsd || 0)), ratchetLpUsd: sum(money.map((w) => w.treasury.ratchetLpUsd || 0)) },
     dollarPicks: money.flatMap((w) => w.dollarPicks ?? []),
     ratchet: ratchetW.ratchet,
     feeHours,

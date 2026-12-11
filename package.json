@@ -28,6 +28,7 @@
     "picks-rehearsal": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/agent/pickRehearsal.ts",
     "dollar-rehearsal": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/agent/dollarRehearsal.ts",
     "taker-rehearsal": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/propamm/takerRehearsal.ts",
+    "ratchet-lp-rehearsal": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/propamm/ratchetLpRehearsal.ts",
     "pools-test": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/pools/strategytest.ts",
     "propamm-shadow": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/propamm/shadow.ts"
   },

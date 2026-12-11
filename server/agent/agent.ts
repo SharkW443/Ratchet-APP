@@ -994,10 +994,10 @@ async function maybeBookPropProfit() {
     st.feeEth = (BigInt(st.feeEth) + wei).toString()
     const before = given && given.startedAt === b.startedAt ? given.usd : 0
     st.propGiven = { ...st.propGiven, [b.source]: { startedAt: b.startedAt, usd: before + usdIn } }
-    const what = b.source === 'quoter' ? 'prop AMM profit' : b.source === 'taker' ? 'pool arbitrage profit' : 'dollar pick fees'
+    const what = b.source === 'quoter' ? 'prop AMM profit' : b.source === 'taker' ? 'pool arbitrage profit' : b.source === 'ratchetLp' ? '$RATCHET market-making fees' : 'dollar pick fees'
     const where = b.source === 'quoter' ? 'in the hook' : b.source === 'taker' ? 'in the treasury' : 'in its range'
     const later = CONFIG.ratchetAddress ? 'It burns with the next buyback.' : `It burns once ${NET.name}'s fees are bridged to Robinhood Chain.`
-    event({ kind: 'buyback', title: `Added ${usd(usdIn)} of ${what} to the burn`, detail: `${b.source === 'picks' ? 'Fees earned' : 'New profit after gas'}, past what it already gave. Its capital stays ${where}; the treasury set the same amount aside. ${later}` }, t)
+    event({ kind: 'buyback', title: `Added ${usd(usdIn)} of ${what} to the burn`, detail: `${b.source === 'picks' || b.source === 'ratchetLp' ? 'Fees earned' : 'New profit after gas'}, past what it already gave. Its capital stays ${where}; the treasury set the same amount aside. ${later}` }, t)
   }
 }
 

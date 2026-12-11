@@ -168,9 +168,9 @@ export interface AgentState {
   /** Fee ETH (wei) waiting for a RATCHET buyback. */
   feeEth: string
   /** What each prop AMM book has given the buyback vault so far (server/agent/propProfit.ts). */
-  propGiven?: Partial<Record<'quoter' | 'taker' | 'picks', { startedAt: number; usd: number }>>
+  propGiven?: Partial<Record<'quoter' | 'taker' | 'picks' | 'ratchetLp', { startedAt: number; usd: number }>>
   /** When each prop AMM book was last checked for profit to move into the vault, ms. */
-  lastPropBook?: Partial<Record<'quoter' | 'taker' | 'picks', number>>
+  lastPropBook?: Partial<Record<'quoter' | 'taker' | 'picks' | 'ratchetLp', number>>
   startUsd: number
   paused: boolean
   lastCollect: number

@@ -7,7 +7,7 @@
 export interface PropBook {
   /** 'quoter': the hook on Robinhood Chain. 'taker': the pool arbitrage on Elysium. 'picks': the fees
    *  the dollar picks earn (server/agent/dollarPicks.ts), which go to the burn like the agent's own. */
-  source: 'quoter' | 'taker' | 'picks'
+  source: 'quoter' | 'taker' | 'picks' | 'ratchetLp'
   /** When the book started; a new book counts from zero again. */
   startedAt: number
   /** What its trades made against the fair price at the time, after all gas. */

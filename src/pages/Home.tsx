@@ -114,7 +114,8 @@ export function Home() {
   const split = [`Agent ${fmtUsd(treasury)}`, `Prop AMM ${fmtUsd(prop)}`, ...(safe >= 0.5 ? [`Multisig ${fmtUsd(safe)}`] : [])].join(' · ')
   // the agent's pools: new tokens and Ratchet Picks, plus the dollar picks (counted in picksUsd)
   const dollarOpen = (w.dollarPicks ?? []).reduce((n, d) => n + d.positions.filter((p) => p.status === 'active').length, 0)
-  const deployed = deployedUsd(w) + (w.treasury.picksUsd ?? 0)
+  const lpRatchet = w.treasury.ratchetLpUsd ?? 0
+  const deployed = deployedUsd(w) + (w.treasury.picksUsd ?? 0) + lpRatchet
   // gain or loss on the money the agent put into pools, fees aside; the treasury's own start figure
   // would count every top-up as profit
   const poolsPnl = w.positionOrder.reduce((s, id) => { const p = w.positions[id]; const t = w.tokens[p.tokenId]; return t ? s + positionPnl(p, t) : s }, 0)
@@ -254,7 +255,7 @@ export function Home() {
             </>
           }
         />
-        <Stat label="In pools now" value={fmtUsd(deployed)} sub={`${active.length + dollarOpen} pool${active.length + dollarOpen === 1 ? '' : 's'} · ${fmtPct(deployed / Math.max(1e-9, treasury), 0).replace('+', '')} of the agent’s money`} />
+        <Stat label="In pools now" value={fmtUsd(deployed)} sub={`${active.length + dollarOpen + (lpRatchet > 0 ? 1 : 0)} pool${active.length + dollarOpen + (lpRatchet > 0 ? 1 : 0) === 1 ? '' : 's'} · ${fmtPct(deployed / Math.max(1e-9, treasury), 0).replace('+', '')} of the agent’s money`} />
         <Stat label="Pools checked" value={fmtNum(w.candidates, 0)} sub={`${entered} entered · ${fmtNum(w.scanned, 0)} new pools seen`} />
       </section>
 

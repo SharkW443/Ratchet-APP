@@ -43,6 +43,16 @@ The hook has had no outside fills: the routers do not find it. Meanwhile ordinar
   - **Brakes.** Admin `takerWatch` (back to watch, and it stays there) and `takerOff`, both kept across restarts; `stopAll` stops it too. `takerLive` switches it on without waiting for the record; it is an owner action. `takerStatus` shows its view. Run `npm run taker-rehearsal` against a fork to see the whole path.
 - **Dashboard.** The Elysium panel's "Pool arbitrage" block shows the pool against fair, the trades with their edge over fair, gas, and the result against holding.
 
+## $RATCHET market making (Robinhood Chain)
+
+The treasury makes the market in $RATCHET's own pool (WETH/RATCHET on QHooks, 3% fee). It runs Prop AMM style: the range stays next to the price, the fees go to the burn.
+
+- **Opening.** Once, about a minute after a live start, it takes up to `PROPAMM_RATCHET_LP_USD` ($94) of the treasury's free ETH. The gas reserve and the ETH waiting for the buyback stay in the wallet. It wraps the ETH and buys the range's $RATCHET share in the pool, sized for the price after its own buy. Then it puts both coins in one range about ±`PROPAMM_RATCHET_LP_WIDTH_PCT` (30%) around the price. If any step fails, the coins come back to the treasury. It does not open again by itself after a close.
+- **Fees.** Every `PROPAMM_RATCHET_LP_COLLECT_HOURS` (4) it collects them, once at least $0.50 is owed. The $RATCHET fees go to the dead address. The ETH fees are unwrapped and join the buyback, which burns $RATCHET too.
+- **Re-centre.** If the price stays out of the range for `PROPAMM_RATCHET_LP_RECENTRE_MIN` (30) minutes, the range is taken out and set again next to the price on one side, without swapping. Above the range the position is all ETH, so it becomes bids just under the price. Below the range it is all $RATCHET, so it becomes asks just over the price.
+- **Owner actions.** `ratchetLpStatus` shows the book. `ratchetLpClose` takes it out: ETH back unwrapped, $RATCHET kept in the treasury. It is a brake, so the token alone is enough. `ratchetLpOpen` with `usd` plans a new opening, and with `"send":true` it sends it; this is an owner action.
+- **Rehearsal.** `npm run ratchet-lp-rehearsal` with `FORK_URL` set to an anvil fork of Robinhood Chain runs the whole path on a copy of the chain: opening, fees, burn, re-centre, close, no reopening after a restart.
+
 ## Choosing the next pools (scouts)
 
 The first book quotes ETH against USDG, the chain's most competitive pair: its main pool charges well under 1 bp, so a router has no reason to send a swap to a book quoting about 10 bp. The next pools are chosen the way the LP agent chooses its pools: by scanning every busy pair and replaying the real swaps (`server/pools/propscout.ts`, in the pool finder's process; nothing is signed or sent).
@@ -179,3 +189,7 @@ Stopping:
 | `PROPAMM_OPERATOR_GAS_USD` | 1 | Gas the treasury sends the operator when it runs low. |
 | `PROPAMM_SHADOW_CAPITAL_USD` | 20000 | Shadow mode's simulated book. |
 | `PROPAMM_LATENCY_MS` | 1000 | Shadow mode's assumed posting delay. |
+| `PROPAMM_RATCHET_LP_USD` | 94 on Robinhood Chain, live | ETH the $RATCHET market making opens with (0 turns it off). |
+| `PROPAMM_RATCHET_LP_WIDTH_PCT` | 30 | Range either side of the price. |
+| `PROPAMM_RATCHET_LP_RECENTRE_MIN` | 30 | Minutes out of the range before it is set again next to the price. |
+| `PROPAMM_RATCHET_LP_COLLECT_HOURS` | 4 | Hours between fee collections. |

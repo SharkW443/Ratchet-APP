@@ -63,6 +63,15 @@ export const PROP = {
   /** Check each trade with a call before sending it. Saves a reverted trade's gas, costs time; off
    *  where gas is tiny and gaps close fast. */
   takerPrecheck: flag('PROPAMM_TAKER_PRECHECK', !rh),
+  /** Market making in $RATCHET's own pool (ratchetLp.ts): dollars of the treasury's ETH it opens with,
+   *  once, on the chain $RATCHET trades on (0: off). The owners chose $94 on 11 December 2026. */
+  ratchetLpUsd: CONFIG.live && CONFIG.ratchetAddress ? num('PROPAMM_RATCHET_LP_USD', 94) : 0,
+  /** Half width of its range around the price, percent. */
+  ratchetLpWidthPct: num('PROPAMM_RATCHET_LP_WIDTH_PCT', 30),
+  /** Minutes the price stays outside the range before it is set again next to the price. */
+  ratchetLpRecentreMin: num('PROPAMM_RATCHET_LP_RECENTRE_MIN', 30),
+  /** Hours between fee collections (each collection burns the $RATCHET fees). */
+  ratchetLpCollectHours: num('PROPAMM_RATCHET_LP_COLLECT_HOURS', 4),
   takerPoolFee: num('PROPAMM_TAKER_POOL_FEE', 500),
   /** Trade once the pool is this far past its fee from fair. */
   takerEdgeBps: num('PROPAMM_TAKER_EDGE_BPS', 5),

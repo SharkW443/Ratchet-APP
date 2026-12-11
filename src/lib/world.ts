@@ -192,6 +192,9 @@ export interface LiveInfo {
   paused: boolean
   wallet: string | null
   walletEth: number
+  /** Wrapped native coin and stablecoin in the treasury, counted in its idle value. */
+  walletWrapped?: number
+  walletStable?: number
   ethUsd: number
   /** Fees waiting for the next RATCHET buyback. */
   feeVaultEth: number

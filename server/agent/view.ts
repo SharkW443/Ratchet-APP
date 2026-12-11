@@ -38,6 +38,9 @@ export interface LiveInfo {
   paused: boolean
   wallet: string | null
   walletEth: number
+  /** Wrapped native coin and stablecoin in the treasury, counted in its idle value. */
+  walletWrapped?: number
+  walletStable?: number
   ethUsd: number
   feeVaultEth: number
   feeVaultUsd: number
@@ -123,6 +126,13 @@ function stubPool(pos: PosRec): PoolRec {
   }
 }
 
+/** Wrapped native coin and stablecoin the treasury holds beside its native balance: the pool
+ *  arbitrage trades with them (see server/propamm/taker.ts). Read by the worker every 20 s. */
+let walletTokens = { wrapped: 0, stable: 0 }
+export function setWalletTokens(t: { wrapped: number; stable: number }) {
+  walletTokens = t
+}
+
 export function buildWorld(): LiveWorld {
   const st = agent.s
   const E = st.ethUsd || 0
@@ -159,7 +169,8 @@ export function buildWorld(): LiveWorld {
     startedAt: st.startedAt,
     tokens, tokenOrder, positions, positionOrder: st.positionOrder.map(pid).filter((id) => positions[id]),
     buybacks, events,
-    treasury: { startUsd: st.startUsd, idleUsd: idleEth * E },
+    // the native coin outside the fee vault, plus the wrapped coin and dollars the treasury also holds
+    treasury: { startUsd: st.startUsd, idleUsd: idleEth * E + (isLive() ? walletTokens.wrapped * E + walletTokens.stable : 0) },
     ratchet: { supply0: r?.supply ?? 0, burned: r?.burned ?? 0, price: r?.price ?? 0, L: 0, history: r?.history ?? [] },
     feeHours: st.feeHours,
     // pools that reached a verdict, so each funnel step is a subset of the one above
@@ -178,6 +189,8 @@ export function buildWorld(): LiveWorld {
       paused: st.paused,
       wallet: treasury?.address ?? null,
       walletEth: Number(agent.walletWei) / 1e18,
+      walletWrapped: walletTokens.wrapped,
+      walletStable: walletTokens.stable,
       ethUsd: E,
       feeVaultEth: feeEth,
       feeVaultUsd: feeEth * E,

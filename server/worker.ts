@@ -3,12 +3,12 @@
 import { adminAction, agent, setPicks, setPropBooks, startAgent, stopAgent } from './agent/agent.ts'
 import type { PickFeed } from './agent/pickFeed.ts'
 import type { PropBook } from './agent/propProfit.ts'
-import { buildWorld } from './agent/view.ts'
+import { buildWorld, setWalletTokens } from './agent/view.ts'
 import { propammAdmin } from './propamm/admin.ts'
 import { indexAdmin } from './indexes/admin.ts'
 import { safeAdmin } from './safe/admin.ts'
 import { PropAmm } from './propamm/quoter.ts'
-import { NET, erc20Abi, pub } from './agent/chain.ts'
+import { NET, erc20Abi, pub, treasury } from './agent/chain.ts'
 import { SAFE_ADDRESS } from '../src/lib/safe.ts'
 import { Taker } from './propamm/taker.ts'
 
@@ -68,6 +68,17 @@ const readSafe = async () => {
   const price = agent.s.ethUsd || 0
   process.send?.({ type: 'safe', view: { chain: process.env.CHAIN, native: nativeAmt, stable: stableAmt, usd: price ? nativeAmt * price + stableAmt : null, at: Date.now() } })
 }
+// The treasury's wrapped coin and dollars (the pool arbitrage trades with them), for its value on the site.
+const readWallet = async () => {
+  if (!treasury) return
+  const [wrapped, stable] = (await Promise.all([
+    pub.readContract({ address: NET.addr.weth, abi: erc20Abi, functionName: 'balanceOf', args: [treasury.address] }),
+    pub.readContract({ address: NET.addr.stable, abi: erc20Abi, functionName: 'balanceOf', args: [treasury.address] }),
+  ])) as [bigint, bigint]
+  setWalletTokens({ wrapped: Number(wrapped) / 1e18, stable: Number(stable) / 10 ** NET.usd.stableDecimals })
+}
+setTimeout(() => void readWallet().catch(() => {}), 3_000)
+setInterval(() => void readWallet().catch((e: Error) => console.error('[worker] could not read the treasury tokens:', e.message)), 20_000)
 setTimeout(() => void readSafe().catch(() => {}), 5_000)
 setInterval(() => void readSafe().catch((e: Error) => console.error('[worker] could not read the multisig:', e.message)), 20_000)
 

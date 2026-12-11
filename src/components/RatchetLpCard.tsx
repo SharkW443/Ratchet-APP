@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { API } from '../lib/api'
 import { fmtUsd } from '../lib/format'
 import { RATCHET_ADDRESS } from '../lib/token'
@@ -8,33 +9,54 @@ import { ChainTag, age } from './PoolCard'
 import { TokenArt } from './TokenArt'
 
 /** The treasury's range in $RATCHET's own pool (server/propamm/ratchetLp.ts), as /api/propamm reports it. */
-interface RatchetLpPos {
+export interface RatchetLpPos {
   status: 'active' | 'closed'
   openedAt: number
   closedAt: number | null
+  closeReason?: string | null
   depositUsd: number
+  depositEth?: number
   worthUsd: number
+  /** Coins in the range now, and fees earned but not collected yet. */
+  eth?: number | null
+  ratchet?: number | null
+  owedUsd?: number
   feesUsd: number
+  burnedRatchet?: number
   gasUsd: number
   pnlUsd: number
   vsHoldUsd: number | null
-  inRange: boolean
-  loPerM: number
-  hiPerM: number
-  pricePerM: number
-  tokenId?: string
+  inRange: boolean | null
+  loPerM: number | null
+  hiPerM: number | null
+  pricePerM: number | null
+  rebalances?: number
+  outSince?: number | null
+  tokenId?: string | null
+  tickLower?: number | null
+  tickUpper?: number | null
+  txs?: string[]
+  log?: { t: number; text: string; tx?: string }[]
 }
-interface RatchetLpView {
+export interface RatchetLpView {
   status: string
+  reason?: string
   pool: { id: string; feePct: number; hook: string } | null
+  widthPct?: number
+  recentreMin?: number
+  collectHours?: number
+  feesUsd?: number
+  burnedRatchet?: number
+  feesEthUsd?: number
   position: RatchetLpPos | null
 }
 
-const POSITION_NFT = 'https://robinhoodchain.blockscout.com/token/0x58daec3116aae6d93017baaea7749052e8a04fa7/instance/'
-const TOKEN_PAGE = `https://robinhoodchain.blockscout.com/token/${RATCHET_ADDRESS}`
+export const POSITION_NFT = 'https://robinhoodchain.blockscout.com/token/0x58daec3116aae6d93017baaea7749052e8a04fa7/instance/'
+export const TOKEN_PAGE = `https://robinhoodchain.blockscout.com/token/${RATCHET_ADDRESS}`
 
-/** Reads the $RATCHET position from the prop AMM view every 15 s; null until there is one. */
-export function useRatchetLp() {
+/** Reads the $RATCHET position from the prop AMM view every 15 s; null until there is one (with
+ *  `any`, also a view that has no position yet). */
+export function useRatchetLp(any = false) {
   const [view, setView] = useState<RatchetLpView | null>(null)
   useEffect(() => {
     let alive = true
@@ -44,7 +66,7 @@ export function useRatchetLp() {
         if (!res.ok) return
         const j = (await res.json()) as { chains?: { chain: string; ratchetLp?: RatchetLpView | null }[] }
         const v = j.chains?.find((c) => c.chain === 'robinhood')?.ratchetLp ?? null
-        if (alive && v?.position) setView(v)
+        if (alive && v && (any || v.position)) setView(v)
       } catch {
         // keep the last answer
       }
@@ -55,7 +77,7 @@ export function useRatchetLp() {
       alive = false
       clearInterval(t)
     }
-  }, [])
+  }, [any])
   return view
 }
 
@@ -70,9 +92,8 @@ export function RatchetLpCard({ view, now }: { view: RatchetLpView; now: number 
   const days = Math.max(1 / 24, ((p.closedAt ?? now) - p.openedAt) / 86_400_000)
   const apr = p.depositUsd > 0 ? (p.feesUsd / p.depositUsd) * (365 / days) : 0
   const pct = p.pnlUsd / Math.max(1e-9, p.depositUsd)
-  const href = p.tokenId ? `${POSITION_NFT}${p.tokenId}` : TOKEN_PAGE
   return (
-    <a href={href} target="_blank" rel="noreferrer" className="group relative block overflow-hidden rounded-[16px] border border-accent/30 bg-[#050506] transition-colors hover:border-accent/60">
+    <Link to="/pool/ratchet" className="group relative block overflow-hidden rounded-[16px] border border-accent/30 bg-[#050506] transition-colors hover:border-accent/60">
       <div className="relative aspect-[16/10]">
         <Floor horizon={0.66} intensity={active ? 1 : 0.5} />
         <div className="absolute inset-x-0 top-[16%] flex justify-center">
@@ -125,7 +146,7 @@ export function RatchetLpCard({ view, now }: { view: RatchetLpView; now: number 
         </span>
         {active && <span className="glow-line absolute inset-x-6 bottom-0 h-px opacity-70" />}
       </div>
-    </a>
+    </Link>
   )
 }
 
@@ -133,7 +154,7 @@ export function RatchetLpCard({ view, now }: { view: RatchetLpView; now: number 
 export function RatchetLpNote({ view }: { view: RatchetLpView }) {
   const p = view.position
   if (!p) return null
-  const per = (x: number) => `$${x.toFixed(2)}`
+  const per = (x: number | null) => `$${(x ?? 0).toFixed(2)}`
   return (
     <p className="mt-2 text-[13px] leading-relaxed text-muted">
       The treasury provides both sides of {'$'}RATCHET's launch pool, in a range from {per(p.loPerM)} to {per(p.hiPerM)} per million {'$'}RATCHET (now {per(p.pricePerM)}). Worth {fmtUsd(p.worthUsd)} with its fees

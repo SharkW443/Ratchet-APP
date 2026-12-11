@@ -162,8 +162,10 @@ export function FeedItem({ e, now, expand = false }: { e: AgentEvent; now: numbe
   const m = EVENT_META[e.kind]
   const [open, setOpen] = useState(expand)
   const Icon = m.icon
-  const title = e.positionId ? (
-    <Link to={`/pool/${e.positionId}`} className="hover:underline">
+  // the treasury's market making in $RATCHET's own pool has its own page, not an agent position id
+  const to = e.positionId ? `/pool/${e.positionId}` : /\$RATCHET market-making/i.test(e.title) ? '/pool/ratchet' : null
+  const title = to ? (
+    <Link to={to} className="hover:underline">
       {e.title}
     </Link>
   ) : (

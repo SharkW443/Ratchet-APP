@@ -7,6 +7,9 @@ import { getChain, type ChainId } from './chains'
 import type { PoolRow } from './pools'
 import { walletCall } from './wallet'
 import { API } from './api'
+import { perUnit, sqrtAtTick } from './lpMath'
+
+export { perUnit, sqrtAtTick }
 
 export const NATIVE: Address = '0x0000000000000000000000000000000000000000'
 
@@ -36,8 +39,25 @@ const POOL_KEY = { type: 'tuple', components: [
   { name: 'hooks', type: 'address' },
 ] } as const
 
+const router = parseAbi(['function execute(bytes commands, bytes[] inputs, uint256 deadline) payable'])
+const quoterAbi = parseAbi([
+  'struct PoolKey { address currency0; address currency1; uint24 fee; int24 tickSpacing; address hooks; }',
+  'struct QuoteExactSingleParams { PoolKey poolKey; bool zeroForOne; uint128 exactAmount; bytes hookData; }',
+  'function quoteExactInputSingle(QuoteExactSingleParams params) returns (uint256 amountOut, uint256 gasEstimate)',
+])
+
 // v4-periphery Actions
-const A = { DECREASE_LIQUIDITY: 0x01, MINT_POSITION: 0x02, BURN_POSITION: 0x03, SETTLE_PAIR: 0x0d, TAKE_PAIR: 0x11, SWEEP: 0x14 }
+const A = {
+  DECREASE_LIQUIDITY: 0x01, MINT_POSITION: 0x02, BURN_POSITION: 0x03, SWAP_EXACT_IN_SINGLE: 0x06,
+  SETTLE: 0x0b, SETTLE_ALL: 0x0c, SETTLE_PAIR: 0x0d, TAKE: 0x0e, TAKE_ALL: 0x0f, TAKE_PAIR: 0x11, SWEEP: 0x14, WRAP: 0x15, UNWRAP: 0x16,
+}
+// Universal Router commands
+const CMD = { WRAP_ETH: 0x0b, UNWRAP_WETH: 0x0c, V4_SWAP: 0x10 }
+/** "Whatever is owed" for SETTLE and TAKE, "the contract's whole balance" for WRAP and UNWRAP, and
+ *  "this contract" as a recipient (v4-periphery ActionConstants; the Universal Router's are the same). */
+const OPEN_DELTA = 0n
+const CONTRACT_BALANCE = 1n << 255n
+const ADDRESS_THIS: Address = '0x0000000000000000000000000000000000000002'
 const DYNAMIC_FEE = 0x800000
 
 export interface Key {
@@ -82,13 +102,6 @@ export async function slot0(chain: ChainId, poolId: Hex) {
 // ---------- amounts ----------
 
 const Q96 = 2 ** 96
-export const sqrtAtTick = (t: number) => Math.exp((t * Math.log(1.0001)) / 2)
-
-/** Raw token amounts per unit of liquidity at sqrt price s (raw) in [sa, sb]. */
-export function perUnit(s: number, sa: number, sb: number): [number, number] {
-  const c = Math.min(Math.max(s, sa), sb)
-  return [1 / c - 1 / sb, c - sa]
-}
 
 export interface Plan {
   liquidity: bigint
@@ -176,6 +189,121 @@ export async function directApproval(token: Address, symbol: string, owner: Addr
   return [{ to: token, value: 0n, label: `Allow ${who} to take ${symbol}`, data: encodeFunctionData({ abi: erc20, functionName: 'approve', args: [spender, amount] }) }]
 }
 
+// ---------- native ETH in and out of a WETH pool ----------
+// A pool quoted in WETH (currency0 = WETH), used from a wallet that holds plain ETH: the Universal
+// Router wraps for the buy, the position manager wraps for the deposit and unwraps on the way out,
+// so the wallet never holds WETH and never approves it.
+
+const ab = (types: string[], values: unknown[]) => encodeAbiParameters(types.map((type) => ({ type })), values as never)
+const bytes = (xs: number[]) => toHex(new Uint8Array(xs))
+
+/** Universal Router 2.1's single-pool exact-input swap (its struct carries minHopPriceX36). */
+function swapSingle(key: Key, zeroForOne: boolean, amountIn: bigint, minOut: bigint): Hex {
+  return encodeAbiParameters(
+    [{ type: 'tuple', components: [{ name: 'poolKey', ...POOL_KEY }, { name: 'zeroForOne', type: 'bool' }, { name: 'amountIn', type: 'uint128' }, { name: 'amountOutMinimum', type: 'uint128' }, { name: 'minHopPriceX36', type: 'uint256' }, { name: 'hookData', type: 'bytes' }] }],
+    [{ poolKey: { ...key }, zeroForOne, amountIn, amountOutMinimum: minOut, minHopPriceX36: 0n, hookData: '0x' }],
+  )
+}
+
+/** What the pool would pay out for `amountIn` now (the v4 quoter, read through the wallet). */
+export async function quoteExactIn(chain: ChainId, key: Key, zeroForOne: boolean, amountIn: bigint): Promise<bigint> {
+  const q = getChain(chain).v4.quoter
+  if (!q) throw new Error('No quoter on this chain')
+  const data = encodeFunctionData({ abi: quoterAbi, functionName: 'quoteExactInputSingle', args: [{ poolKey: { ...key }, zeroForOne, exactAmount: amountIn, hookData: '0x' }] })
+  return read(q, data, (r) => decodeFunctionResult({ abi: quoterAbi, functionName: 'quoteExactInputSingle', data: r })[0])
+}
+
+/** Buy currency1 with `ethIn` of native ETH in a WETH/currency1 pool: the router wraps it and pays
+ *  the pool, so no approval is needed. Fails unless at least `minOut` comes back. */
+export function buyWithEthTx(chain: ChainId, key: Key, ethIn: bigint, minOut: bigint, symbol: string): Tx {
+  const v4 = ab(['bytes', 'bytes[]'], [bytes([A.SWAP_EXACT_IN_SINGLE, A.SETTLE, A.TAKE_ALL]), [swapSingle(key, true, ethIn, minOut), ab(['address', 'uint256', 'bool'], [key.currency0, OPEN_DELTA, false]), ab(['address', 'uint256'], [key.currency1, minOut])]])
+  const data = encodeFunctionData({ abi: router, functionName: 'execute', args: [bytes([CMD.WRAP_ETH, CMD.V4_SWAP]), [ab(['address', 'uint256'], [ADDRESS_THIS, ethIn]), v4], deadline()] })
+  return { to: getChain(chain).v4.universalRouter as Address, data, value: ethIn, label: `Buy ${symbol} with ETH` }
+}
+
+/** Sell `amountIn` of currency1 for native ETH in a WETH/currency1 pool: the pool pays WETH to the
+ *  router, which unwraps it to `to`. Needs currency1 approved to Permit2 and Permit2 to the router. */
+export function sellForEthTx(chain: ChainId, key: Key, amountIn: bigint, minEth: bigint, to: Address, symbol: string): Tx {
+  const v4 = ab(['bytes', 'bytes[]'], [bytes([A.SWAP_EXACT_IN_SINGLE, A.SETTLE_ALL, A.TAKE]), [swapSingle(key, false, amountIn, minEth), ab(['address', 'uint256'], [key.currency1, amountIn]), ab(['address', 'address', 'uint256'], [key.currency0, ADDRESS_THIS, OPEN_DELTA])]])
+  const data = encodeFunctionData({ abi: router, functionName: 'execute', args: [bytes([CMD.V4_SWAP, CMD.UNWRAP_WETH]), [v4, ab(['address', 'uint256'], [to, minEth])], deadline()] })
+  return { to: getChain(chain).v4.universalRouter as Address, data, value: 0n, label: `Sell ${symbol} for ETH` }
+}
+
+/** Deposit into a WETH/currency1 pool paying the WETH side in native ETH: the position manager wraps
+ *  exactly what the mint takes and sends the rest of `amount0Max` back in the same transaction.
+ *  currency1 (when the range needs any) comes from the wallet through Permit2. */
+export function mintWithEthTx(chain: ChainId, key: Key, tickLower: number, tickUpper: number, plan: Plan, owner: Address): Tx {
+  const actions = [A.MINT_POSITION, A.WRAP, A.SETTLE]
+  const params: Hex[] = [
+    encodeAbiParameters(
+      [POOL_KEY, { type: 'int24' }, { type: 'int24' }, { type: 'uint256' }, { type: 'uint128' }, { type: 'uint128' }, { type: 'address' }, { type: 'bytes' }],
+      [{ ...key }, tickLower, tickUpper, plan.liquidity, plan.amount0Max, plan.amount1Max, owner, '0x'],
+    ),
+    ab(['uint256'], [OPEN_DELTA]),
+    ab(['address', 'uint256', 'bool'], [key.currency0, OPEN_DELTA, false]),
+  ]
+  if (plan.amount1Max > 0n) {
+    actions.push(A.SETTLE)
+    params.push(ab(['address', 'uint256', 'bool'], [key.currency1, OPEN_DELTA, true]))
+  }
+  actions.push(A.SWEEP)
+  params.push(ab(['address', 'address'], [NATIVE, owner]))
+  return { to: getChain(chain).v4.positionManager as Address, data: modify(actions, params), value: plan.amount0Max, label: 'Deposit' }
+}
+
+/** The WETH side out as plain ETH, the currency1 side as it is: after a burn or a fee collection. */
+function payOutEth(key: Key, to: Address): { actions: number[]; params: Hex[] } {
+  return {
+    actions: [A.TAKE, A.UNWRAP, A.SWEEP, A.TAKE],
+    params: [
+      ab(['address', 'address', 'uint256'], [key.currency0, ADDRESS_THIS, OPEN_DELTA]),
+      ab(['uint256'], [CONTRACT_BALANCE]),
+      ab(['address', 'address'], [NATIVE, to]),
+      ab(['address', 'address', 'uint256'], [key.currency1, to, OPEN_DELTA]),
+    ],
+  }
+}
+
+/** Withdraws everything, collects the fees and burns the NFT; the WETH side arrives as plain ETH. */
+export function closeToEthTx(chain: ChainId, key: Key, tokenId: bigint, min0: bigint, min1: bigint, to: Address): Tx {
+  const out = payOutEth(key, to)
+  return {
+    to: getChain(chain).v4.positionManager as Address,
+    data: modify([A.BURN_POSITION, ...out.actions], [ab(['uint256', 'uint128', 'uint128', 'bytes'], [tokenId, min0, min1, '0x']), ...out.params]),
+    value: 0n,
+    label: 'Withdraw and close',
+  }
+}
+
+/** Collects the fees a position earned and leaves its liquidity in place; WETH arrives as ETH. */
+export function collectToEthTx(chain: ChainId, key: Key, tokenId: bigint, to: Address): Tx {
+  const out = payOutEth(key, to)
+  return {
+    to: getChain(chain).v4.positionManager as Address,
+    data: modify([A.DECREASE_LIQUIDITY, ...out.actions], [ab(['uint256', 'uint256', 'uint128', 'uint128', 'bytes'], [tokenId, 0n, 0n, 0n, '0x']), ...out.params]),
+    value: 0n,
+    label: 'Collect fees',
+  }
+}
+
+const stateViewMore = parseAbi([
+  'function getFeeGrowthInside(bytes32 poolId, int24 tickLower, int24 tickUpper) view returns (uint256 feeGrowthInside0X128, uint256 feeGrowthInside1X128)',
+  'function getPositionInfo(bytes32 poolId, address owner, int24 tickLower, int24 tickUpper, bytes32 salt) view returns (uint128 liquidity, uint256 feeGrowthInside0LastX128, uint256 feeGrowthInside1LastX128)',
+])
+
+/** Fees a position has earned and not collected yet, raw token0 and token1. */
+export async function feesOwed(chain: ChainId, poolId: Hex, x: LivePosition): Promise<[bigint, bigint]> {
+  const c = getChain(chain).v4
+  const [now, last] = await Promise.all([
+    read(c.stateView, encodeFunctionData({ abi: stateViewMore, functionName: 'getFeeGrowthInside', args: [poolId, x.tickLower, x.tickUpper] }), (r) => decodeFunctionResult({ abi: stateViewMore, functionName: 'getFeeGrowthInside', data: r })),
+    read(c.stateView, encodeFunctionData({ abi: stateViewMore, functionName: 'getPositionInfo', args: [poolId, c.positionManager as Address, x.tickLower, x.tickUpper, toHex(x.tokenId, { size: 32 })] }), (r) => decodeFunctionResult({ abi: stateViewMore, functionName: 'getPositionInfo', data: r })),
+  ])
+  const M = 1n << 256n
+  const Q128 = 1n << 128n
+  const owed = (g: bigint, l: bigint) => ((((g - l) % M) + M) % M * last[0]) / Q128
+  return [owed(now[0], last[1]), owed(now[1], last[2])]
+}
+
 // ---------- simulation and sending ----------
 
 export interface SimResult {
@@ -204,12 +332,13 @@ export async function send(from: Address, tx: Tx): Promise<{ hash: Hex; logs: { 
   for (let i = 0; i < 180; i++) {
     const r = (await walletCall('eth_getTransactionReceipt', [hash]).catch(() => null)) as { status: Hex; logs: { address: string; topics: Hex[]; data: Hex }[] } | null
     if (r) {
-      if (r.status !== '0x1') throw new Error(`${tx.label} failed on chain (${hash.slice(0, 10)}…)`)
+      // marked, so a caller can tell a revert (it may plan again) from a decline or a timeout
+      if (r.status !== '0x1') throw Object.assign(new Error(`${tx.label} failed on chain (${hash.slice(0, 10)}…)`), { reverted: true, hash })
       return { hash, logs: r.logs }
     }
     await sleep(1000)
   }
-  throw new Error(`${tx.label} did not land in 3 minutes; check your wallet (${hash.slice(0, 10)}…)`)
+  throw Object.assign(new Error(`${tx.label} did not land in 3 minutes; check your wallet (${hash.slice(0, 10)}…)`), { timeout: true, hash })
 }
 
 /** The position NFT minted in a deposit's receipt. */

@@ -7,6 +7,7 @@ import { CHAINS, type ChainId } from '../lib/chains'
 import { fmtNum, fmtUsd, timeAgo } from '../lib/format'
 import { feeLabel, pct, poolName, signedPct, usePoolsApi, type FinderStatus, type Pick, type PoolRow, type SearchAnswer, type TokenHit } from '../lib/pools'
 import { API } from '../lib/api'
+import { reviewedPool } from '../lib/reviewedPools'
 
 type Tab = 'picks' | 'search'
 type Sort = 'fees' | 'volume' | 'depth' | 'apr'
@@ -58,6 +59,7 @@ function PickCard({ p }: { p: Pick }) {
   const r = p.answer?.report
   const best = r?.best
   const to = p.pool ? `/explore/${p.chain}/${p.pool.id}` : undefined
+  const own = p.pool ? reviewedPool(p.chain, p.pool.id, p.pool.hooks) : undefined
   return (
     <section className="panel flex flex-col p-5">
       <div className="flex items-start justify-between gap-3">
@@ -93,7 +95,12 @@ function PickCard({ p }: { p: Pick }) {
         </>
       )}
       {p.status === 'error' && <p className="mt-4 text-[13px] text-down">{p.error}</p>}
-      <div className="mt-auto pt-5">
+      <div className="mt-auto flex flex-wrap gap-2 pt-5">
+        {own ? (
+          <Link to={own.page} className="btn btn-primary inline-flex min-h-[40px] items-center gap-2 px-4 text-[13px]">
+            Pool page and deposits <ArrowUpRight size={14} />
+          </Link>
+        ) : null}
         {to ? (
           <Link to={to} className="btn btn-ghost inline-flex min-h-[40px] items-center gap-2 px-4 text-[13px]">
             See the replay <ArrowUpRight size={14} />

@@ -22,6 +22,9 @@ import { slimPick, toDollarFeed, toFeed, type DollarFeed } from './agent/pickFee
 import { pickTicks } from './agent/trader.ts'
 import { bookFunding, planTrade, swapOut, watchVerdict } from './propamm/takerRules.ts'
 import { checkRelayQuote, TREASURIES } from './agent/relay.ts'
+import { RATCHET_POOL, reviewedPool } from '../src/lib/reviewedPools.ts'
+import { basePrice, priceChange, toCandles } from './pools/candles.ts'
+import { buyAmount, liquidityFor, liquidityInBand, minOutInBand, perUnit, rangeAbove, rangeAround, share1, sqrtAtTick, token1InBand } from '../src/lib/lpMath.ts'
 
 let passed = 0
 let failed = 0
@@ -307,6 +310,87 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
   refused('it needs more than one step', quote({ steps: 2 }))
   refused('the step is a signature, not a transaction', quote({ kind: 'signature' }))
   check('bridge: the destination is hard-coded to the treasuries', TREASURIES.robinhood.address === '0x0fc06eAC1eA156A56d3018bf59b6a408e9642844' && TREASURIES.elysium.chainId === 99901)
+}
+
+// ---------------------------------------------------------------- wallet deposits into a pool with a hook
+
+{
+  const R = RATCHET_POOL
+  check('the $RATCHET pool is allowed with its own hook', reviewedPool('robinhood', R.id, R.hooks)?.id === R.id)
+  check('the allowlist ignores letter case', !!reviewedPool('robinhood', R.id.toUpperCase().replace('0X', '0x'), '0x34ac8C4E6CA3D5B70A5321b648D0Db9451C060Cc'))
+  check('the same launchpad hook on another pool is not allowed', !reviewedPool('robinhood', '0x' + '1'.repeat(64), R.hooks))
+  check('the $RATCHET pool id with another hook is not allowed', !reviewedPool('robinhood', R.id, '0x' + '2'.repeat(40)))
+  check('no hook, or another chain, is not a reviewed pool', !reviewedPool('robinhood', R.id, null) && !reviewedPool('elysium', R.id, R.hooks))
+}
+
+{
+  // a WETH/TOKEN pool (token1 charted), both 18 decimals, ETH at $2,000: sqrt price 1000 means
+  // 1e6 TOKEN per WETH, so $0.002 a TOKEN
+  const o = { d0: 18, d1: 18, baseIs1: true }
+  check('candles: the token is priced in dollars through the quote token', Math.abs(basePrice(1000, o, 2000) - 0.002) < 1e-12)
+  check('candles: a higher pool price (more tokens per ETH) is a lower token price', basePrice(1100, o, 2000) < basePrice(1000, o, 2000))
+  const H = 3600
+  const t0 = 1_800_000_000 - (1_800_000_000 % H)
+  // three swaps in the first hour, one in the third; the second swap paid 0.01 WETH in (fee 3%)
+  const x = { t: [t0 + 10, t0 + 20, t0 + 30, t0 + 2 * H + 5], s: [1000, 990, 1010, 1000], L: [1, 1, 1, 1], f0: [0, 0.01e18 * 0.03, 0, 0], f1: [0, 0, 0, 0] }
+  const c = toCandles(x, { ...o, feePpm: 30_000, interval: H, quoteUsd: () => 2000 })
+  const p = (s: number) => basePrice(s, o, 2000)
+  check('candles: one bucket per hour that traded', c.length === 2 && c[0].t === t0 * 1000 && c[1].t === (t0 + 2 * H) * 1000, JSON.stringify(c.map((k) => k.t)))
+  check('candles: open, high, low and close of a bucket', c[0].o === p(1000) && c[0].h === p(990) && c[0].l === p(1010) && c[0].c === p(1010) && c[0].n === 3)
+  check('candles: a bucket opens at the previous close', c[1].o === c[0].c)
+  check('candles: volume is what was paid in, in dollars', Math.abs(c[0].v - 20) < 1e-9, `${c[0].v}`)
+  check('candles: swaps before the window only set the first open', toCandles(x, { ...o, feePpm: 30_000, interval: H, quoteUsd: () => 2000, from: t0 + 2 * H })[0].o === p(1010))
+  check('candles: no dollar price, no candle', toCandles(x, { ...o, feePpm: 30_000, interval: H, quoteUsd: () => null }).length === 0)
+  // the 24-hour change comes from the swaps, not from any bucket size
+  const ch = priceChange(x, { ...o, quoteUsd: () => 2000 }, t0 + 25)
+  check('24h change: from the last swap at or before the cut to the latest', !!ch && ch.from === p(990) && ch.to === p(1000) && Math.abs(ch.pct - (p(1000) / p(990) - 1)) < 1e-12 && !ch.since)
+  const young = priceChange(x, { ...o, quoteUsd: () => 2000 }, t0)
+  check('24h change: a pool younger than the window counts from its first swap', !!young && young.from === p(1000) && young.since)
+}
+
+{
+  // the deposit planner's arithmetic (src/lib/lpMath.ts)
+  const tick = 176_304
+  const [lo, hi] = rangeAround(tick, 200, 0.3)
+  check('a ±30% range sits on the tick spacing around the price', lo % 200 === 0 && hi % 200 === 0 && lo < tick && tick < hi && Math.abs(Math.exp((hi - lo) * Math.log(1.0001) / 2) - 1.3) < 0.03)
+  const [alo, ahi] = rangeAbove(tick, 200, 0.3)
+  const s = sqrtAtTick(tick)
+  check('the ETH-only range sits wholly above the price and holds no token', alo > tick && ahi > alo && share1(s, sqrtAtTick(alo), sqrtAtTick(ahi)) === 0)
+  check('a range below the price holds only the token', share1(s, sqrtAtTick(lo - 4000), sqrtAtTick(lo)) === 1)
+  const sh = share1(s, sqrtAtTick(lo), sqrtAtTick(hi))
+  check('a range around the price holds both coins', sh > 0.3 && sh < 0.7, `${sh}`)
+  const b = buyAmount(1, sh, 0.04)
+  // after the buy, the token's value over the deposit is the range's share
+  check('the buy leaves the coins in the range’s mix', Math.abs((b * 0.96) / (b * 0.96 + 1 - b) - sh) < 1e-9)
+  check('a wallet that holds enough of the token buys none', buyAmount(1, sh, 0.04, 5) === 0)
+  check('holding some of the token buys less', buyAmount(1, sh, 0.04, 0.2) < b && buyAmount(1, sh, 0.04, 0.2) > 0)
+  const [u0, u1] = perUnit(s, sqrtAtTick(lo), sqrtAtTick(hi))
+  const L = liquidityFor(s, sqrtAtTick(lo), sqrtAtTick(hi), 1e18, 1e24)
+  check('liquidity for two amounts never needs more than either', L * u0 <= 1e18 * (1 + 1e-12) && L * u1 <= 1e24 * (1 + 1e-12) && (Math.abs(L * u0 - 1e18) < 1e6 || Math.abs(L * u1 - 1e24) < 1e12))
+
+  // a deposit sized with room for the price to move fits anywhere within that move, and not far beyond
+  const sa = sqrtAtTick(lo)
+  const sb = sqrtAtTick(hi)
+  const a0 = 1e18 * u0
+  const a1 = 1e18 * u1
+  const Lb = liquidityInBand(s, sa, sb, a0, a1, 0.01)
+  const fits = (move: number) => {
+    const [x0, x1] = perUnit(s * Math.sqrt(1 + move), sa, sb)
+    return Lb * x0 <= a0 * (1 + 1e-12) && Lb * x1 <= a1 * (1 + 1e-12)
+  }
+  check('band: the deposit fits a 1% move either way', fits(0.01) && fits(-0.0099) && fits(0))
+  check('band: in a ±30% range, 1% of room keeps about 4% of each side out', Lb / 1e18 > 0.95 && Lb / 1e18 < 0.97, `${Lb / 1e18}`)
+  check('band: a range that holds no token now needs none on offer (ETH only)', liquidityInBand(s, sqrtAtTick(alo), sqrtAtTick(ahi), 1e18, 0, 0.01) > 0)
+  check('band: what to approve covers the band', token1InBand(Lb, s, sa, sb, 0.01) >= Lb * u1 && token1InBand(Lb, s, sa, sb, 0.01) <= a1 * (1 + 1e-12))
+  // a withdrawal's minimums hold anywhere within the band, and fail beyond it
+  const [m0, m1] = minOutInBand(1e18, s, sa, sb, 0.02)
+  const pays = (move: number) => {
+    const [x0, x1] = perUnit(s * Math.sqrt(1 + move), sa, sb)
+    return 1e18 * x0 >= m0 * (1 - 1e-12) && 1e18 * x1 >= m1 * (1 - 1e-12)
+  }
+  check('withdraw: any move within 2% either way passes the minimums', pays(0.02) && pays(-0.0196) && pays(0.005) && pays(-0.005))
+  check('withdraw: a 4% move fails them (a sandwich)', !pays(0.04) && !pays(-0.04))
+  check('withdraw: the minimums sit under what the range holds now', m0 < 1e18 * u0 && m1 < 1e18 * u1 && m0 > 0.9 * 1e18 * u0 && m1 > 0.9 * 1e18 * u1)
 }
 
 // ---------------------------------------------------------------- admin lockout, on a real server

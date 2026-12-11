@@ -705,6 +705,9 @@ export class RatchetLp {
             loPerM: p.status === 'active' ? Math.min(perM(p.tickLower), perM(p.tickUpper)) : null,
             hiPerM: p.status === 'active' ? Math.max(perM(p.tickLower), perM(p.tickUpper)) : null,
             pricePerM: p.last ? p.last.ratchetUsd * 1e6 : null,
+            // the range itself, so the site can offer visitors the same one
+            tickLower: p.status === 'active' ? p.tickLower : null,
+            tickUpper: p.status === 'active' ? p.tickUpper : null,
             outSince: p.outSince ?? null,
             rebalances: p.rebalances,
             tokenId: p.tokenId ?? null,

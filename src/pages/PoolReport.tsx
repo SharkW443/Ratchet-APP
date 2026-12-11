@@ -8,6 +8,7 @@ import { fmtNum, fmtUsd, shortAddr } from '../lib/format'
 import { feeLabel, pct, poolName, signedPct, usePoolsApi, type PoolRow, type StrategyAnswer, type Summary } from '../lib/pools'
 import { AddLiquidity, MyPositions } from '../components/AddLiquidity'
 import { API } from '../lib/api'
+import { reviewedPool } from '../lib/reviewedPools'
 
 const DAYS = [3, 7] as const
 
@@ -33,6 +34,8 @@ export function PoolReport() {
   const a = strat.data
   const r = a?.report
   const best = r?.best
+  // a pool with a reviewed hook has its own page, which takes deposits in plain ETH
+  const own = reviewedPool(p.chain, p.id, p.hooks)
 
   return (
     <div>
@@ -52,6 +55,18 @@ export function PoolReport() {
           </button>
         </span>
       </PageHead>
+
+      {own ? (
+        <div className="mb-5 rounded-xl border border-accent/40 bg-accent/[0.06] px-4 py-3 text-[13px]">
+          <p className="font-medium text-accent">This pool has its own page</p>
+          <p className="mt-1 text-muted">
+            Its hook was reviewed and deposits are on, paid in plain ETH, with the risks spelled out first.{' '}
+            <Link to={own.page} className="text-ink underline underline-offset-2">
+              Open the pool page and deposit →
+            </Link>
+          </p>
+        </div>
+      ) : null}
 
       {p.flags?.length ? (
         <div className="mb-5 rounded-xl border border-down/40 bg-down/10 px-4 py-3 text-[13px]" role="alert">
@@ -138,7 +153,15 @@ export function PoolReport() {
                   <Metric label={`Whole ${best.whole.days.toFixed(1)} days vs holding`} value={signedPct(best.whole.vsHoldPct)} tone={best.whole.vsHoldPct} />
                   <Metric label="Re-centred" value={`${best.whole.rebalances}×`} />
                 </div>
-                {p.depositable && r.verdict === 'provide' && r.suggestion ? (
+                {own ? (
+                  <p className="mt-5 text-[13px] text-muted">
+                    Deposits into this pool are made on{' '}
+                    <Link to={own.page} className="text-ink underline underline-offset-2">
+                      its own page
+                    </Link>
+                    , in plain ETH, whatever this replay says.
+                  </p>
+                ) : p.depositable && r.verdict === 'provide' && r.suggestion ? (
                   <div className="mt-5">
                     <AddLiquidity pool={p} suggestion={r.suggestion} />
                   </div>
@@ -149,7 +172,7 @@ export function PoolReport() {
                 )}
               </Card>
             )}
-            {(p.depositable || p.withdrawable) && (
+            {!own && (p.depositable || p.withdrawable) && (
               <div className="lg:col-span-2">
                 <MyPositions pool={p} />
               </div>

@@ -25,7 +25,7 @@ function check(label: string, ok: boolean, detail = '') {
 }
 
 const OPEN = ['/', '/docs', '/safe']
-const APP = ['/explore', '/indexes', '/indexes/new', '/pools', '/agent', '/fleet', '/propamm', '/burn']
+const APP = ['/explore', '/indexes', '/indexes/new', '/pools', '/pool/ratchet', '/agent', '/fleet', '/propamm', '/burn']
 
 const port = await new Promise<number>((resolve) => {
   const s = createServer().listen(0, () => {

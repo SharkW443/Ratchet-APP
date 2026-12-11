@@ -41,6 +41,8 @@ async function answer(op: string, a: Record<string, unknown>): Promise<unknown> 
       return svc.search(str(a.a), str(a.b), Math.min(200, num(a.limit, 60)), { all: a.all === '1', risky: a.risky === '1' })
     case 'pool':
       return svc.pool(str(a.id, 66))
+    case 'candles':
+      return svc.candles(str(a.id, 66), num(a.interval, 3600))
     case 'strategy':
       return a.wait ? svc.strategyNow(str(a.id, 66), num(a.days, 3), num(a.usd, 1000)) : svc.strategy(str(a.id, 66), num(a.days, 3), num(a.usd, 1000))
     case 'picks':

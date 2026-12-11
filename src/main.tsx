@@ -40,6 +40,8 @@ const router = createHashRouter([
           { path: '/indexes/new', lazy: page(() => import('./pages/IndexBuild'), 'IndexBuild') },
           { path: '/indexes/:chain/:id', lazy: page(() => import('./pages/IndexPage'), 'IndexPage') },
           { path: '/pools', lazy: page(() => import('./pages/Pools'), 'Pools') },
+          // $RATCHET's own pool: the treasury's market making there, and deposits from a wallet
+          { path: '/pool/ratchet', lazy: page(() => import('./pages/RatchetPool'), 'RatchetPool') },
           { path: '/pool/:id', lazy: page(() => import('./pages/Pool'), 'Pool') },
           { path: '/agent', lazy: page(() => import('./pages/Agent'), 'Agent') },
           { path: '/fleet', lazy: page(() => import('./pages/Fleet'), 'Fleet') },

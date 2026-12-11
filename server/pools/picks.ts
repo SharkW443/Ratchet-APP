@@ -25,7 +25,7 @@ export const PICKS: Record<ChainKey, PickSpec[]> = {
       group: 'ratchet',
       pair: ['RATCHET', 'ETH'],
       tokens: [(CONFIG.ratchetAddress ?? '0x0000000000000000000000000000000000000001').toLowerCase(), NATIVE],
-      note: 'The Ratchet token against ether. Its trading fees buy back and burn $RATCHET; liquidity here deepens the market the agent works in.',
+      note: 'The Ratchet token against ether, in its 3% launch pool. The treasury’s own fees here buy back and burn $RATCHET; a deposit of yours earns the 3% fee for you. Liquidity here deepens the market the agent works in.',
       soon: () => !CONFIG.ratchetAddress,
     },
   ],

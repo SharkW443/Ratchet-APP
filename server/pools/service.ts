@@ -4,6 +4,8 @@ import { formatGwei, isAddress, isHex, type Address, type Hex } from 'viem'
 import { simulate } from '../agent/v4.ts'
 import { ADDR, NET, pub } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
+import { reviewedPool, REVIEWED_HOOK_POOLS } from '../../src/lib/reviewedPools.ts'
+import { priceChange, stepLookup, toCandles, type Candle } from './candles.ts'
 import { Directory, type PoolMeta, type PoolRow } from './directory.ts'
 import { Histories } from './history.ts'
 import { PICKS, type PickSpec } from './picks.ts'
@@ -45,6 +47,28 @@ const GAS_PER_REBALANCE = 450_000n
  *  unless the hook is on this list. */
 const SAFE_HOOKS = new Set<string>()
 
+export interface CandlesAnswer {
+  status: 'ready' | 'loading' | 'error'
+  error?: string
+  id?: string
+  /** Bucket length, seconds. */
+  interval?: number
+  /** The token charted, priced in dollars, and the token it trades against. */
+  base?: { address: string; symbol: string }
+  quote?: { address: string; symbol: string }
+  candles?: Candle[]
+  /** The base token's dollar price 24 hours ago and now, from the swaps (the same at every interval);
+   *  `since` when the series holds no swap that old. */
+  change24h?: { from: number; to: number; pct: number; since: boolean } | null
+  /** Swaps read, and the window they cover (unix seconds). */
+  swaps?: number
+  from?: number
+  to?: number
+  computedAt?: number
+}
+const CANDLE_INTERVALS = [900, 3600, 14_400]
+const CANDLES_TTL = 60_000
+
 export class PoolService {
   dir = new Directory()
   hist = new Histories()
@@ -52,6 +76,9 @@ export class PoolService {
   private pending = new Map<string, Promise<void>>()
   private picks: Pick[] = []
   private gas = { at: 0, wei: 0n }
+  private candleCache = new Map<string, CandlesAnswer>()
+  private candleJobs = new Map<string, Promise<void>>()
+  private nativeUsd: { at: number; days: number; t: number[]; p: number[] } | null = null
 
   async start() {
     await this.dir.start()
@@ -136,13 +163,18 @@ export class PoolService {
     const v0 = this.verified(r.token0.address)
     const v1 = this.verified(r.token1.address)
     const f = flags(r, v0, v1)
-    // no deposit button on a pool with warning signs: the site should not help anyone into a trap
-    return { ...r, verified0: v0, verified1: v1, depositable: this.depositable(r) && !f.length, withdrawable: this.depositable(r), flags: f }
+    // no deposit button on a pool with warning signs: the site should not help anyone into a trap.
+    // A pool reviewed one by one (src/lib/reviewedPools.ts) keeps its flags on show but takes
+    // deposits: its page puts the risks above the deposit button.
+    const reviewed = !!reviewedPool(CONFIG.chain, r.id, r.hooks)
+    return { ...r, verified0: v0, verified1: v1, depositable: this.depositable(r) && (!f.length || reviewed), withdrawable: this.depositable(r), flags: f }
   }
 
-  /** Pools a wallet can add liquidity to from the site: v4 pools with no hook (or a reviewed one). */
-  depositable(r: { kind: string; hooks: string | null }) {
-    return r.kind === 'v4' && (!r.hooks || SAFE_HOOKS.has(r.hooks))
+  /** Pools a wallet can add liquidity to from the site: v4 pools with no hook, or a pool whose id
+   *  and hook were reviewed together. A hook on its own is never enough: a launchpad hook serves
+   *  every token it launched, each with its own rules. */
+  depositable(r: { kind: string; hooks: string | null; id: string }) {
+    return r.kind === 'v4' && (!r.hooks || SAFE_HOOKS.has(r.hooks) || !!reviewedPool(CONFIG.chain, r.id, r.hooks))
   }
 
   pool(id: string) {
@@ -212,6 +244,97 @@ export class PoolService {
       days,
       computedAt: Date.now(),
     }
+  }
+
+  // ---------- price candles ----------
+
+  /** A reviewed pool, charted even when it drops out of the 24-hour list (its key is in the code). */
+  private metaOf(id: string): PoolMeta | undefined {
+    const r = REVIEWED_HOOK_POOLS.find((p) => p.chain === CONFIG.chain && p.id === id)
+    if (!r) return undefined
+    return this.dir.meta(id) ?? { id: r.id, kind: 'v4', t0: r.currency0, t1: r.currency1, fee: r.fee, dynamic: false, tickSpacing: r.tickSpacing, hooks: r.hooks }
+  }
+
+  /** Candles of a pool in dollars per unit of its base token (the side that is not the gas coin or
+   *  the dollar), cached for a minute; `loading` while the swaps are read (call again). Served only
+   *  for the reviewed pools that have their own page (src/lib/reviewedPools.ts): each read shares
+   *  the one history queue with the picks, the replays and the fleet, so the set must stay small
+   *  (and the cache holds at most three intervals per reviewed pool). */
+  candles(id: string, interval: number): CandlesAnswer {
+    id = id.toLowerCase()
+    if (!CANDLE_INTERVALS.includes(interval)) return { status: 'error', error: `interval must be one of ${CANDLE_INTERVALS.join(', ')} seconds` }
+    const meta = this.metaOf(id)
+    if (!meta) return { status: 'error', error: 'candles are served only for the pools with their own page on this site' }
+    const key = `${id}|${interval}`
+    const have = this.candleCache.get(key)
+    if (have && Date.now() - (have.computedAt ?? 0) < CANDLES_TTL) return have
+    if (!this.candleJobs.has(key)) {
+      const job = this.computeCandles(meta, interval)
+        .then((a) => void this.candleCache.set(key, a))
+        .catch((e: Error) => void this.candleCache.set(key, { status: 'error', error: e.message.split('\n')[0].slice(0, 200), computedAt: Date.now() - CANDLES_TTL + 15_000 }))
+        .finally(() => this.candleJobs.delete(key))
+      this.candleJobs.set(key, job)
+    }
+    return have ?? { status: 'loading' }
+  }
+
+  private async computeCandles(meta: PoolMeta, interval: number): Promise<CandlesAnswer> {
+    // a reviewed pool is read back to its launch (it is young); any other pool over a window that
+    // fills the chart at this interval, no longer than the picks already read
+    const r = REVIEWED_HOOK_POOLS.find((p) => p.chain === CONFIG.chain && p.id === meta.id)
+    const want = interval <= 900 ? 2 : 7
+    // (in quarter days, so the three intervals and the dollar price of the gas coin share one read)
+    const days = r ? Math.min(want, Math.ceil(((Date.now() - r.createdAt) / 86_400_000 + 0.02) * 4) / 4) : want
+    const series = await this.hist.get(meta, days, CANDLES_TTL)
+    const t0 = token(meta.t0)
+    const t1 = token(meta.t1)
+    const baseIs1 = !(isStable(meta.t1) || (!isStable(meta.t0) && (isNativeLike(meta.t1) || !isNativeLike(meta.t0))))
+    const q = baseIs1 ? meta.t0 : meta.t1
+    const b = baseIs1 ? meta.t1 : meta.t0
+    const quoteUsd = isStable(q) ? () => 1 : isNativeLike(q) ? await this.nativeUsdAt(days) : () => this.dir.usd(q)
+    const o = { d0: t0?.decimals ?? 18, d1: t1?.decimals ?? 18, baseIs1, quoteUsd }
+    const candles = toCandles(series, { ...o, feePpm: meta.fee, interval, max: 400 })
+    return {
+      status: 'ready',
+      id: meta.id,
+      interval,
+      base: { address: b, symbol: token(b)?.symbol ?? '?' },
+      quote: { address: q, symbol: token(q)?.symbol ?? '?' },
+      candles,
+      // from the swaps themselves, not the candles, so it is the same at every interval
+      change24h: priceChange(series, o, Math.floor(Date.now() / 1000) - 86_400),
+      swaps: series.t.length,
+      from: series.t[0],
+      to: series.t[series.t.length - 1],
+      computedAt: Date.now(),
+    }
+  }
+
+  /** Dollars per gas coin at any moment of the last `days`, from the busiest pool of the gas coin
+   *  (or its wrapped form) against the dollar; today's price when that pool cannot be read. */
+  private async nativeUsdAt(days: number): Promise<(t: number) => number | null> {
+    const now = this.dir.usd(NATIVE)
+    const c = this.nativeUsd
+    if (!c || c.days < days || Date.now() - c.at > 10 * 60_000) {
+      const ref = this.dir
+        .list()
+        .rows.filter((r) => (isNativeLike(r.token0.address) && isStable(r.token1.address)) || (isStable(r.token0.address) && isNativeLike(r.token1.address)))
+        .sort((a, b) => (b.volume24hUsd ?? 0) - (a.volume24hUsd ?? 0))[0]
+      const meta = ref && this.dir.meta(ref.id)
+      if (!meta) return () => now
+      try {
+        // the picks keep this pair's swaps for a week and refresh them every two hours
+        const x = await this.hist.get(meta, days, 3 * 3600_000)
+        const nativeIs1 = isNativeLike(meta.t1)
+        const d0 = token(meta.t0)?.decimals ?? 18
+        const d1 = token(meta.t1)?.decimals ?? 18
+        const p = x.s.map((s) => (nativeIs1 ? 10 ** (d1 - d0) / (s * s) : s * s * 10 ** (d0 - d1)))
+        this.nativeUsd = { at: Date.now(), days, t: x.t, p }
+      } catch {
+        return () => now
+      }
+    }
+    return stepLookup(this.nativeUsd!.t, this.nativeUsd!.p, now)
   }
 
   // ---------- simulating a visitor's deposit or withdrawal ----------

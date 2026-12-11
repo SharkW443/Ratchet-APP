@@ -119,6 +119,23 @@ export interface FinderStatus {
   error?: string
 }
 
+/** /api/pools/candles: a pool's price in dollars per unit of its base token (server/pools/candles.ts). */
+export interface CandlesAnswer {
+  status: 'ready' | 'loading' | 'error'
+  error?: string
+  interval?: number
+  base?: { address: string; symbol: string }
+  quote?: { address: string; symbol: string }
+  /** t is the bucket's start in ms; v the dollars traded in it, n its swaps. */
+  candles?: { t: number; o: number; h: number; l: number; c: number; v: number; n: number }[]
+  /** The token's dollar price 24 hours ago (or at launch) and now, from the swaps: the same at every interval. */
+  change24h?: { from: number; to: number; pct: number; since: boolean } | null
+  swaps?: number
+  from?: number
+  to?: number
+  computedAt?: number
+}
+
 export const feeLabel = (p: Pick['pool'] | PoolRow) => (p ? (p.dynamic ? 'Dynamic fee' : `${+(p.fee / 1e4).toFixed(4)}%`) : '')
 export const poolName = (p: PoolRow) => `${p.token0.symbol}/${p.token1.symbol}`
 

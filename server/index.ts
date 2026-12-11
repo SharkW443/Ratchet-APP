@@ -223,7 +223,7 @@ async function indexes(req: IncomingMessage, res: ServerResponse, url: URL) {
   }
 }
 
-/** The pool finder: /api/pools/{status,picks,fleet,scouts} for every chain, {tokens,search,pool,strategy}?chain=… for one. */
+/** The pool finder: /api/pools/{status,picks,fleet,scouts} for every chain, {tokens,search,pool,strategy,candles}?chain=… for one. */
 async function pools(req: IncomingMessage, res: ServerResponse, url: URL) {
   const op = url.pathname.slice('/api/pools/'.length)
   if (op === 'simulate') {
@@ -241,7 +241,7 @@ async function pools(req: IncomingMessage, res: ServerResponse, url: URL) {
   if (req.method !== 'GET') return send(res, 405, { error: 'GET only' })
   if (limited(req, 300, 60_000, 'pools')) return send(res, 429, { error: 'rate_limited', detail: 'Too many requests; wait a minute.' })
   const args: Record<string, string> = {}
-  for (const k of ['q', 'a', 'b', 'id', 'days', 'usd', 'limit', 'all', 'risky']) {
+  for (const k of ['q', 'a', 'b', 'id', 'days', 'usd', 'limit', 'all', 'risky', 'interval']) {
     const v = url.searchParams.get(k)
     if (v !== null) args[k] = v.slice(0, 80)
   }
@@ -251,7 +251,7 @@ async function pools(req: IncomingMessage, res: ServerResponse, url: URL) {
       const out = await Promise.all(chains.map((c) => poolsQuery(c, op).catch((e: Error) => (op === 'picks' ? [{ chain: c, status: 'error', error: publicError(e) }] : { chain: c, error: publicError(e) }))))
       return send(res, chains.length ? 200 : 503, op === 'picks' ? { picks: out.flat() } : op === 'fleet' ? { fleets: out } : op === 'scouts' ? { scouts: out } : { chains: out })
     }
-    if (!['tokens', 'search', 'pool', 'strategy'].includes(op)) return send(res, 404, { error: 'unknown pool finder request' })
+    if (!['tokens', 'search', 'pool', 'strategy', 'candles'].includes(op)) return send(res, 404, { error: 'unknown pool finder request' })
     const chain = url.searchParams.get('chain') ?? ''
     if (!poolChains().includes(chain as never)) return send(res, 400, { error: `chain must be one of: ${poolChains().join(', ')}` })
     send(res, 200, await poolsQuery(chain, op, args))

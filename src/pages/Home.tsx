@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { Fragment, useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { Floor } from '../components/Floor'
 import { BarChart, Card, FeedItem, Signed, Stat, aprText } from '../components/kit'
@@ -9,7 +9,7 @@ import { fmtBurned, fmtNum, fmtPct, fmtUsd, timeAgo } from '../lib/format'
 import { POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
 import { OpensIn } from '../components/Countdown'
-import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, pendingFees, totalFees, treasuryValue, type Position, type World } from '../lib/world'
+import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, pendingFees, propAmmUsd, totalFees, treasuryValue, type Position, type World } from '../lib/world'
 
 const STEPS = [
   { title: 'Watch', text: 'It sees every new token pool on Robinhood Chain and Elysium the moment it opens.' },
@@ -46,13 +46,27 @@ function strategyMix(w: World) {
 }
 
 /** A figure sitting on the horizon line. */
-function HorizonStat({ label, value, accent = false }: { label: string; value: string; accent?: boolean }) {
+function HorizonStat({ label, value, sub, accent = false }: { label: string; value: string; sub?: string; accent?: boolean }) {
   return (
     <div className="rounded-[12px] border border-white/10 bg-black/75 px-4 py-3 backdrop-blur-sm">
       <p className={`num font-display text-[30px] leading-none sm:text-[40px] ${accent ? 'text-accent' : ''}`} style={accent ? { textShadow: '0 0 24px rgb(var(--accent-rgb) / 0.5)' } : undefined}>
         {value}
       </p>
       <p className="label mt-2 text-right !text-[10px]">{label}</p>
+      {sub && (
+        <p className="mt-1 text-right font-mono text-[10px] text-muted">
+          {/* on a narrow screen the line breaks between the parts, never inside one */}
+          {sub.split(' · ').map((s, i) => (
+            <Fragment key={i}>
+              {i ? ' ' : ''}
+              <span className="whitespace-nowrap">
+                {i ? '· ' : ''}
+                {s}
+              </span>
+            </Fragment>
+          ))}
+        </p>
+      )}
     </div>
   )
 }
@@ -76,6 +90,9 @@ export function Home() {
   const ratchetLive = Boolean(w.live?.ratchetAddress)
   const nextBuyback = Math.max(0, w.lastCollect + POLICY.collectEveryHours * HOUR - now)
   const treasury = treasuryValue(w)
+  // what the project runs: the agent's own money and the prop AMM's capital
+  const prop = propAmmUsd(w)
+  const split = `Agent ${fmtUsd(treasury)} · Prop AMM ${fmtUsd(prop)}`
   const deployed = deployedUsd(w)
   const active = w.positionOrder.map((id) => w.positions[id]).filter((p) => p.status === 'active')
   const fees24 = feesSince(w, now - DAY)
@@ -117,7 +134,7 @@ export function Home() {
           </div>
           <OpensIn />
           <div className="mt-16 grid grid-cols-2 gap-3 sm:mt-24 sm:flex sm:justify-end">
-            <HorizonStat label="Treasury" value={fmtUsd(treasury)} />
+            <HorizonStat label="Treasury" value={fmtUsd(treasury + prop)} sub={prop > 0 ? split : undefined} />
             <HorizonStat label="Pools checked" value={fmtNum(w.candidates, 0)} />
             <HorizonStat label={`$${TOKEN} burned`} value={fmtBurned(w.ratchet.burned, 0)} />
             <HorizonStat label="Fees for the burn" value={fmtUsd(pending)} accent />
@@ -204,14 +221,15 @@ export function Home() {
         <Stat label="Fees, last 24h" value={fmtUsd(fees24)} sub={`${fmtUsd(feesAll)} since launch, all to the burn`} accent />
         <Stat
           label="Treasury"
-          value={fmtUsd(treasury)}
+          value={fmtUsd(treasury + prop)}
           sub={
             <>
-              <Signed value={treasury - w.treasury.startUsd} /> since it started with {fmtUsd(w.treasury.startUsd)}
+              {prop > 0 && <>{split}. </>}
+              The agent’s <Signed value={treasury - w.treasury.startUsd} /> since it started with {fmtUsd(w.treasury.startUsd)}
             </>
           }
         />
-        <Stat label="In pools now" value={fmtUsd(deployed)} sub={`${active.length} of up to ${POLICY.maxPositions} pools · ${fmtPct(deployed / Math.max(1e-9, treasury), 0).replace('+', '')} of the treasury`} />
+        <Stat label="In pools now" value={fmtUsd(deployed)} sub={`${active.length} of up to ${POLICY.maxPositions} pools · ${fmtPct(deployed / Math.max(1e-9, treasury), 0).replace('+', '')} of the agent’s money`} />
         <Stat label="Pools checked" value={fmtNum(w.candidates, 0)} sub={`${entered} entered · ${fmtNum(w.scanned, 0)} new pools seen`} />
       </section>
 

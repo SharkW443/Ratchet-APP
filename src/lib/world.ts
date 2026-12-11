@@ -242,6 +242,8 @@ export interface World {
   seq: number
   /** Agent status from the server; absent until the first state arrives. */
   live?: LiveInfo
+  /** The prop AMM on each chain, as the server sends it; only its mode and its hook's coins are read here. */
+  propamm?: { chain: string; mode?: string; inventory?: { totalUsd?: number } | null }[]
 }
 
 
@@ -297,6 +299,13 @@ export function deployedUsd(w: World) {
 
 export function treasuryValue(w: World) {
   return w.treasury.idleUsd + deployedUsd(w)
+}
+
+/** The coins in the live prop AMM hooks: the multisig's capital, kept apart from the agent's treasury. */
+export function propAmmUsd(w: World) {
+  let s = 0
+  for (const p of w.propamm ?? []) if (p.mode === 'live') s += Number(p.inventory?.totalUsd) || 0
+  return s
 }
 
 export function feesSince(w: World, since: number) {

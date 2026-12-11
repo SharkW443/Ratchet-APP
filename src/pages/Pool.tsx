@@ -141,6 +141,10 @@ export function Pool() {
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
+          {/* anyone can open their own position in the same pool, from their wallet, on the pool's report */}
+          <Link to={`/explore/${pos.chain}/${pos.poolAddress}`} className="btn btn-primary !min-h-[36px] px-4 text-[12px]">
+            Add liquidity yourself →
+          </Link>
           <button className="chip !min-h-[36px]" onClick={() => copy(tok.address, 'Token address')}>
             Token {shortAddr(tok.address)} <Copy size={12} />
           </button>

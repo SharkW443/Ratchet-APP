@@ -271,10 +271,18 @@ export function BarChart({ data, height = 220, fmt = (n: number) => fmtUsd(n), a
               <g key={d.t} onMouseEnter={() => setHover(k)}>
                 <rect x={k * slot} y={top} width={slot} height={plotH} fill="transparent" />
                 {bh > 0 && <path d={path} fill="var(--color-accent)" opacity={hover === null || hover === k ? (partial ? 0.45 : 1) : 0.35} />}
-                {k % every === 0 && (
-                  <text x={x + barW / 2} y={height - 6} textAnchor="middle" fill="var(--color-dim)" fontSize="11" fontFamily="var(--font-mono)">
-                    {new Date(d.t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}
+                {partial ? (
+                  // the day still running is named, so its short bar doesn't read as a stalled chart
+                  <text x={x + barW / 2} y={height - 6} textAnchor="middle" fill="var(--color-ink)" fontSize="11" fontFamily="var(--font-mono)">
+                    Today
                   </text>
+                ) : (
+                  k % every === 0 &&
+                  !(partialLast && data.length - 1 - k < Math.max(2, Math.ceil(every * 0.6))) && (
+                    <text x={x + barW / 2} y={height - 6} textAnchor="middle" fill="var(--color-dim)" fontSize="11" fontFamily="var(--font-mono)">
+                      {new Date(d.t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}
+                    </text>
+                  )
                 )}
               </g>
             )
@@ -285,7 +293,7 @@ export function BarChart({ data, height = 220, fmt = (n: number) => fmtUsd(n), a
         <div className="pointer-events-none absolute top-0 rounded-lg border border-line-2 bg-card-2/95 px-3 py-2 font-mono text-[11px] text-muted shadow-lg" style={{ left: Math.min(Math.max(0, hover * slot - 40), Math.max(0, plotW - 150)) }}>
           <div className="text-ink">
             {new Date(h.t).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })}
-            {partialLast && hover === data.length - 1 ? ' · so far' : ''}
+            {partialLast && hover === data.length - 1 ? ' · today so far (UTC)' : ''}
           </div>
           <div>
             {label}: <span className="text-ink">{fmt(h.v)}</span>

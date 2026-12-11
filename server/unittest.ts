@@ -16,6 +16,7 @@ import { sizeForImpact } from './agent/trader.ts'
 import { clientIp } from './clientip.ts'
 import { parseIndexKey } from '../src/lib/indexKey.ts'
 import { profitDue } from './agent/propProfit.ts'
+import { assign, buildTrades, replayBook, verdictOf, type BookOpts, type PairView, type PoolTape, type Ref, type SpreadResult, type Trade } from './pools/propscout.ts'
 
 let passed = 0
 let failed = 0
@@ -23,6 +24,59 @@ function check(label: string, ok: boolean, detail = '') {
   if (ok) passed++
   else failed++
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}${detail ? ` (${detail})` : ''}`)
+}
+
+// ---------------------------------------------------------------- prop AMM scouts (paper replay)
+
+{
+  // one pool, price 100 (sqrt 10), then a sale of the base token that moves the price 20 bp at a 30 bp fee
+  const L = 1e6
+  const a0 = L * (1 / 9.99 - 1 / 10)
+  const in0 = a0 / (1 - 0.003)
+  const tape: PoolTape = { series: { t: [1000, 1060], s: [10, 9.99], L: [L, L], f0: [0, in0 - a0], f1: [0, 0] }, d0: 18, d1: 18, baseIs0: true, weight: 1000, feeBp: 30, depthQ: 1e9 }
+  const { trades, endFair } = buildTrades([tape])
+  const x = trades[0]
+  check('a swap is read back from the pool: a sale of the base token', trades.length === 1 && !x.buyBase && Math.abs(x.sizeQ / ((in0 / 1e18) * 100) - 1) < 1e-9)
+  check('what the trader paid: the fee plus about half the price move', Math.abs(x.paidBp - 39.96) < 0.1, `${x.paidBp.toFixed(2)} bp`)
+  check('the fair price follows the pool after the swap', Math.abs(endFair - 99.8001) < 1e-6)
+  // a cheap deep pool and a dear one beside it, both at price 100: a swap in the dear one did not choose by price
+  const cheap: PoolTape = { series: { t: [900, 1000, 1060], s: [10, 10, 9.99], L: [L, L, L], f0: [0, 0, in0 * 0.0001], f1: [0, 0, 0] }, d0: 18, d1: 18, baseIs0: true, weight: 1e6, feeBp: 1, depthQ: 1e9 }
+  const dear: PoolTape = { ...tape, series: { ...tape.series, t: [950, 1030] }, weight: 10, feeBp: 30 }
+  const both = buildTrades([cheap, dear]).trades
+  check('a swap in the cheapest pool chose by price; one in a dearer pool beside it did not', both.length === 2 && both.find((x) => x.t === 1060)?.routed === true && both.find((x) => x.t === 1030)?.routed === false, JSON.stringify(both.map((x) => [x.t, x.routed])))
+
+  // an outside price at half the chain's: the standing basis (2) carries it back to the chain's level
+  const viaOutside = buildTrades([tape], () => 50)
+  check('with an outside price, fair is that price times the chain\'s standing basis', Math.abs(viaOutside.trades[0].fair / 100 - 1) < 1e-9 && Math.abs(viaOutside.endFair / 100 - 1) < 1e-9, `${viaOutside.trades[0]?.fair}`)
+  const flat = (paidBp: number, n = 100, size = 10, routed = true): Trade[] => Array.from({ length: n }, (_, i) => ({ t: i * 60, buyBase: i % 2 === 0, sizeQ: size, paidBp, fair: 100, quoteFair: 100, routed }))
+  const o: BookOpts = { spreadBp: 10, capitalQ: 1000, edgeBp: 1, minFillQ: 1 }
+  const wins = replayBook(flat(30), 100, o)
+  check('where traders pay 30 bp, a 10 bp quote wins every swap', wins.fills === 100 && Math.abs(wins.spreadQ / (100 * 10 * 0.001) - 1) < 0.05, `${wins.fills} fills, ${wins.spreadQ.toFixed(4)}`)
+  check('and on a flat price it keeps the spread', Math.abs(wins.pnlQ - wins.spreadQ) < 0.01, `${wins.pnlQ.toFixed(4)} vs ${wins.spreadQ.toFixed(4)}`)
+  check('where traders pay 2 bp, a 10 bp quote wins nothing', replayBook(flat(2), 100, o).fills === 0)
+  const big = replayBook([{ t: 0, buyBase: true, sizeQ: 5000, paidBp: 50, fair: 100, quoteFair: 100, routed: true }, { t: 60, buyBase: true, sizeQ: 5000, paidBp: 50, fair: 100, quoteFair: 100, routed: true }], 100, o)
+  check('a fill is never bigger than the coins the book holds', big.wonQ <= 500 + 1e-9 && big.fills === 1, `${big.wonQ}`)
+  check('flow tied to one pool never comes to us, however much it pays', replayBook(flat(80, 100, 10, false), 100, o).fills === 0)
+  // the price jumped 1% in the seconds before the trade: our quote on chain is still the old one
+  const stale = replayBook([{ t: 0, buyBase: true, sizeQ: 50, paidBp: 10, fair: 101, quoteFair: 100, routed: true }], 101, o)
+  check('a quote left behind by a jump is picked off, at a loss', stale.fills === 1 && stale.spreadQ < 0 && stale.pnlQ < 0, `${stale.spreadQ.toFixed(3)}`)
+  // every buyer is right: the price rises 1% after each run of buys
+  const toxic: Trade[] = Array.from({ length: 20 }, (_, i) => ({ t: i * 60, buyBase: true, sizeQ: 20, paidBp: 30, fair: 100 * 1.01 ** i, quoteFair: 100 * 1.01 ** i, routed: true }))
+  const hurt = replayBook(toxic, 100 * 1.01 ** 20, o)
+  check('a book that only sells before the price rises loses against holding', hurt.pnlQ < 0 && hurt.spreadQ > 0, `${hurt.pnlQ.toFixed(2)}`)
+
+  const stock = { kind: 'stock' as const, source: 'MU' }
+  const usd = { kind: 'stable' as const, source: 'USDG' }
+  const replay = (later: number, fills = 100) => {
+    const r: SpreadResult = { spreadBp: 10, fillsDay: fills, wonUsdDay: 1000, sharePct: 20, spreadUsdDay: 1, pnlUsdDay: later }
+    return { days: 2, trades: 1000, volumeUsdDay: 10_000, paidBp: 30, routedPct: 80, routedPaidBp: 30, priced: 'outside' as const, chosen: r, later: r, whole: [r] }
+  }
+  check('no outside price: skipped', verdictOf({ ref: { kind: 'none', base: { kind: 'none', source: '' }, quote: usd }, replay: replay(5) }).verdict === 'skip')
+  check('profitable on the half it was not tuned on: open', verdictOf({ ref: { kind: 'stock', base: stock, quote: usd }, replay: replay(5) }).verdict === 'open')
+  check('a loss on that half: not opened', verdictOf({ ref: { kind: 'stock', base: stock, quote: usd }, replay: replay(-1) }).verdict !== 'open')
+  const pv = (pair: string, base: Ref, later: number): PairView => ({ pair, base: { address: pair, symbol: pair }, quote: { address: 'q', symbol: 'USDG' }, ref: { kind: base.kind, base, quote: usd }, pools: [], volume24hUsd: 1, swaps24h: 1, replay: replay(later), verdict: 'open', reasons: [], scout: null })
+  const picks = assign([pv('ETH/USDG', { kind: 'crypto', source: 'ETHUSDT' }, 2), pv('MU/USDG', stock, 9), pv('TSLA/USDG', stock, 3), pv('CRCL/USDG', stock, 4)])
+  check('each scout takes the best pairs its mandate allows', picks.stocks.join() === 'MU/USDG,CRCL/USDG' && picks.crypto.join() === 'ETH/USDG' && picks.hunter.join() === 'TSLA/USDG', JSON.stringify(picks))
 }
 
 // ---------------------------------------------------------------- caller address

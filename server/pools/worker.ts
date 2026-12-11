@@ -7,6 +7,8 @@ import { parseIndexKey } from '../../src/lib/indexKey.ts'
 import { firstLauncher, readDeployed } from '../indexes/deployed.ts'
 import { IndexService } from '../indexes/service.ts'
 import { Fleet } from './fleet.ts'
+import { PropScouts } from './propscout.ts'
+import { loadFair } from '../propamm/flow.ts'
 import { PoolService } from './service.ts'
 
 type Msg = { type: 'query'; id: number; op: string; args?: Record<string, unknown> } | { type: 'shutdown' }
@@ -17,6 +19,15 @@ let idx = new IndexService(svc)
  *  keeps them (keys v1-0, v1-1, …). New indexes launch on the newer one only. */
 let first: IndexService | null = null
 const fleet = new Fleet(svc)
+/** Which pairs the prop AMM should quote next (paper replays; docs/PROPAMM.md). */
+const scouts = new PropScouts({
+  rows: () => svc.dir.list().rows,
+  meta: (id) => svc.dir.meta(id),
+  usd: (a) => svc.dir.usd(a),
+  history: (m, days) => svc.hist.get(m, days),
+  verified: (a) => svc.verified(a),
+  outside: loadFair,
+})
 const str = (v: unknown, max = 80) => (typeof v === 'string' ? v.slice(0, max) : '')
 const num = (v: unknown, d: number) => (Number.isFinite(Number(v)) && v !== '' && v !== undefined && v !== null ? Number(v) : d)
 
@@ -36,6 +47,8 @@ async function answer(op: string, a: Record<string, unknown>): Promise<unknown> 
       return svc.listPicks()
     case 'fleet':
       return fleet.view()
+    case 'scouts':
+      return scouts.view()
     case 'simulate':
       return svc.simulate(a.from, a.txs)
     case 'indexes':
@@ -82,6 +95,7 @@ process.on('message', (m: Msg) => {
 function shutdown() {
   try {
     fleet.stop()
+    scouts.stop()
     idx.stop()
     first?.stop()
     svc.stop()
@@ -92,7 +106,10 @@ function shutdown() {
 process.on('disconnect', shutdown)
 process.on('SIGTERM', shutdown)
 
-svc.start().then(() => fleet.start(), (e: Error) => {
+svc.start().then(() => {
+  fleet.start()
+  scouts.start()
+}, (e: Error) => {
   console.error('[pools] did not start:', e.message)
   process.exit(1)
 })

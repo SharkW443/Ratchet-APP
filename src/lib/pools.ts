@@ -205,3 +205,44 @@ export interface FleetAgent {
 export interface FleetAnswer {
   fleets: ({ chain: ChainId; agents: FleetAgent[]; updatedAt: number } | { chain: ChainId; error: string; agents?: undefined })[]
 }
+
+/** The prop AMM scouts (server/pools/propscout.ts): which pairs a new prop AMM pool should quote. */
+export interface ScoutSpread {
+  spreadBp: number
+  fillsDay: number
+  wonUsdDay: number
+  sharePct: number
+  spreadUsdDay: number
+  pnlUsdDay: number
+}
+
+export interface ScoutPair {
+  pair: string
+  base: { address: string; symbol: string }
+  quote: { address: string; symbol: string }
+  ref: { kind: 'stable' | 'crypto' | 'stock' | 'none'; base: { kind: string; source: string }; quote: { kind: string; source: string } }
+  pools: { id: string; kind: string; feeBp: number; dynamic: boolean; volume24hUsd: number; depth2pctUsd: number | null }[]
+  volume24hUsd: number
+  swaps24h: number
+  replay: { days: number; trades: number; volumeUsdDay: number; paidBp: number; routedPct: number; routedPaidBp: number; priced: 'outside' | 'chain'; chosen: ScoutSpread | null; later: ScoutSpread | null; whole: ScoutSpread[] } | null
+  verdict: 'open' | 'watch' | 'skip'
+  reasons: string[]
+  scout: 'stocks' | 'crypto' | 'hunter' | null
+}
+
+export interface ScoutsChain {
+  chain: ChainId
+  status: 'loading' | 'ready' | 'error'
+  progress?: { done: number; total: number }
+  error?: string
+  capitalUsd: number
+  gasUsdDay: number
+  days: number
+  scouts: { id: 'stocks' | 'crypto' | 'hunter'; name: string; mandate: string; picks: string[] }[]
+  pairs: ScoutPair[]
+  updatedAt: number
+}
+
+export interface ScoutsAnswer {
+  scouts: (ScoutsChain | { chain: ChainId; error: string; pairs?: undefined })[]
+}

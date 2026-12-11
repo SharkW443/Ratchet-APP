@@ -6,6 +6,7 @@ import { Empty } from '../components/ui'
 import type { ChainId } from '../lib/chains'
 import { fmtAmount, fmtPrice, fmtUsd, shortAddr, timeAgo } from '../lib/format'
 import { API } from '../lib/api'
+import { Scouts } from './PropAmmScouts'
 
 interface Fill {
   t: number
@@ -180,6 +181,7 @@ export function PropAmm() {
           <ChainPanel key={v.chain} v={v} now={data!.now} ops={ops} />
         ))}
       </div>
+      <Scouts />
       <Card title="How it works" className="mt-4">
         <div className="grid gap-5 text-[14px] leading-relaxed text-muted md:grid-cols-3">
           <p>

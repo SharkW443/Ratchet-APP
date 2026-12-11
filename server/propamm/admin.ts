@@ -103,7 +103,7 @@ export async function topUpOperator(usd: number, fair: number) {
 }
 
 /** The hookless v4 pool of the gas coin and the stablecoin that pays the most for `amountIn` of the coin. */
-async function publicPool(amountIn: bigint) {
+export async function publicPool(amountIn: bigint) {
   let best: { key: PoolKey; out: bigint } | undefined
   for (const [fee, tickSpacing] of [[100, 1], [500, 10], [3000, 60], [10_000, 200]]) {
     const key: PoolKey = { currency0: ETH, currency1: ADDR.stable, fee, tickSpacing, hooks: ETH }

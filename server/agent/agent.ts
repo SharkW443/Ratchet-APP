@@ -66,6 +66,13 @@ export function setPicks(list: PickFeed[]) {
 }
 const PICKS_FRESH_MS = 6 * HOUR
 
+/** Position NFTs held by the treasury for the dollar picks (server/agent/dollarPicks.ts): known to the
+ *  books, so the check of the treasury's NFTs counts them. */
+let otherNfts: () => string[] = () => []
+export function setOtherNfts(read: () => string[]) {
+  otherNfts = read
+}
+
 /** The prop AMM books on this chain, as the worker reads them (server/worker.ts). */
 let propBooks: () => PropBook[] = () => []
 export function setPropBooks(read: () => PropBook[]) {
@@ -886,6 +893,11 @@ export async function reconcile() {
     if (owner === me) ours++
     else gone.push(`#${b.id} (${b.pos.id})`)
   }
+  // the dollar picks' NFTs are the treasury's too; one that is no longer held is their book's concern
+  for (const id of otherNfts()) {
+    const owner = await pub.readContract({ address: ADDR.positionManager, abi: positionManagerAbi, functionName: 'ownerOf', args: [BigInt(id)] }).then((o) => o.toLowerCase(), () => 'none')
+    if (owner === me) ours++
+  }
   const unknown = Number(held) - ours
   const issues: string[] = []
   if (unknown > 0) issues.push(`the treasury holds ${unknown} position NFT${unknown > 1 ? 's' : ''} the books do not list`)
@@ -966,10 +978,10 @@ async function maybeBookPropProfit() {
     st.feeEth = (BigInt(st.feeEth) + wei).toString()
     const before = given && given.startedAt === b.startedAt ? given.usd : 0
     st.propGiven = { ...st.propGiven, [b.source]: { startedAt: b.startedAt, usd: before + usdIn } }
-    const what = b.source === 'quoter' ? 'prop AMM' : 'pool arbitrage'
-    const where = b.source === 'quoter' ? 'in the hook' : 'in the treasury'
+    const what = b.source === 'quoter' ? 'prop AMM profit' : b.source === 'taker' ? 'pool arbitrage profit' : 'dollar pick fees'
+    const where = b.source === 'quoter' ? 'in the hook' : b.source === 'taker' ? 'in the treasury' : 'in its range'
     const later = CONFIG.ratchetAddress ? 'It burns with the next buyback.' : `It burns once ${NET.name}'s fees are bridged to Robinhood Chain.`
-    event({ kind: 'buyback', title: `Added ${usd(usdIn)} of ${what} profit to the burn`, detail: `New profit after gas, past what it already gave. Its capital stays ${where}; the treasury set the same amount aside. ${later}` }, t)
+    event({ kind: 'buyback', title: `Added ${usd(usdIn)} of ${what} to the burn`, detail: `${b.source === 'picks' ? 'Fees earned' : 'New profit after gas'}, past what it already gave. Its capital stays ${where}; the treasury set the same amount aside. ${later}` }, t)
   }
 }
 

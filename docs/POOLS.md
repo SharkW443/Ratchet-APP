@@ -105,6 +105,20 @@ A deposit goes like this:
 
 The position NFT is the visitor's. This browser remembers its id, and any v4 app can manage it. "Withdraw and close" burns the position and takes both tokens and the fees in one transaction (`BURN_POSITION` + `TAKE_PAIR`). That transaction is simulated first, with a minimum of 99% of what the position holds at the live price.
 
+### Dollar picks (`server/agent/dollarPicks.ts`, `server/agent/dollarRules.ts`)
+
+The main agent only takes pools against the chain's gas coin. Some of the best picks pair a token with a stablecoin instead, like SPY/USDG on Robinhood Chain. The dollar picks put the treasury's stablecoin to work in those. They run inside each chain's agent, live only, and share its transaction lock.
+
+- **Which picks.** A pick qualifies when it is a v4 pool without a hook or a dynamic fee, with the chain's stablecoin on one side and no gas coin, and its latest replay says `provide` with high confidence, a range and a score above zero. The picks come from the pool finder through the hub, at most 6 hours old.
+- **How much.** Up to `DOLLAR_PICKS_MAX_USD` a position ($250, and never more than the agent's own position cap), two positions at most, at least $20. The treasury keeps `DOLLAR_PICKS_KEEP_NATIVE_PCT` (30%) of its value in the gas coin, and never less than the gas it needs. Stablecoin is used first; when there is not enough, the spare gas coin is changed into dollars in the best public pool.
+- **Entry.** It swaps only the difference needed in the pick's pool, then mints the replay's range around the live price, with 99.5% of the liquidity the amounts allow. Every step is simulated first. Spends are measured from balances, and what was not used stays counted as that position's.
+- **Re-centring.** When the replay's range has a rule, after that many seconds out of range. When it is never rebalanced, after an hour out of range and only if the range is at least a day old.
+- **Exit.** When the pick's replay turns to `avoid`, when the position is worth 10% less than the dollars put in, or when an owner asks (`dollarExit`). The position is burned with minimums 1% under the live price, and the token is sold back into dollars. A token left in the wallet above what the treasury held before is sold again later, with a pause after each failure.
+- **The burn.** Fees earned count as profit and go to the burn like the agent's own.
+- **Storage.** The book is `dollar-picks.json` in the chain's data folder. A position whose mint was sent but not confirmed is found again after a restart from the treasury's NFTs.
+
+`npm run dollar-rehearsal` runs it on a fork of Robinhood Chain with a test key: entry from dollars and the gas coin, a $30,000 push out of range and the re-centre, the exit when the pick turns to `avoid`, a new entry, and an owner's exit.
+
 ### The agent fleet (`server/pools/fleet.ts`, `/#/fleet`)
 
 Six paper agents per chain, each with its own mandate, run in the pool finder's process. They hold no keys and send nothing.
@@ -149,6 +163,9 @@ There are per-IP limits: 300 requests a minute, and 30 simulations a minute.
 |---|---|---|
 | `POOL_FINDER` | on | `off` stops the pool finder processes |
 | `POOLS_RPC_RPS` | `2` | Requests per second each pool finder makes to its chain's RPC |
+| `DOLLAR_PICKS` | on | `off` stops the dollar picks (open positions stay until it is on again) |
+| `DOLLAR_PICKS_MAX_USD` | `250` | Most dollars in one dollar pick |
+| `DOLLAR_PICKS_KEEP_NATIVE_PCT` | `30` | Share of the treasury kept in the gas coin |
 
 The picks themselves are in `server/pools/picks.ts`: a pair per entry, with its tokens by address.
 

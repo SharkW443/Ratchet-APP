@@ -1,6 +1,7 @@
 // One agent per chain, run as a child of the web server (server/hub.ts) with CHAIN set.
 // It sends its dashboard state after every tick and runs admin actions it is sent.
-import { adminAction, agent, setPicks, setPropBooks, startAgent, stopAgent } from './agent/agent.ts'
+import { adminAction, agent, setOtherNfts, setPicks, setPropBooks, startAgent, stopAgent } from './agent/agent.ts'
+import { DollarPicks } from './agent/dollarPicks.ts'
 import type { PickFeed } from './agent/pickFeed.ts'
 import type { PropBook } from './agent/propProfit.ts'
 import { buildWorld, setWalletTokens } from './agent/view.ts'
@@ -12,7 +13,7 @@ import { NET, erc20Abi, pub, treasury } from './agent/chain.ts'
 import { SAFE_ADDRESS } from '../src/lib/safe.ts'
 import { Taker } from './propamm/taker.ts'
 
-type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'picks'; picks: PickFeed[] } | { type: 'shutdown' }
+type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'picks'; picks: PickFeed[]; raw?: unknown[] } | { type: 'shutdown' }
 
 let exiting = false
 /** Set by the stopAll admin action: the prop AMM and the pool arbitrage stay stopped until the server restarts. */
@@ -22,6 +23,9 @@ let killed = false
 let amm = new PropAmm()
 // Pool arbitrage beside it, on the same treasury (see propamm/taker.ts).
 const taker = new Taker(() => amm)
+// Ratchet Picks with no native coin in the pool (SPY/USDG), held with the treasury's dollars.
+const dollars = new DollarPicks()
+setOtherNfts(() => dollars.nftIds())
 // A quoter that started in shadow restarts live once its hook is deployed (by hand or by itself).
 setInterval(() => {
   if (!amm.upgrade || exiting || killed) return
@@ -39,10 +43,12 @@ setPropBooks(() => {
   if (q) books.push({ source: 'quoter', ...q })
   const t = taker.profitBook()
   if (t) books.push({ source: 'taker', ...t })
+  const d = dollars.profitBook()
+  if (d) books.push({ source: 'picks', ...d })
   return books
 })
 /** What a book has given the burn so far, while it is still the current book. */
-const given = (source: 'quoter' | 'taker', startedAt?: number) => {
+const given = (source: 'quoter' | 'taker' | 'picks', startedAt?: number) => {
   const g = agent.s.propGiven?.[source]
   return g && g.startedAt === startedAt ? g.usd : 0
 }
@@ -87,7 +93,12 @@ setInterval(() => {
   if (agent.lastTickAt === sent || !process.send) return
   sent = agent.lastTickAt
   try {
-    process.send({ type: 'world', world: buildWorld() })
+    const world = buildWorld() as ReturnType<typeof buildWorld> & { treasury: Record<string, number>; dollarPicks?: unknown[] }
+    // the dollar picks are the treasury's too: their positions count in its value
+    const d = dollars.view()
+    world.treasury.picksUsd = dollars.treasuryUsd()
+    world.dollarPicks = d ? [{ chain: process.env.CHAIN ?? '', ...d, toBurnUsd: given('picks', d.startedAt) }] : []
+    process.send({ type: 'world', world })
   } catch (e) {
     console.error('[worker] could not send state:', (e as Error).message)
   }
@@ -95,21 +106,32 @@ setInterval(() => {
 
 process.on('message', (m: Msg) => {
   if (m?.type === 'shutdown') return shutdown()
-  if (m?.type === 'picks') return setPicks(m.picks)
+  if (m?.type === 'picks') {
+    dollars.setFeeds(m.raw ?? [])
+    return setPicks(m.picks)
+  }
   if (m?.type !== 'admin') return
   const args = m.args ?? {}
-  const run = m.action === 'stopAll' ? stopAll() : m.action.startsWith('propamm') ? propammAdmin(amm, m.action, args) : m.action.startsWith('index') ? indexAdmin(m.action, args) : m.action.startsWith('safe') ? safeAdmin(amm, m.action, args) : adminAction(m.action, args as { amount?: number; id?: string })
+  const run = m.action === 'stopAll' ? stopAll() : m.action.startsWith('dollar') ? dollarAdmin(m.action, args) : m.action.startsWith('propamm') ? propammAdmin(amm, m.action, args) : m.action.startsWith('index') ? indexAdmin(m.action, args) : m.action.startsWith('safe') ? safeAdmin(amm, m.action, args) : adminAction(m.action, args as { amount?: number; id?: string })
   run.then(
     (value) => process.send?.({ type: 'result', id: m.id, ok: true, value }),
     (e: Error) => process.send?.({ type: 'result', id: m.id, ok: false, error: e.message }),
   )
 })
 
+/** dollarStatus: the dollar picks' book. dollarExit {id}: take one out (its id, or its pair). */
+async function dollarAdmin(action: string, args: Record<string, unknown>) {
+  if (action === 'dollarStatus') return dollars.view() ?? { status: 'off', reason: 'dollar picks are off on this chain' }
+  if (action === 'dollarExit') return dollars.askExit(String(args.id ?? ''))
+  throw new Error(`unknown action ${action}`)
+}
+
 /** Emergency stop for this chain: the prop AMM cancels its live quote and stops, the pool arbitrage
  *  stops, and the agent opens no new positions. Open positions are kept and their exits still run. */
 async function stopAll() {
   killed = true
   const [q, t] = await Promise.allSettled([amm.stop(), taker.stop()])
+  // the dollar picks open nothing while the agent is paused; their exits still run
   const paused = await adminAction('pause', {}).then(() => true, () => false)
   return {
     propamm: q.status === 'fulfilled' ? 'stopped' : `stop failed: ${(q.reason as Error)?.message}`,
@@ -129,7 +151,7 @@ function shutdown() {
   exiting = true
   const done = () => process.exit(0)
   setTimeout(done, AGENT_STOP_MS + 3_000).unref()
-  Promise.allSettled([amm.stop(), taker.stop(), stopAgent(AGENT_STOP_MS)]).then(done, done)
+  Promise.allSettled([amm.stop(), taker.stop(), dollars.stop(), stopAgent(AGENT_STOP_MS)]).then(done, done)
 }
 process.on('disconnect', shutdown)
 process.on('SIGTERM', shutdown)
@@ -137,3 +159,4 @@ process.on('SIGTERM', shutdown)
 void startAgent()
 amm.start().catch((e: Error) => console.error('[propamm] did not start:', e.message))
 taker.start().catch((e: Error) => console.error('[taker] did not start:', e.message))
+dollars.start()

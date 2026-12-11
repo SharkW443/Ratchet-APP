@@ -17,6 +17,9 @@ import { clientIp } from './clientip.ts'
 import { parseIndexKey } from '../src/lib/indexKey.ts'
 import { profitDue } from './agent/propProfit.ts'
 import { assign, buildTrades, replayBook, verdictOf, type BookOpts, type PairView, type PoolTape, type Ref, type SpreadResult, type Trade } from './pools/propscout.ts'
+import { DOLLAR, dollarExitReason, dollarWanted, funding, recentreDue, tokenShare, tokenUsd } from './agent/dollarRules.ts'
+import { slimPick, toDollarFeed, toFeed, type DollarFeed } from './agent/pickFeed.ts'
+import { pickTicks } from './agent/trader.ts'
 
 let passed = 0
 let failed = 0
@@ -77,6 +80,63 @@ function check(label: string, ok: boolean, detail = '') {
   const pv = (pair: string, base: Ref, later: number): PairView => ({ pair, base: { address: pair, symbol: pair }, quote: { address: 'q', symbol: 'USDG' }, ref: { kind: base.kind, base, quote: usd }, pools: [], volume24hUsd: 1, swaps24h: 1, replay: replay(later), verdict: 'open', reasons: [], scout: null })
   const picks = assign([pv('ETH/USDG', { kind: 'crypto', source: 'ETHUSDT' }, 2), pv('MU/USDG', stock, 9), pv('TSLA/USDG', stock, 3), pv('CRCL/USDG', stock, 4)])
   check('each scout takes the best pairs its mandate allows', picks.stocks.join() === 'MU/USDG,CRCL/USDG' && picks.crypto.join() === 'ETH/USDG' && picks.hunter.join() === 'TSLA/USDG', JSON.stringify(picks))
+}
+
+// ---------------------------------------------------------------- dollar picks (pools with no native coin)
+
+{
+  const sqrtOf = (raw: number) => BigInt(Math.round(Math.sqrt(raw) * 2 ** 96))
+  const tickOf = (raw: number) => Math.floor(Math.log(raw) / Math.log(1.0001))
+  // SPY (18 decimals) is currency0, USDG (6) currency1: raw USDG per raw SPY at $703
+  const spy = { tokenIs0: true, decimals: 18, stableDecimals: 6 }
+  const raw = 703 * 1e6 / 1e18
+  check('dollar picks: a token\'s dollar price read from a pool where it is currency0', Math.abs(tokenUsd(sqrtOf(raw), spy) / 703 - 1) < 1e-9, tokenUsd(sqrtOf(raw), spy).toFixed(4))
+  // a $2 token (18 decimals) as currency1 with the stablecoin (6) as currency0
+  const tok1 = { tokenIs0: false, decimals: 18, stableDecimals: 6 }
+  check('...and where it is currency1', Math.abs(tokenUsd(sqrtOf(0.5 * 1e18 / 1e6), tok1) / 2 - 1) < 1e-9, tokenUsd(sqrtOf(0.5 * 1e18 / 1e6), tok1).toFixed(6))
+  const t = tickOf(raw)
+  const [lo, hi] = pickTicks(t, 1, 0.01)
+  const mid = tokenShare(sqrtOf(raw), lo, hi, spy)
+  check('a ±1% range around the price holds about half its value in the token', Math.abs(mid - 0.5) < 0.01, mid.toFixed(4))
+  check('below the range it is all token, above it all dollars', tokenShare(sqrtOf(raw * 0.98), lo, hi, spy) > 0.999 && tokenShare(sqrtOf(raw * 1.02), lo, hi, spy) < 0.001)
+  const [lo1, hi1] = pickTicks(tickOf(0.5e12), 1, 0.01)
+  check('the same holds with the token as currency1 (a higher token price is a lower tick)', tokenShare(sqrtOf(0.5e12 * 1.02), lo1, hi1, tok1) > 0.999 && tokenShare(sqrtOf(0.5e12 * 0.98), lo1, hi1, tok1) < 0.001)
+
+  const base = { native: 'ETH', stableUsd: 147.65, nativeUsd: 176, equityUsd: 323.65, keepNativePct: 30, gasUsd: 6, maxUsd: 250, minUsd: DOLLAR.minUsd }
+  const f1 = funding(base)
+  check('funding: the dollars first, then the native coin above the 30% kept in it', Math.abs(f1.size - (147.65 + 176 - 0.3 * 323.65)) < 1e-9 && Math.abs(f1.fromStable - 147.65) < 1e-9 && Math.abs(f1.fromNative - (176 - 0.3 * 323.65)) < 1e-9, `$${f1.size.toFixed(2)}: $${f1.fromStable.toFixed(2)} + $${f1.fromNative.toFixed(2)}`)
+  const f2 = funding({ ...base, maxUsd: 100 })
+  check('funding: capped, from the dollars alone when they are enough', f2.size === 100 && f2.fromStable === 100 && f2.fromNative === 0)
+  const f3 = funding({ ...base, stableUsd: 5, nativeUsd: 20, equityUsd: 25 })
+  check('funding: nothing under the smallest position, with the reason', f3.size === 0 && /smallest position/.test(f3.why), f3.why)
+  const f4 = funding({ ...base, stableUsd: 0, nativeUsd: 30, equityUsd: 30, gasUsd: 12 })
+  check('funding: the gas floor holds when it is above the share kept', f4.size === 0 || f4.fromNative <= 30 - 12)
+
+  const H = 3_600_000
+  const spec = (rebalanceAfterSec: number | null) => ({ id: 'x', label: 'x', width: 0.01, rebalanceAfterSec })
+  const now = 100 * H
+  check('re-centre: a rule of 15 min waits 15 min out of range', !recentreDue({ spec: spec(900), rangeAt: 0, outSince: now - 10 * 60_000 }, now) && recentreDue({ spec: spec(900), rangeAt: 0, outSince: now - 16 * 60_000 }, now))
+  check('re-centre: none while in range', !recentreDue({ spec: spec(900), rangeAt: 0 }, now) && !recentreDue({ spec: spec(null), rangeAt: 0 }, now))
+  check('re-centre: "never rebalanced" waits for a day-old range out of the price an hour', !recentreDue({ spec: spec(null), rangeAt: now - 23 * H, outSince: now - 2 * H }, now) && !recentreDue({ spec: spec(null), rangeAt: now - 25 * H, outSince: now - 30 * 60_000 }, now) && recentreDue({ spec: spec(null), rangeAt: now - 25 * H, outSince: now - 2 * H }, now))
+
+  const feed = (o: Partial<DollarFeed>): DollarFeed => ({ pair: 'SPY/USDG', poolId: '0x01', key: { currency0: '0x01', currency1: '0x02', fee: 100, tickSpacing: 1, hooks: '0x0000000000000000000000000000000000000000' }, token: '0x01', symbol: 'SPY', decimals: 18, stableDecimals: 6, tokenIs0: true, verdict: 'provide', confidence: 'high', spec: spec(null), score: 0.13, edgePct: 0.21, beatHold: 21, days: 25, computedAt: 0, ...o })
+  check('a dollar pick qualifies like the agent\'s picks: provide, high confidence, a range, a positive score', dollarWanted(feed({})) && !dollarWanted(feed({ confidence: 'medium' })) && !dollarWanted(feed({ spec: { ...spec(null), width: null } })) && !dollarWanted(feed({ score: 0 })) && !dollarWanted(feed({ verdict: 'thin' })))
+  check('exit: the pick turns to avoid', /no longer beats holding/.test(dollarExitReason({ worthUsd: 100, depositUsd: 100, feed: feed({ verdict: 'avoid' }) }) ?? ''))
+  check('exit: 10% under the dollars put in, and not before', /Stop loss/.test(dollarExitReason({ worthUsd: 89, depositUsd: 100 }) ?? '') && dollarExitReason({ worthUsd: 91, depositUsd: 100, feed: feed({}) }) === null)
+
+  // the pool finder's pick, as the site serves it
+  const tokenInfo = (address: string, symbol: string, decimals: number) => ({ address, symbol, name: symbol, decimals, usd: 1 })
+  const USDG = '0x5fc5360d0400a0fd4f2af552add042d716f1d168'
+  const pick = (token0: object, token1: object, extra: object = {}) => ({ status: 'ready', pair: 'X', pool: { id: '0xab', kind: 'v4', dynamic: false, hooks: null, fee: 100, tickSpacing: 1, token0, token1, volume24hUsd: 1, ...extra }, answer: { computedAt: 5, report: { verdict: 'provide', confidence: 'high', best: { spec: spec(null), score: 0.13, windows: { n: 25, beatHold: 21, medianVsHoldPct: 0.21 } } }, series: [1, 2, 3] } })
+  const spyPick = pick(tokenInfo('0x117cc2133c37b721f49de2a7a74833232b3b4c0c', 'SPY', 18), tokenInfo(USDG, 'USDG', 6))
+  const d = toDollarFeed(spyPick, '0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168')
+  check('SPY/USDG is read as a dollar pick, SPY as currency0', !!d && d.tokenIs0 && d.symbol === 'SPY' && d.decimals === 18 && d.stableDecimals === 6 && d.beatHold === 21 && d.key.hooks === '0x0000000000000000000000000000000000000000')
+  check('...and the agent\'s own feed leaves it out (no native coin)', toFeed(spyPick) === undefined)
+  const ethPick = pick(tokenInfo('0x0000000000000000000000000000000000000000', 'ETH', 18), tokenInfo(USDG, 'USDG', 6))
+  check('a pool with the native coin is not a dollar pick (the agent holds it)', toDollarFeed(ethPick, USDG) === undefined && !!toFeed(ethPick))
+  check('nor one with a hook, a dynamic fee, or no stablecoin', toDollarFeed(pick(tokenInfo('0x01', 'A', 18), tokenInfo(USDG, 'USDG', 6), { hooks: '0x0000000000000000000000000000000000000abc' }), USDG) === undefined && toDollarFeed(pick(tokenInfo('0x01', 'A', 18), tokenInfo(USDG, 'USDG', 6), { dynamic: true }), USDG) === undefined && toDollarFeed(pick(tokenInfo('0x01', 'A', 18), tokenInfo('0x02', 'B', 18)), USDG) === undefined)
+  const slim = slimPick(spyPick)
+  check('the slim pick the hub sends reads the same, without the replay\'s tables', JSON.stringify(toDollarFeed(slim!, USDG)) === JSON.stringify(d) && !('series' in (slim!.answer as object)))
 }
 
 // ---------------------------------------------------------------- caller address

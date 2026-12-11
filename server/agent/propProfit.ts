@@ -5,8 +5,9 @@
 
 /** One prop AMM book on this chain, as the worker reads it (null while it is not ready). */
 export interface PropBook {
-  /** 'quoter': the hook on Robinhood Chain. 'taker': the pool arbitrage on Elysium. */
-  source: 'quoter' | 'taker'
+  /** 'quoter': the hook on Robinhood Chain. 'taker': the pool arbitrage on Elysium. 'picks': the fees
+   *  the dollar picks earn (server/agent/dollarPicks.ts), which go to the burn like the agent's own. */
+  source: 'quoter' | 'taker' | 'picks'
   /** When the book started; a new book counts from zero again. */
   startedAt: number
   /** What its trades made against the fair price at the time, after all gas. */

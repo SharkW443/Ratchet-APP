@@ -229,7 +229,8 @@ export interface World {
   positionOrder: string[]
   buybacks: Buyback[]
   events: AgentEvent[]
-  treasury: { startUsd: number; idleUsd: number }
+  /** picksUsd: the dollar picks' positions (server/agent/dollarPicks.ts), outside the wallet. */
+  treasury: { startUsd: number; idleUsd: number; picksUsd?: number }
   ratchet: { supply0: number; burned: number; price: number; L: number; history: { t: number; p: number; burned: number }[] }
   /** Fees earned per hour bucket (key: hour index since epoch). */
   feeHours: Record<number, number>
@@ -251,6 +252,51 @@ export interface World {
   propamm?: { chain: string; mode?: string; inventory?: { totalUsd?: number } | null }[]
   /** What the multisig holds on each chain: coins sent to it before they go into the prop AMM. */
   multisig?: { chain: string; native: number; stable: number; usd: number | null; at: number }[]
+  /** Ratchet Picks with no native coin in the pool, held in dollars, per chain. */
+  dollarPicks?: DollarPicksView[]
+}
+
+export interface DollarPickRow {
+  id: string
+  pair: string
+  symbol: string
+  status: 'active' | 'exited'
+  range: string
+  openedAt: number
+  closedAt: number | null
+  exitReason: string | null
+  depositUsd: number
+  worthUsd: number
+  feesUsd: number
+  gasUsd: number
+  pnlUsd: number
+  vsHoldUsd: number | null
+  inRange: boolean | null
+  price: number | null
+  lo: number | null
+  hi: number | null
+  rebalances: number
+  edgePct: number
+  txs: string[]
+  log: { t: number; text: string; tx?: string }[]
+}
+
+export interface DollarPicksView {
+  chain: string
+  status: 'off' | 'watching' | 'working'
+  reason: string
+  error: string | null
+  maxUsd: number
+  keepNativePct: number
+  stopLossPct: number
+  picksAt: number
+  picks: { pair: string; verdict: string; confidence: string; label: string | null; edgePct: number | null; beatHold: number; days: number; wanted: boolean }[]
+  valueUsd: number
+  feesUsd: number
+  startedAt: number
+  toBurnUsd: number
+  leftovers: { symbol: string; tries: number; lastError: string | null }[]
+  positions: DollarPickRow[]
 }
 
 
@@ -305,7 +351,7 @@ export function deployedUsd(w: World) {
 }
 
 export function treasuryValue(w: World) {
-  return w.treasury.idleUsd + deployedUsd(w)
+  return w.treasury.idleUsd + (w.treasury.picksUsd ?? 0) + deployedUsd(w)
 }
 
 /** The coins in the live prop AMM hooks: the multisig's capital, kept apart from the agent's treasury. */

@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { toFeed } from './agent/pickFeed.ts'
+import { slimPick, toFeed } from './agent/pickFeed.ts'
 import { adminRefusal } from './adminpolicy.ts'
 import { addProposal, getProposal, markExecuted, syncNonce } from './safe/store.ts'
 import type { SafeProposal } from '../src/lib/safe.ts'
@@ -126,8 +126,11 @@ function sharePicks() {
     if (!agentWorker?.proc || !poolWorkers.get(chain)?.proc) continue
     poolsQuery(chain, 'picks')
       .then((list) => {
-        const picks = (Array.isArray(list) ? list : []).map((x) => toFeed(x as Obj)).filter(Boolean)
-        agentWorker.proc?.send({ type: 'picks', picks })
+        const all = Array.isArray(list) ? list : []
+        const picks = all.map((x) => toFeed(x as Obj)).filter(Boolean)
+        // every ready pick, for the dollar picks (pools with no native coin), which the worker sorts out
+        const raw = all.map((x) => slimPick(x as Obj)).filter(Boolean)
+        agentWorker.proc?.send({ type: 'picks', picks, raw })
       })
       .catch((e: Error) => console.error(`[${chain}] picks for the agent:`, e.message))
   }
@@ -396,7 +399,8 @@ export function mergedWorld(): Obj {
     positionOrder: Object.values(positions as Record<string, Obj>).sort((a, b) => a.openedAt - b.openedAt).map((p) => p.id),
     buybacks: money.flatMap((w) => w.buybacks).sort((a, b) => b.t - a.t),
     events: ws.flatMap((w) => w.events).sort((a, b) => b.t - a.t).slice(0, 900),
-    treasury: { startUsd: sum(money.map((w) => w.treasury.startUsd || 0)), idleUsd: sum(money.map((w) => w.treasury.idleUsd || 0)) },
+    treasury: { startUsd: sum(money.map((w) => w.treasury.startUsd || 0)), idleUsd: sum(money.map((w) => w.treasury.idleUsd || 0)), picksUsd: sum(money.map((w) => w.treasury.picksUsd || 0)) },
+    dollarPicks: money.flatMap((w) => w.dollarPicks ?? []),
     ratchet: ratchetW.ratchet,
     feeHours,
     scanned: sum(ws.map((w) => w.scanned)),

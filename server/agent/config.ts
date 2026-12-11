@@ -71,6 +71,14 @@ export const CONFIG = {
   /** Provide liquidity to the Ratchet Picks whose replay of real swaps beats holding (AGENT_PICKS=off stops new ones). */
   picks: pick('AGENT_PICKS') !== 'off',
   startUsd: num(pick('TREASURY_START_USD'), 0),
+  /** Dollar picks (server/agent/dollarPicks.ts): Ratchet Picks with no native coin in the pool, such as
+   *  SPY/USDG, held with the treasury's dollars. DOLLAR_PICKS=off stops new ones. */
+  dollarPicks: pick('DOLLAR_PICKS') !== 'off',
+  /** Most dollars in one dollar pick; the per-position cap above also applies. */
+  dollarPickMaxUsd: num(pick('DOLLAR_PICKS_MAX_USD'), 250),
+  /** Share of the treasury always kept in the native coin (gas, the operator, new launches); only
+   *  the native coin above it may be changed into dollars for a dollar pick. */
+  dollarKeepNativePct: num(pick('DOLLAR_PICKS_KEEP_NATIVE_PCT'), 30),
 }
 
 export type Config = typeof CONFIG

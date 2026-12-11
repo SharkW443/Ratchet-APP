@@ -1,6 +1,7 @@
 import { Check } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { AgentChat } from '../components/AgentChat'
+import { DollarPicksCard } from '../components/DollarPicks'
 import { Card, ChainBadge, FeedItem, PageHead } from '../components/kit'
 import { fmtNum, fmtUsd } from '../lib/format'
 import { FACTORS, GATES, POLICY } from '../lib/policy'
@@ -113,6 +114,12 @@ export function Agent() {
           </Card>
         </div>
       </div>
+
+      {(w.dollarPicks ?? []).map((d) => (
+        <div className="mt-3" key={d.chain}>
+          <DollarPicksCard d={d} now={w.now} />
+        </div>
+      ))}
 
       <section className="mt-10" id="rules">
         <p className="label">Rulebook</p>

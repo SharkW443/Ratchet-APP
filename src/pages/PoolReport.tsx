@@ -96,9 +96,10 @@ export function PoolReport() {
       <div className="mt-4">
         {!a || a.status === 'loading' ? (
           <Card title="Replaying the pool’s swaps">
-            <p className="text-[14px] text-muted">Reading {days} days of this pool’s swaps from the chain, then replaying every range over them. A busy pool takes a minute or two the first time.</p>
+            <p className="text-[14px] text-muted">Reading {days} days of this pool’s swaps from the chain, then replaying every range over them. A busy pool takes a minute or two the first time; the result then appears here by itself.</p>
             <div className="mt-4 h-2 overflow-hidden rounded-full bg-card-2">
-              <div className="h-full bg-accent transition-all" style={{ width: `${Math.round((a?.progress ?? 0) * 100)}%` }} />
+              {/* with no progress figure yet the bar pulses, so the wait does not look stuck */}
+              <div className={`h-full bg-accent transition-all ${a?.progress ? '' : 'animate-pulse'}`} style={{ width: a?.progress ? `${Math.round(a.progress * 100)}%` : '35%' }} />
             </div>
           </Card>
         ) : a.status === 'error' ? (

@@ -160,10 +160,12 @@ async function ratchetLpAdmin(action: string, args: Record<string, unknown>) {
   throw new Error(`unknown action ${action}`)
 }
 
-/** dollarStatus: the dollar picks' book. dollarExit {id}: take one out (its id, or its pair). */
+/** dollarStatus: the dollar picks' book. dollarExit {id}: take one out (its id, or its pair); its pool is
+ *  not opened again until dollarAllow {id} (the pool id or the pair). */
 async function dollarAdmin(action: string, args: Record<string, unknown>) {
   if (action === 'dollarStatus') return dollars.view() ?? { status: 'off', reason: 'dollar picks are off on this chain' }
   if (action === 'dollarExit') return dollars.askExit(String(args.id ?? ''))
+  if (action === 'dollarAllow') return dollars.allow(String(args.id ?? ''))
   throw new Error(`unknown action ${action}`)
 }
 

@@ -5,7 +5,7 @@
  *  ADMIN_OWNER_ACTIONS=on in the deployment's variables, a second step that sits outside this server.
  *  Pausing, exits and withdrawals to the treasury stay on the token alone: they are the brakes, and
  *  they only ever move money back to the treasury. */
-export const OWNER_ACTIONS = new Set(['indexDeploy', 'indexAsset', 'indexTerms', 'indexLaunch', 'propammDeploy', 'propammFund', 'propammLimits', 'propammSetOperator', 'safeCreate', 'safeHandOver', 'takerLive', 'ratchetLpOpen'])
+export const OWNER_ACTIONS = new Set(['indexDeploy', 'indexAsset', 'indexTerms', 'indexLaunch', 'propammDeploy', 'propammFund', 'propammLimits', 'propammSetOperator', 'safeCreate', 'safeHandOver', 'takerLive', 'ratchetLpOpen', 'dollarAllow'])
 
 export function ownerActionsOn(env: Record<string, string | undefined> = process.env) {
   return /^(on|true|1|yes)$/i.test((env.ADMIN_OWNER_ACTIONS ?? '').trim())

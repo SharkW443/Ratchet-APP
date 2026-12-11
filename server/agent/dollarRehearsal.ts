@@ -254,6 +254,21 @@ if (again) {
   const gone = view().positions.find((p) => p.id === again.id)!
   check(gone.status === 'exited' && /owner/.test(gone.exitReason ?? ''), `an owner's exit is taken (${gone.exitReason})`)
   check((await nfts()) === 0n && (await tok(treasury.address)) === 0n, 'nothing left in the pool or in the token')
+  // the pick is still good, but an owner closed it: the dollars stay in the wallet
+  dp.setFeedList([pick])
+  await dp.loop()
+  check(!open(), 'an owner-closed pool is not opened again while it is still a pick')
+  check(/closed by an owner/.test(view().reason ?? ''), `it says why (${view().reason})`)
+  dp.allow(pick.pair)
+  await dp.loop()
+  check(!!open(), 'opened again once an owner allows it')
+  const last = open()
+  if (last) {
+    dp.askExit(last.id)
+    await sleep(200)
+    for (let i = 0; i < 20 && open(); i++) await sleep(500)
+    await dp.loop()
+  }
 }
 const usd3 = Number(await stable(treasury.address)) / 1e6
 const eth3 = Number(await eth(treasury.address)) / 1e18

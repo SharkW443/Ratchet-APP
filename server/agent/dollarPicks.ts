@@ -96,6 +96,9 @@ interface Book {
   positions: DollarPos[]
   pending?: Pending
   traded: Record<string, Traded>
+  /** Pools an owner took the book out of (pool id, lower case -> when): never opened again until an
+   *  owner allows them back with dollarAllow, so a close frees the dollars instead of re-buying. */
+  ownerClosed?: Record<string, number>
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -347,8 +350,11 @@ export class DollarPicks {
     const f = this.feeds.list
       .filter(dollarWanted)
       .filter((x) => !held.has(x.poolId.toLowerCase()) && (this.retry.get(x.poolId.toLowerCase()) ?? 0) <= t)
+      .filter((x) => !this.book.ownerClosed?.[x.poolId.toLowerCase()])
       .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0]
     if (!f) {
+      const shut = this.feeds.list.filter((x) => this.book.ownerClosed?.[x.poolId.toLowerCase()]).map((x) => x.pair)
+      if (shut.length && !held.size) return void (this.reason = `closed by an owner, not reopened until allowed (dollarAllow): ${shut.join(', ')}`)
       const seen = this.feeds.list.map((x) => `${x.pair} ${x.verdict} (${x.confidence})`).join(', ')
       return void (this.reason = held.size ? 'holding; no other dollar pick qualifies' : `no dollar pick qualifies${seen ? `: ${seen}` : ''}`)
     }
@@ -697,8 +703,29 @@ export class DollarPicks {
     const p = this.active().find((x) => x.id === id || x.pair.toLowerCase() === id.toLowerCase())
     if (!p) throw new Error(`no open dollar pick ${id}; open: ${this.active().map((x) => `${x.id} ${x.pair}`).join(', ') || 'none'}`)
     p.exitAsked = why
+    this.book.ownerClosed = { ...this.book.ownerClosed, [p.poolId.toLowerCase()]: Date.now() }
+    this.save()
     setTimeout(() => void this.loop(), 0)
-    return { asked: p.id, pair: p.pair, note: 'It is taken out at the next round, within a minute.' }
+    return { asked: p.id, pair: p.pair, note: 'It is taken out at the next round, within a minute. Its dollars stay in the treasury: this pool is not opened again until an owner allows it (dollarAllow).' }
+  }
+
+  /** Lets the book open a pool an owner closed (its pool id or its pair). */
+  allow(id: string) {
+    const want = id.toLowerCase()
+    const closed = Object.keys(this.book.ownerClosed ?? {})
+    const pair = (pid: string) => this.book.positions.find((p) => p.poolId.toLowerCase() === pid)?.pair ?? pid
+    const hit = closed.find((pid) => pid === want || pair(pid).toLowerCase() === want)
+    if (!hit) throw new Error(`no pool closed by an owner matches ${id}; closed: ${closed.map(pair).join(', ') || 'none'}`)
+    const rest = { ...this.book.ownerClosed }
+    delete rest[hit]
+    this.book.ownerClosed = rest
+    this.save()
+    return { allowed: pair(hit), note: 'The book may open it again when it is a pick.' }
+  }
+
+  /** Pools an owner closed, by pair. */
+  ownerClosedPairs() {
+    return Object.keys(this.book.ownerClosed ?? {}).map((pid) => this.book.positions.find((p) => p.poolId.toLowerCase() === pid)?.pair ?? pid)
   }
 
   // ------------------------------------------------------------------ accounting and view
@@ -716,6 +743,7 @@ export class DollarPicks {
     return {
       status: this.status,
       reason: this.reason,
+      ownerClosed: this.ownerClosedPairs(),
       error: this.error,
       maxUsd: Math.min(CONFIG.dollarPickMaxUsd, CONFIG.maxPositionUsd),
       keepNativePct: CONFIG.dollarKeepNativePct,

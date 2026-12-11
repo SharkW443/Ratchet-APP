@@ -19,6 +19,12 @@ export interface CapacityIn {
   maxPositionUsd: number
   minPositionUsd: number
   native: string
+  /** 'newPool' for a position in a freshly launched token; picks (blue chips) leave it out. */
+  kind?: 'newPool' | 'pick'
+  /** The treasury's whole value: idle coin, wallet dollars, every position. */
+  equityUsd?: number
+  /** Dollars already in new-pool positions. */
+  newPoolDeployedUsd?: number
 }
 
 /** What a new position may actually get, or 0 with the reason. */
@@ -31,7 +37,15 @@ export function capacityFor(x: CapacityIn): { size: number; why?: string } {
     if (room < x.minPositionUsd) return { size: 0, why: `cap reached: $${Math.round(x.deployedUsd)} of $${x.maxTotalUsd} deployed` }
     return { size: 0, why: `not enough idle ${x.native} above the ${POLICY.reservePct}% reserve` }
   }
-  return { size }
+  if (x.kind !== 'newPool') return { size }
+  // fresh tokens are sized on what the treasury really holds, not on the dollar caps
+  const equity = Math.max(0, x.equityUsd ?? x.idleUsd + x.deployedUsd)
+  const each = (equity * POLICY.newPoolMaxPct) / 100
+  const left = (equity * POLICY.newPoolTotalPct) / 100 - (x.newPoolDeployedUsd ?? 0)
+  const sized = Math.min(size, each, left)
+  if (sized >= x.minPositionUsd) return { size: sized }
+  if (each < x.minPositionUsd) return { size: 0, why: `${POLICY.newPoolMaxPct}% of the treasury ($${Math.round(each)}) is under the $${x.minPositionUsd} minimum` }
+  return { size: 0, why: `new-pool positions already hold $${Math.round(x.newPoolDeployedUsd ?? 0)} of the ${POLICY.newPoolTotalPct}% of the treasury ($${Math.round((equity * POLICY.newPoolTotalPct) / 100)}) they may use` }
 }
 
 export interface ExitIn {

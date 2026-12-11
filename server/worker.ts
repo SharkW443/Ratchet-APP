@@ -1,6 +1,6 @@
 // One agent per chain, run as a child of the web server (server/hub.ts) with CHAIN set.
 // It sends its dashboard state after every tick and runs admin actions it is sent.
-import { adminAction, agent, setOtherNfts, setPicks, setPropBooks, startAgent, stopAgent } from './agent/agent.ts'
+import { adminAction, agent, setOtherEquity, setOtherNfts, setPicks, setPropBooks, startAgent, stopAgent } from './agent/agent.ts'
 import { DollarPicks } from './agent/dollarPicks.ts'
 import type { PickFeed } from './agent/pickFeed.ts'
 import type { PropBook } from './agent/propProfit.ts'
@@ -26,6 +26,10 @@ const taker = new Taker(() => amm)
 // Ratchet Picks with no native coin in the pool (SPY/USDG), held with the treasury's dollars.
 const dollars = new DollarPicks()
 setOtherNfts(() => dollars.nftIds())
+// the wallet's wrapped coin and dollars, read every 20 s below, and the dollar picks: new-pool
+// positions are sized on the whole treasury
+let wallet = { wrapped: 0, stable: 0 }
+setOtherEquity(() => wallet.wrapped * (agent.s.ethUsd || 0) + wallet.stable + dollars.treasuryUsd())
 // A quoter that started in shadow restarts live once its hook is deployed (by hand or by itself).
 setInterval(() => {
   if (!amm.upgrade || exiting || killed) return
@@ -81,7 +85,8 @@ const readWallet = async () => {
     pub.readContract({ address: NET.addr.weth, abi: erc20Abi, functionName: 'balanceOf', args: [treasury.address] }),
     pub.readContract({ address: NET.addr.stable, abi: erc20Abi, functionName: 'balanceOf', args: [treasury.address] }),
   ])) as [bigint, bigint]
-  setWalletTokens({ wrapped: Number(wrapped) / 1e18, stable: Number(stable) / 10 ** NET.usd.stableDecimals })
+  wallet = { wrapped: Number(wrapped) / 1e18, stable: Number(stable) / 10 ** NET.usd.stableDecimals }
+  setWalletTokens(wallet)
 }
 setTimeout(() => void readWallet().catch(() => {}), 3_000)
 setInterval(() => void readWallet().catch((e: Error) => console.error('[worker] could not read the treasury tokens:', e.message)), 20_000)

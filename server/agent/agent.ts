@@ -73,6 +73,13 @@ export function setOtherNfts(read: () => string[]) {
   otherNfts = read
 }
 
+/** Treasury dollars outside the agent's own books: the wrapped coin and stablecoin in the wallet and the
+ *  dollar picks. New-pool positions are sized on the whole treasury (rules.ts capacityFor). */
+let otherEquity: () => number = () => 0
+export function setOtherEquity(read: () => number) {
+  otherEquity = read
+}
+
 /** The prop AMM books on this chain, as the worker reads them (server/worker.ts). */
 let propBooks: () => PropBook[] = () => []
 export function setPropBooks(read: () => PropBook[]) {
@@ -318,17 +325,26 @@ function reject(p: PoolRec, why: Verdict, reason: string, t: number) {
 
 const plannedSize = (score: number, launch: boolean) => plannedSizeUsd(score, launch, CONFIG.maxPositionUsd)
 
-function capacity(wanted: number): { size: number; why?: string } {
+function capacity(wanted: number, kind: 'newPool' | 'pick'): { size: number; why?: string } {
   const act = activePositions()
+  const deployedUsd = act.reduce((a, p) => a + p.depositedUsd, 0)
+  const idleUsd = eth(idleWei()) * s().ethUsd
+  let other = 0
+  try {
+    other = Math.max(0, otherEquity() || 0)
+  } catch {}
   return capacityFor({
     wanted,
     openPositions: act.length,
-    deployedUsd: act.reduce((a, p) => a + p.depositedUsd, 0),
-    idleUsd: eth(idleWei()) * s().ethUsd,
+    deployedUsd,
+    idleUsd,
     maxTotalUsd: CONFIG.maxTotalUsd,
     maxPositionUsd: CONFIG.maxPositionUsd,
     minPositionUsd: CONFIG.minPositionUsd,
     native: NET.native,
+    kind,
+    equityUsd: idleUsd + deployedUsd + other,
+    newPoolDeployedUsd: act.filter((p) => !p.pick).reduce((a, p) => a + p.depositedUsd, 0),
   })
 }
 
@@ -375,7 +391,7 @@ async function evaluatePools() {
     if (score < POLICY.enterScore) { reject(p, 'score', `Score ${score} is under the ${POLICY.enterScore} needed to enter.`, t); continue }
     const upOnly = launch && score >= POLICY.upOnlyMinScore
     if (!upOnly && !CONFIG.enableRange) { reject(p, 'score', 'Qualified for a two-sided range, which is switched off.', t); continue }
-    const cap = capacity(plannedSize(score, upOnly))
+    const cap = capacity(plannedSize(score, upOnly), 'newPool')
     if (!cap.size) { reject(p, 'capacity', `Qualified (score ${score}) but ${cap.why}.`, t); continue }
     const vol = signals.vol
     const plan = upOnly
@@ -746,7 +762,7 @@ async function enterPicks() {
   for (const f of wanted) {
     const id = f.poolId.toLowerCase()
     if (held.has(id) || (pickRetry.get(id) ?? 0) > t) continue
-    const cap = capacity(CONFIG.maxPositionUsd)
+    const cap = capacity(CONFIG.maxPositionUsd, 'pick')
     if (!cap.size) return
     await enterPick(f, cap.size, t)
     return // one entry a tick; the next pick gets what is left

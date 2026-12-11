@@ -67,6 +67,10 @@ export const POLICY = {
   minPositionPct: 1,
   maxPositionPct: 4,
   maxChainPct: 60,
+  /** Positions in new pools (launches and two-sided ranges in fresh tokens), as % of the treasury's
+   *  real value: each one at most this, all of them together at most the total. */
+  newPoolMaxPct: 10,
+  newPoolTotalPct: 30,
   /** Share of the treasury always kept idle. */
   reservePct: 15,
   maxPositions: 18,

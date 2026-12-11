@@ -161,7 +161,7 @@ export function Agent() {
           <Card title="3 · Size, place, exit">
             <ul className="space-y-3 text-[14px] leading-relaxed">
               <li>
-                <span className="font-medium">Size.</span> <span className="text-muted">Hard caps: {fmtUsd(w.live?.caps.positionUsd ?? 250)} per position, scaled from {Math.round((POLICY.minPositionPct / POLICY.maxPositionPct) * 100)}% at score {POLICY.enterScore} to the full cap at 90+, and {fmtUsd(w.live?.caps.totalUsd ?? 2000)} across all positions. At most {POLICY.maxPositions} positions, {POLICY.reservePct}% of the treasury always idle.</span>
+                <span className="font-medium">Size.</span> <span className="text-muted">Hard caps: {fmtUsd(w.live?.caps.positionUsd ?? 250)} per position, scaled from {Math.round((POLICY.minPositionPct / POLICY.maxPositionPct) * 100)}% at score {POLICY.enterScore} to the full cap at 90+, and {fmtUsd(w.live?.caps.totalUsd ?? 2000)} across all positions. A new token gets at most {POLICY.newPoolMaxPct}% of the treasury's real value, and new tokens together at most {POLICY.newPoolTotalPct}%. At most {POLICY.maxPositions} positions, {POLICY.reservePct}% of the treasury always idle.</span>
               </li>
               <li>
                 <span className="font-medium">Join.</span> <span className="text-muted">Two-sided range in the token’s pool, ±{POLICY.rangeVolMultiple}× daily volatility ({Math.round(POLICY.rangeMin * 100)}–{Math.round(POLICY.rangeMax * 100)}%). Re-centred only after {POLICY.rebalanceAfterMinutes / 60}h above it.</span>

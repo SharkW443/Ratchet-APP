@@ -200,6 +200,19 @@ check('never past the total cap', capacityFor({ ...cap, deployedUsd: 1_995 }).si
 check('the idle reserve is kept', capacityFor({ ...cap, idleUsd: 60 }).size === 0 && /reserve/.test(capacityFor({ ...cap, idleUsd: 60 }).why ?? ''))
 check('room only for part: it takes the part', capacityFor({ ...cap, deployedUsd: 1_900 }).size === 100)
 check('at the position count limit: nothing', capacityFor({ ...cap, openPositions: POLICY.maxPositions }).size === 0)
+// a fresh token is sized on the treasury's real value, not on the dollar caps (the ONCURB case:
+// a launch planned at $78 on a $355 treasury took 22% of it, 44% of its idle coin)
+{
+  const small = { ...cap, wanted: plannedSizeUsd(80, true, 250), idleUsd: 180, deployedUsd: 0, minPositionUsd: 10, kind: 'newPool' as const, equityUsd: 355, newPoolDeployedUsd: 0 }
+  check('new pool: at most 10% of the whole treasury each', Math.abs(capacityFor(small).size - 35.5) < 1e-9)
+  check('new pool: all of them together at most 30%', Math.abs(capacityFor({ ...small, newPoolDeployedUsd: 80 }).size - 26.5) < 1e-9)
+  const full = capacityFor({ ...small, newPoolDeployedUsd: 100 })
+  check('new pool: no room under the 30% means no entry, with the reason', full.size === 0 && /30% of the treasury/.test(full.why ?? ''))
+  const tiny = capacityFor({ ...small, equityUsd: 60, minPositionUsd: 20 })
+  check('new pool: 10% under the minimum means no entry', tiny.size === 0 && /under the \$20 minimum/.test(tiny.why ?? ''))
+  check('new pool on a big treasury: the dollar caps still bind', capacityFor({ ...cap, kind: 'newPool', equityUsd: 100_000 }).size === 200)
+  check('a pick is not held to the new-pool caps', capacityFor({ ...small, kind: 'pick', wanted: 250 }).size === Math.min(250, 180 - 180 * 0.15))
+}
 
 // ---------------------------------------------------------------- exits
 

@@ -13,6 +13,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createWalletClient, decodeEventLog, http, parseAbi, type Address, type Hex, type Log } from 'viem'
 import type { PrivateKeyAccount } from 'viem/accounts'
+import { agent } from '../agent/agent.ts'
 import { ADDR, NET, RPC_URL, chainDef, erc20Abi, pub, treasury } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
 import { PROP, type PropMode } from './config.ts'
@@ -124,6 +125,10 @@ export class PropAmm {
   /** What going live still needs, refreshed every 10 s. */
   private ready: { label: string; ok: boolean; detail: string; optional?: boolean }[] = []
   hook?: Address
+  /** Off (PROPAMM_MODE=off, Phase 1): the hook stays deployed with its coins parked in it and is still
+   *  read, so the treasury keeps counting them; nothing is posted. Kept apart from `hook`, which the
+   *  pool arbitrage would otherwise trade from. */
+  parked: { hook: Address; native: number; stable: number; paused: boolean; at: number } | null = null
   /** True once start() has looked the hook up, so `hook` being unset means there is none. */
   resolved = false
   /** Set once a hook is ready for a quoter that started in shadow: the worker restarts it live. */
@@ -164,7 +169,15 @@ export class PropAmm {
   async start() {
     if (PROP.mode === 'off') {
       this.status = 'off'
+      this.reason = 'Phase 1: quoting is off; the hook is kept for Phase 2, its coins parked in it'
       this.resolved = true
+      const read = () =>
+        void this.readParked().then(
+          () => this.errors.delete('parked'),
+          (e: Error) => this.errors.set('parked', `could not read the parked hook: ${e.message.split('\n')[0].slice(0, 160)}`),
+        )
+      read()
+      this.timers.push(setInterval(read, 60_000))
       return
     }
     this.feed.start()
@@ -187,6 +200,18 @@ export class PropAmm {
     }
     this.step('chain read', () => this.slowLoop())
     console.log(`[propamm] ${this.mode} on ${NET.name}: ${PROP.symbol}, ±${PROP.halfSpreadBps} bp, push at ${PROP.pushBps} bp, ${this.pools.length} pools watched`)
+  }
+
+  /** The hook's coins while quoting is off: read only, never posted to. */
+  private async readParked() {
+    const hook = await findHook()
+    if (!hook) {
+      this.parked = null
+      return
+    }
+    const h = { address: hook, abi: hookAbi } as const
+    const [inv, paused] = await Promise.all([pub.readContract({ ...h, functionName: 'inventory' }) as Promise<[bigint, bigint]>, pub.readContract({ ...h, functionName: 'paused' }) as Promise<boolean>])
+    this.parked = { hook, native: Number(inv[0]) / 10 ** D0, stable: Number(inv[1]) / 10 ** D1, paused, at: Date.now() }
   }
 
   /** Stops quoting. Live: pulls the quote off the hook first, so nothing stale stays tradable. */
@@ -966,8 +991,10 @@ export class PropAmm {
 
   view() {
     this.seedShadow()
-    const fair = this.fair()
-    const inv = this.inventory()
+    // off: the parked hook's coins, valued at the agent's price of the native coin
+    const parked = this.mode === 'off' ? this.parked : null
+    const fair = this.fair() || (parked ? agent.s.ethUsd || 0 : 0)
+    const inv = parked ? { native: parked.native, stable: parked.stable } : this.inventory()
     const q = this.activeAt(Date.now())
     const recent = this.book.recent
     const sum = (k: 'm5' | 'm30' | 'm120') => {
@@ -992,7 +1019,9 @@ export class PropAmm {
       poolMid: this.poolMid,
       quote: q ? { mid: q.mid, bid: q.bid, ask: q.ask, bidUsd: q.bidLeft * q.bid, askUsd: q.askLeft * q.ask, ageSec: (Date.now() - q.at) / 1000 } : null,
       config: { halfSpreadBps: PROP.halfSpreadBps, volMult: PROP.volMult, pushBps: PROP.pushBps, sizeUsd: PROP.sizeUsd, maxAgeSec: PROP.maxAgeSec, heartbeatSec: PROP.heartbeatSec, skewBps: PROP.skewBps, maxLossUsd: this.lossLimit(), latencyMs: this.mode === 'shadow' ? PROP.latencyMs : null, capitalUsd: this.mode === 'shadow' ? PROP.shadowCapitalUsd : null },
-      hook: this.hook ?? null,
+      hook: this.hook ?? parked?.hook ?? null,
+      /** Off: the hook's coins stay in it for Phase 2 and count in the treasury; no quote is posted. */
+      parked: parked ? { hook: parked.hook, native: parked.native, stable: parked.stable, totalUsd: parked.native * fair + parked.stable, paused: parked.paused, at: parked.at } : null,
       operator: this.operator?.address ?? operatorAccount()?.address ?? null,
       readiness: this.ready,
       inventory: { native: inv.native, stable: inv.stable, nativeUsd: inv.native * fair, totalUsd: inv.native * fair + inv.stable },

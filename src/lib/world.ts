@@ -249,7 +249,8 @@ export interface World {
   /** Agent status from the server; absent until the first state arrives. */
   live?: LiveInfo
   /** The prop AMM on each chain, as the server sends it; only its mode and its hook's coins are read here. */
-  propamm?: { chain: string; mode?: string; inventory?: { totalUsd?: number } | null }[]
+  /** parked: with quoting off (Phase 1), the coins kept in the hook for Phase 2. */
+  propamm?: { chain: string; mode?: string; inventory?: { totalUsd?: number } | null; parked?: { totalUsd?: number } | null }[]
   /** What the multisig holds on each chain: coins sent to it before they go into the prop AMM. */
   multisig?: { chain: string; native: number; stable: number; usd: number | null; at: number }[]
   /** Ratchet Picks with no native coin in the pool, held in dollars, per chain. */
@@ -354,10 +355,14 @@ export function treasuryValue(w: World) {
   return w.treasury.idleUsd + (w.treasury.picksUsd ?? 0) + (w.treasury.ratchetLpUsd ?? 0) + deployedUsd(w)
 }
 
-/** The coins in the live prop AMM hooks: the multisig's capital, kept apart from the agent's treasury. */
+/** The coins in the prop AMM hooks: the multisig's capital, kept apart from the agent's treasury. A live
+ *  hook's inventory, and a hook whose quoting is off (Phase 1) with its coins parked in it. */
 export function propAmmUsd(w: World) {
   let s = 0
-  for (const p of w.propamm ?? []) if (p.mode === 'live') s += Number(p.inventory?.totalUsd) || 0
+  for (const p of w.propamm ?? []) {
+    if (p.mode === 'live') s += Number(p.inventory?.totalUsd) || 0
+    else if (p.mode === 'off') s += Number(p.parked?.totalUsd) || 0
+  }
   return s
 }
 

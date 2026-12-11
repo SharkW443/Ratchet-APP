@@ -19,7 +19,7 @@ import { join } from 'node:path'
 import { decodeEventLog, parseEther, toHex, type Address, type Hex } from 'viem'
 import { publicPool } from '../propamm/admin.ts'
 import { PROP } from '../propamm/config.ts'
-import { agent } from './agent.ts'
+import { agent, otherNativeReserved } from './agent.ts'
 import { ADDR, NET, erc20Abi, positionManagerAbi, pub, stateViewAbi, treasury } from './chain.ts'
 import { CONFIG } from './config.ts'
 import { DOLLAR, dollarExitReason, dollarWanted, funding, recentreDue, tokenShare, tokenUsd, toCurrencies, toSides } from './dollarRules.ts'
@@ -317,6 +317,18 @@ export class DollarPicks {
     return this.active().map((p) => p.tokenId).filter((x): x is string => !!x)
   }
 
+  /** Raw coins of `token` this book keeps in the wallet beside its ranges (its spare token and dollars):
+   *  another book must not spend them. */
+  reservedOf(token: string): bigint {
+    const t = token.toLowerCase()
+    let s = 0n
+    for (const p of this.active()) {
+      if (p.token.toLowerCase() === t) s += BigInt(p.spareToken)
+      if (ADDR.stable.toLowerCase() === t) s += BigInt(p.spareStable)
+    }
+    return s
+  }
+
   /** Every fee earned, taken out or still owed: what goes to the burn. */
   feesEarnedUsd() {
     return this.book.positions.reduce((s, p) => s + p.feesUsd + (p.status === 'active' ? (p.last?.owedUsd ?? 0) : 0), 0)
@@ -368,8 +380,9 @@ export class DollarPicks {
     const E = agent.s.ethUsd
     if (!E) return void (this.reason = `waiting for the ${NET.native} price`)
     const [wei, stableRaw] = await Promise.all([pub.getBalance({ address: me }), bal(ADDR.stable, me)])
-    // the native coin set aside for the buyback and the dollars other positions keep beside their range are not free
-    const nativeUsd = (Number(pos0(wei - BigInt(agent.s.feeEth))) / 1e18) * E
+    // the native coin set aside for the buyback or kept by another book, and the dollars other positions
+    // keep beside their range, are not free
+    const nativeUsd = (Number(pos0(wei - BigInt(agent.s.feeEth) - otherNativeReserved())) / 1e18) * E
     const ownStable = this.active().reduce((s, p) => s + BigInt(p.spareStable), 0n)
     const stableUsd = units(pos0(stableRaw - ownStable - reservedStable()), f.stableDecimals)
     const agentUsd = agent.s.positionOrder.map((id) => agent.s.positions[id]).filter((p) => p?.status === 'active').reduce((s, p) => s + p.depositedUsd, 0)

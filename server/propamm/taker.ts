@@ -24,7 +24,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { decodeEventLog, encodeAbiParameters, encodeFunctionData, encodePacked, keccak256, maxUint256, parseAbi, toHex, type Address, type Hex } from 'viem'
-import { agent } from '../agent/agent.ts'
+import { agent, otherNativeReserved } from '../agent/agent.ts'
 import { ADDR, ETH, NET, chainDef, erc20Abi, permit2Abi, pub, routerAbi, treasury, wallet } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
 import { slot0, type Tx } from '../agent/v4.ts'
@@ -259,6 +259,16 @@ export class Taker {
     return BigInt(Math.floor(this.book.own.stable * 10 ** SD))
   }
 
+  /** Raw coins of `token` that are the taker's own book in allocated live mode (its WETH and stablecoin):
+   *  another book must not spend them. */
+  reservedOf(token: string): bigint {
+    if (!this.enabled || !this.allocated || !this.book.own) return 0n
+    const t = token.toLowerCase()
+    if (t === ADDR.stable.toLowerCase()) return this.reservedStable()
+    if (t === ADDR.weth.toLowerCase()) return BigInt(Math.floor(this.book.own.native * 1e18))
+    return 0n
+  }
+
   // ------------------------------------------------------------------ setup and housekeeping
 
   private async slow() {
@@ -309,8 +319,9 @@ export class Taker {
     const wei = await pub.getBalance({ address: me })
     let fund: { wrapWei: bigint; sellWei: bigint; usd: number } | null = null
     if (this.allocated && !this.book.start) {
-      // the native coin above the gas reserve, the coin set aside for the burn and a $3 cushion
-      const keep = BigInt(Math.ceil((CONFIG.gasReserveEth + 3 / fair) * 1e18)) + BigInt(agent.s.feeEth || '0')
+      // the native coin above the gas reserve, the coin set aside for the burn, what another book keeps
+      // and a $3 cushion
+      const keep = BigInt(Math.ceil((CONFIG.gasReserveEth + 3 / fair) * 1e18)) + BigInt(agent.s.feeEth || '0') + otherNativeReserved()
       const freeUsd = wei > keep ? (Number(wei - keep) / 1e18) * fair : 0
       const use = bookFunding(PROP.takerCapitalUsd, freeUsd)
       if (!use) return this.halt(`its book needs at least $10 of free ${NET.native}; ${usd(freeUsd)} is free`)

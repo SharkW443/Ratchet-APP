@@ -9,7 +9,8 @@ import { priceChange, stepLookup, toCandles, type Candle } from './candles.ts'
 import { Directory, type PoolMeta, type PoolRow } from './directory.ts'
 import { Histories } from './history.ts'
 import { PICKS, type PickSpec } from './picks.ts'
-import { evaluate, type Report } from './strategy.ts'
+import { dailyVol, evaluate, perDay, run, type PerDay, type Report } from './strategy.ts'
+import { lpFeePips, v4SwapFee } from '../ownlp/rules.ts'
 import { NATIVE, isNativeLike, isStable, token } from './tokens.ts'
 
 export interface StrategyAnswer {
@@ -22,8 +23,24 @@ export interface StrategyAnswer {
   quote?: { symbol: string; usd: number | null; isToken1: boolean }
   depositUsd?: number
   rebalanceGasUsd?: number
+  /** The best range's result per day in dollars, each part apart: fees (the LP part, net of the
+   *  protocol fee), gas (re-centres plus opening and closing), IL, net, and net at 10x lower volume. */
+  money?: { feesUsdPerDay: number; gasUsdPerDay: number; ilUsdPerDay: number; netUsdPerDay: number; net10xLowerUsdPerDay: number } | null
   days?: number
   computedAt?: number
+}
+
+/** One fixed range replayed over the last days (Phase 1, server/ownlp): dollars per day. */
+export interface RangeReplay {
+  volumeUsdPerDay: number
+  feesUsdPerDay: number
+  gasUsdPerDay: number
+  ilUsdPerDay: number
+  netUsdPerDay: number
+  net10xLowerUsdPerDay: number
+  inRangePct: number
+  dailyVolPct: number
+  days: number
 }
 
 export interface Pick {
@@ -41,7 +58,12 @@ export interface Pick {
 const PICK_DAYS = 7
 const SEARCH_DAYS = 3
 const REPORT_TTL = 15 * 60_000
-const GAS_PER_REBALANCE = 450_000n
+/** Gas of one re-centre (collect and take out, swap to the new mix, mint), measured on a Robinhood Chain
+ *  fork: a v3 position (NFPM) costs about twice a v4 one. */
+const GAS_PER_REBALANCE = { v4: 520_000n, v3: 1_010_000n }
+
+const toUsd = (d: PerDay, qUsd: number | null) =>
+  qUsd ? { feesUsdPerDay: d.feesQ * qUsd, gasUsdPerDay: d.gasQ * qUsd, ilUsdPerDay: d.ilQ * qUsd, netUsdPerDay: d.netQ * qUsd, net10xLowerUsdPerDay: d.net10xLowerQ * qUsd } : null
 
 /** Hooks that run arbitrary code on every swap; only pools without one are offered for deposits
  *  unless the hook is on this list. */
@@ -217,10 +239,50 @@ export class PoolService {
     return { status: 'error', error: 'timed out' }
   }
 
-  private async gasUsd(): Promise<number> {
+  /** Gas of one re-centre in dollars, at the current gas price. */
+  async gasUsd(kind: 'v3' | 'v4' = 'v4'): Promise<number> {
     if (Date.now() - this.gas.at > 5 * 60_000) this.gas = { at: Date.now(), wei: await pub.getGasPrice() }
     const native = this.dir.usd(NATIVE) ?? 0
-    return Number(formatGwei(this.gas.wei * GAS_PER_REBALANCE)) * 1e-9 * native
+    return Number(formatGwei(this.gas.wei * GAS_PER_REBALANCE[kind])) * 1e-9 * native
+  }
+
+  /** One fixed range (±halfWidth of the price, never re-centred) replayed over the last `days` with
+   *  `depositUsd`: what Phase 1's agent-managed own liquidity would have made, per day, in dollars. */
+  async rangeReplay(id: string, days: number, depositUsd: number, halfWidth: number): Promise<RangeReplay | null> {
+    const meta = this.dir.meta(id.toLowerCase())
+    if (!meta) return null
+    const series = await this.hist.get(meta, days)
+    const n = series.t.length
+    if (n < 20) return null
+    const t0 = token(meta.t0)
+    const t1 = token(meta.t1)
+    const quoteIs1 = isStable(meta.t1) || (!isStable(meta.t0) && (isNativeLike(meta.t1) || !isNativeLike(meta.t0)))
+    const qUsd = this.dir.usd(quoteIs1 ? meta.t1 : meta.t0)
+    if (!qUsd) return null
+    const gasUsd = await this.gasUsd(meta.kind).catch(() => 0.05)
+    const d0 = t0?.decimals ?? 18
+    const d1 = t1?.decimals ?? 18
+    const gasQ = gasUsd / qUsd
+    const r = run(series, { d0, d1, fee: meta.fee, tickSpacing: meta.tickSpacing, quoteIs1 }, { id: 'own', label: `±${(halfWidth * 100).toFixed(1)}%`, width: halfWidth, rebalanceAfterSec: null }, series.t[0], series.t[n - 1], depositUsd / qUsd, gasQ)
+    if (!r) return null
+    const m = toUsd(perDay(r, gasQ), qUsd)!
+    // the volume behind the LP fees: each swap's LP fee over the LP's rate in its direction
+    const pf = meta.protocolFee ?? 0
+    // the replay's fees were taken as (swap fee − protocol fee) per swap. A v4 static pool's meta.fee is
+    // its LP fee, so the swap fee is rebuilt from it first (a dynamic pool's is already the swap fee).
+    const lpRate = (zeroForOne: boolean) => {
+      if (meta.kind !== 'v4' || meta.dynamic) return lpFeePips(meta.kind, meta.fee, pf, zeroForOne)
+      const pfDir = zeroForOne ? pf & 0xfff : (pf >> 12) & 0xfff
+      return lpFeePips('v4', v4SwapFee(meta.fee, pfDir), pf, zeroForOne)
+    }
+    const lp0 = lpRate(true) || meta.fee
+    const lp1 = lpRate(false) || meta.fee
+    const in0 = series.f0.reduce((a, b) => a + b, 0) * (1e6 / lp0)
+    const in1 = series.f1.reduce((a, b) => a + b, 0) * (1e6 / lp1)
+    const u0 = this.dir.usd(meta.t0) ?? 0
+    const u1 = this.dir.usd(meta.t1) ?? 0
+    const span = Math.max(1 / 24, r.totalSec / 86_400)
+    return { ...m, volumeUsdPerDay: ((in0 / 10 ** d0) * u0 + (in1 / 10 ** d1) * u1) / span, inRangePct: (r.inRangeSec / r.totalSec) * 100, dailyVolPct: dailyVol(series), days: span }
   }
 
   private async compute(meta: PoolMeta, days: number, depositUsd: number): Promise<StrategyAnswer> {
@@ -231,7 +293,7 @@ export class PoolService {
     const quoteIs1 = isStable(meta.t1) || (!isStable(meta.t0) && (isNativeLike(meta.t1) || !isNativeLike(meta.t0)))
     const q = quoteIs1 ? meta.t1 : meta.t0
     const qUsd = this.dir.usd(q)
-    const gasUsd = await this.gasUsd().catch(() => 0.05)
+    const gasUsd = await this.gasUsd(meta.kind).catch(() => 0.05)
     const depositQ = qUsd ? depositUsd / qUsd : depositUsd
     const report = evaluate(series, { d0: t0?.decimals ?? 18, d1: t1?.decimals ?? 18, fee: meta.fee, tickSpacing: meta.tickSpacing, quoteIs1 }, { depositQ, gasQ: qUsd ? gasUsd / qUsd : 0 })
     return {
@@ -241,6 +303,7 @@ export class PoolService {
       quote: { symbol: token(q)?.symbol ?? '?', usd: qUsd, isToken1: quoteIs1 },
       depositUsd,
       rebalanceGasUsd: gasUsd,
+      money: report.best ? toUsd(report.best.whole.perDay, qUsd) : null,
       days,
       computedAt: Date.now(),
     }

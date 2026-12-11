@@ -6,8 +6,9 @@
 /** One prop AMM book on this chain, as the worker reads it (null while it is not ready). */
 export interface PropBook {
   /** 'quoter': the hook on Robinhood Chain. 'taker': the pool arbitrage on Elysium. 'picks': the fees
-   *  the dollar picks earn (server/agent/dollarPicks.ts), which go to the burn like the agent's own. */
-  source: 'quoter' | 'taker' | 'picks' | 'ratchetLp'
+   *  the dollar picks earn (server/agent/dollarPicks.ts), which go to the burn like the agent's own.
+   *  'ownLp': the fees of Phase 1, agent-managed own liquidity (server/ownlp/manager.ts), live positions only. */
+  source: 'quoter' | 'taker' | 'picks' | 'ratchetLp' | 'ownLp'
   /** When the book started; a new book counts from zero again. */
   startedAt: number
   /** What its trades made against the fair price at the time, after all gas. */

@@ -81,6 +81,15 @@ export function setOtherEquity(read: () => number) {
   otherEquity = read
 }
 
+/** Native coin in the wallet that another book keeps (agent-managed own liquidity's spare coins beside
+ *  its ranges, server/ownlp/manager.ts): not idle, so no new entry or burn set-aside takes it. */
+let reservedNative: () => bigint = () => 0n
+export function setReservedNative(read: () => bigint) {
+  reservedNative = read
+}
+/** The native coin other books keep in the wallet, for the dollar picks' sizing. */
+export const otherNativeReserved = () => reservedNative()
+
 /** The prop AMM books on this chain, as the worker reads them (server/worker.ts). */
 let propBooks: () => PropBook[] = () => []
 export function setPropBooks(read: () => PropBook[]) {
@@ -92,10 +101,11 @@ const picksFresh = () => now() - picks.at < PICKS_FRESH_MS
 /** After a failed pick entry, wait this long before trying that pool again. */
 const pickRetry = new Map<string, number>()
 
-/** ETH the agent may still put to work: wallet (or paper) balance minus fees owed to the buyback and the gas reserve. */
+/** ETH the agent may still put to work: wallet (or paper) balance minus fees owed to the buyback, the gas
+ *  reserve and the native coin other books keep in the wallet. */
 function idleWei() {
   const st = s()
-  const bal = isLive() ? agent.walletWei - toWei(CONFIG.gasReserveEth) : BigInt(st.paperEth)
+  const bal = isLive() ? agent.walletWei - toWei(CONFIG.gasReserveEth) - reservedNative() : BigInt(st.paperEth)
   const r = bal - BigInt(st.feeEth)
   return r > 0n ? r : 0n
 }
@@ -969,8 +979,8 @@ async function maybeCollect() {
 /** Every hour the prop AMM's new profit joins the buyback vault (server/agent/propProfit.ts). The
  *  treasury sets that much of the native coin aside for the burn; the hook's or the arbitrage's own
  *  coins stay where they are as its capital, and its owners can still take them back. Live only:
- *  a simulated book has no profit to give. */
-async function maybeBookPropProfit() {
+ *  a simulated book has no profit to give. Exported for the fork rehearsals. */
+export async function maybeBookPropProfit() {
   const st = s()
   const t = now()
   if (!isLive() || !st.ethUsd) return
@@ -995,10 +1005,10 @@ async function maybeBookPropProfit() {
     st.feeEth = (BigInt(st.feeEth) + wei).toString()
     const before = given && given.startedAt === b.startedAt ? given.usd : 0
     st.propGiven = { ...st.propGiven, [b.source]: { startedAt: b.startedAt, usd: before + usdIn } }
-    const what = b.source === 'quoter' ? 'prop AMM profit' : b.source === 'taker' ? 'pool arbitrage profit' : b.source === 'ratchetLp' ? '$RATCHET market-making fees' : 'dollar pick fees'
+    const what = b.source === 'quoter' ? 'prop AMM profit' : b.source === 'taker' ? 'pool arbitrage profit' : b.source === 'ratchetLp' ? '$RATCHET market-making fees' : b.source === 'ownLp' ? 'agent-managed own liquidity fees' : 'dollar pick fees'
     const where = b.source === 'quoter' ? 'in the hook' : b.source === 'taker' ? 'in the treasury' : 'in its range'
     const later = CONFIG.ratchetAddress ? 'It burns with the next buyback.' : `It burns once ${NET.name}'s fees are bridged to Robinhood Chain.`
-    event({ kind: 'buyback', title: `Added ${usd(usdIn)} of ${what} to the burn`, detail: `${b.source === 'picks' || b.source === 'ratchetLp' ? 'Fees earned' : 'New profit after gas'}, past what it already gave. Its capital stays ${where}; the treasury set the same amount aside. ${later}` }, t)
+    event({ kind: 'buyback', title: `Added ${usd(usdIn)} of ${what} to the burn`, detail: `${b.source === 'picks' || b.source === 'ratchetLp' || b.source === 'ownLp' ? 'Fees earned' : 'New profit after gas'}, past what it already gave. Its capital stays ${where}; the treasury set the same amount aside. ${later}` }, t)
   }
 }
 

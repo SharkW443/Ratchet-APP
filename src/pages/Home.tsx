@@ -9,7 +9,7 @@ import { fmtBurned, fmtNum, fmtPct, fmtUsd, timeAgo } from '../lib/format'
 import { POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
 import { OpensIn } from '../components/Countdown'
-import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, multisigUsd, pendingFees, positionPnl, propAmmUsd, totalFees, treasuryValue, type Position, type World } from '../lib/world'
+import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, multisigUsd, ownLpViews, pendingFees, positionPnl, propAmmUsd, totalFees, treasuryValue, type Position, type World } from '../lib/world'
 
 const STEPS = [
   { title: 'Watch', text: 'It sees every new token pool on Robinhood Chain and Elysium the moment it opens.' },
@@ -26,9 +26,9 @@ const PLAIN = [
 ]
 
 const PROP = [
-  { title: 'It sets its own prices', text: 'On Robinhood Chain, Ratchet runs a pool of its own for ETH and dollars where it is the only buyer and seller. Instead of a formula, it posts a buy price and a sell price taken from the live market price on Binance. Anyone who swaps there gets exactly that price.' },
+  { title: 'Agent-managed own liquidity', text: 'Phase 1. The agent holds its own ranges in plain Uniswap pools on Robinhood Chain, such as USDG/PLTR, and manages them by the owners’ rules: nothing opens until an owner approves that exact position, it stops at a set loss, pauses when the price runs away, and sends the fees to the burn.' },
+  { title: 'Its own prices, next', text: 'Phase 2. A pool of its own for ETH and dollars where it is the only buyer and seller, quoting from the live price on Binance. It comes back once routers send swaps to it; until then its coins stay parked in the hook and still count in the treasury.' },
   { title: 'It fixes prices that drift', text: 'On Elysium, big swaps sometimes leave the public HYPE and dollar pool priced wrong for a few seconds. The agent trades it back to the right price and keeps the difference, only when that difference is bigger than the pool fee and the network cost.' },
-  { title: 'Small, with hard limits', text: 'It runs on about $10 to $25 a chain while it proves itself. Its prices expire after a minute, it stops by itself after a small loss in a day, and every trade is compared with just holding the coins.' },
 ]
 
 function strategyMix(w: World) {
@@ -115,12 +115,15 @@ export function Home() {
   // the agent's pools: new tokens and Ratchet Picks, plus the dollar picks (counted in picksUsd)
   const dollarOpen = (w.dollarPicks ?? []).reduce((n, d) => n + d.positions.filter((p) => p.status === 'active').length, 0)
   const lpRatchet = w.treasury.ratchetLpUsd ?? 0
-  const deployed = deployedUsd(w) + (w.treasury.picksUsd ?? 0) + lpRatchet
+  const lpOwn = w.treasury.ownLpUsd ?? 0
+  const deployed = deployedUsd(w) + (w.treasury.picksUsd ?? 0) + lpRatchet + lpOwn
+  const ownLive = ownLpViews(w).reduce((n, v) => n + v.positions.filter((p) => !p.paper && p.status !== 'closed').length, 0)
   // gain or loss on the money the agent put into pools, fees aside; the treasury's own start figure
   // would count every top-up as profit
   const poolsPnl = w.positionOrder.reduce((s, id) => { const p = w.positions[id]; const t = w.tokens[p.tokenId]; return t ? s + positionPnl(p, t) : s }, 0)
   const buyback = buybackState(w, nextBuyback)
   const active = w.positionOrder.map((id) => w.positions[id]).filter((p) => p.status === 'active')
+  const poolCount = active.length + dollarOpen + (lpRatchet > 0 ? 1 : 0) + ownLive
   const fees24 = feesSince(w, now - DAY)
   const feesAll = totalFees(w)
   const days = useMemo(() => dailyFees(w, HISTORY_DAYS).map((d) => ({ t: d.t, v: d.usd })), [w, v])
@@ -193,8 +196,9 @@ export function Home() {
           }
         />
         <p className="mb-5 max-w-[720px] text-[15px] leading-relaxed text-muted">
-          Besides putting money into other people's pools, {APP_NAME} runs its own small trading desk for each chain's main coin against dollars. The gap between the price it buys at and the price it sells at is what it earns. Its profit after gas goes to the ${TOKEN} burn every hour, and the money it trades with stays in place.
+          Besides putting money into other people's pools, {APP_NAME} runs its own small trading desk, in two phases. Everything it earns after gas goes to the ${TOKEN} burn, and the money it trades with stays in place. Every position is compared with just holding the coins, with hard limits on size and loss.
         </p>
+        <OwnLpCard w={w} />
         <div className="grid gap-3 md:grid-cols-3">
           {PROP.map((x) => (
             <div key={x.title} className="panel p-5">
@@ -255,7 +259,7 @@ export function Home() {
             </>
           }
         />
-        <Stat label="In pools now" value={fmtUsd(deployed)} sub={`${active.length + dollarOpen + (lpRatchet > 0 ? 1 : 0)} pool${active.length + dollarOpen + (lpRatchet > 0 ? 1 : 0) === 1 ? '' : 's'} · ${fmtPct(deployed / Math.max(1e-9, treasury), 0).replace('+', '')} of the agent’s money`} />
+        <Stat label="In pools now" value={fmtUsd(deployed)} sub={`${poolCount} pool${poolCount === 1 ? '' : 's'} · ${fmtPct(deployed / Math.max(1e-9, treasury), 0).replace('+', '')} of the agent’s money`} />
         <Stat label="Pools checked" value={fmtNum(w.candidates, 0)} sub={`${entered} entered · ${fmtNum(w.scanned, 0)} new pools seen`} />
       </section>
 
@@ -382,6 +386,32 @@ export function Home() {
           ))}
         </div>
       </section>
+    </div>
+  )
+}
+
+/** Phase 1 on the home page: the agent-managed own liquidity, live or on paper, with what it makes a day. */
+function OwnLpCard({ w }: { w: World }) {
+  const views = ownLpViews(w)
+  const open = views.flatMap((v) => v.positions.filter((p) => p.status !== 'closed'))
+  if (!views.length) return null
+  const live = open.filter((p) => !p.paper)
+  const shown = live.length ? live : open
+  const net = shown.reduce((s, p) => s + p.perDay.netUsd, 0)
+  const capital = shown.reduce((s, p) => s + p.depositUsd, 0)
+  return (
+    <div className="panel mb-3 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="font-display text-[20px] leading-tight">Agent-managed own liquidity</p>
+        <Link to="/propamm" className="label !text-ink underline underline-offset-4 hover:!text-accent">
+          Positions →
+        </Link>
+      </div>
+      <p className="mt-2 text-[14px] leading-relaxed text-muted">
+        {shown.length
+          ? `${shown.length} position${shown.length > 1 ? 's' : ''} ${live.length ? 'live' : 'on paper (nothing sent until an owner approves one)'}: ${shown.map((p) => p.pair).join(', ')}. ${fmtUsd(capital)} of capital, ${net >= 0 ? '+' : '−'}${fmtUsd(Math.abs(net), { compact: false })} a day after fees, gas and IL.`
+          : 'Waiting for its first position: paper ones open on their own, live ones only with an owner’s approval.'}
+      </p>
     </div>
   )
 }

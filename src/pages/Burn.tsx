@@ -16,13 +16,18 @@ export function Burn() {
   const supply = useMemo(() => r.history.map((h) => ({ t: h.t, v: r.supply0 - h.burned })), [r, v])
   const price = useMemo(() => r.history.map((h) => ({ t: h.t, v: h.p })), [r, v])
   const week = w.buybacks.filter((b) => b.t >= w.now - 7 * DAY)
-  const weekBurn = week.reduce((s, b) => s + b.ratchet, 0)
   const total = w.buybacks.reduce((s, b) => s + b.usd, 0)
+  // r.burned is read on chain (the burn addresses' balance): it also holds $TOKEN sent there directly,
+  // such as $RATCHET fees from the agent's own $RATCHET pools, which no buyback records
+  const viaBuybacks = w.buybacks.filter((b) => !b.paper).reduce((s, b) => s + b.ratchet, 0)
+  const direct = r.supply0 ? Math.max(0, r.burned - viaBuybacks) : 0
+  const weekAgo = r.history.find((h) => h.t >= w.now - 7 * DAY)
+  const weekBurn = weekAgo && r.history[0].t <= w.now - 6 * DAY ? Math.max(0, r.burned - weekAgo.burned) : week.reduce((s, b) => s + b.ratchet, 0)
 
   return (
     <div>
       <PageHead eyebrow={`$${TOKEN}`} title={<>Fees in, ${TOKEN} out. Burned for good.</>}>
-        Every few hours the agent collects what its pools earned, adds the Prop AMM’s profit, buys ${TOKEN} on the open market and sends it to the burn address. There is no team allocation from fees and nothing is held back: the more volume the pools see, the faster supply shrinks.
+        Every few hours the agent collects what its pools earned, adds the Prop AMM’s profit, buys ${TOKEN} on the open market and sends it to the burn address. Fees earned in ${TOKEN} itself go to the burn address directly and count here too. There is no team allocation from fees and nothing is held back: the more volume the pools see, the faster supply shrinks.
       </PageHead>
 
       <div className="grid gap-3 lg:grid-cols-[1fr_1.6fr]">
@@ -61,10 +66,10 @@ export function Burn() {
           </div>
         </div>
         <div className="grid grid-cols-2 gap-3">
-          <Stat label={`$${TOKEN} burned`} value={fmtBurned(r.burned, 2)} sub={r.supply0 ? `${((r.burned / r.supply0) * 100).toFixed(2)}% of the supply` : 'starts at launch'} accent />
+          <Stat label={`$${TOKEN} burned`} value={fmtBurned(r.burned, 2)} sub={r.supply0 ? `${((r.burned / r.supply0) * 100).toFixed(2)}% of the supply${direct >= 0.01 ? ` · ${fmtNum(direct, 2)} sent straight to the burn` : ''}` : 'starts at launch'} accent />
           <Stat label="Spent on buybacks" value={fmtUsd(total)} sub={`${w.buybacks.length} buybacks`} />
           <Stat label="Supply now" value={fmtNum(ratchetSupply(w), 2)} sub={`from ${fmtNum(r.supply0, 0)}`} />
-          <Stat label="Burned, last 7 days" value={fmtNum(weekBurn, 2)} sub={`${fmtUsd(week.reduce((s, b) => s + b.usd, 0))} of fees`} />
+          <Stat label="Burned, last 7 days" value={fmtNum(weekBurn, 2)} sub={`${fmtUsd(week.reduce((s, b) => s + b.usd, 0))} of fees in buybacks, plus direct burns`} />
         </div>
       </div>
 

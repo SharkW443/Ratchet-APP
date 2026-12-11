@@ -177,7 +177,8 @@ export class PropAmm {
           (e: Error) => this.errors.set('parked', `could not read the parked hook: ${e.message.split('\n')[0].slice(0, 160)}`),
         )
       read()
-      this.timers.push(setInterval(read, 60_000))
+      // on the wallet's 20 s cadence (worker.ts), so coins withdrawn from the hook are not shown twice
+      this.timers.push(setInterval(read, 20_000))
       return
     }
     this.feed.start()

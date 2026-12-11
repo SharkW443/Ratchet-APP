@@ -26,7 +26,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { decodeEventLog, encodeFunctionData, parseAbi, parseEther, toHex, type Address, type Hex } from 'viem'
-import { agent } from '../agent/agent.ts'
+import { agent, otherNativeReserved } from '../agent/agent.ts'
 import { ADDR, DEAD, NET, erc20Abi, positionManagerAbi, pub, stateViewAbi, treasury } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
 import { amountsFor, feesOwed, liquidityForAmounts, sqrtAtTick, units } from '../agent/math.ts'
@@ -306,8 +306,9 @@ export class RatchetLp {
     if (!E) return void (this.reason = `waiting for the ${NET.native} price`)
     if (agent.s.reconcile) return void (this.reason = 'the treasury\'s position NFTs and the books disagree: not opening')
     const wei = await pub.getBalance({ address: me })
-    // the gas reserve, the fees waiting for the buyback and the gas of this plan stay in the wallet
-    const keep = parseEther(String(CONFIG.gasReserveEth)) + BigInt(agent.s.feeEth || '0') + parseEther('0.0004')
+    // the gas reserve, the fees waiting for the buyback, the native coin another book keeps and the gas
+    // of this plan stay in the wallet
+    const keep = parseEther(String(CONFIG.gasReserveEth)) + BigInt(agent.s.feeEth || '0') + otherNativeReserved() + parseEther('0.0004')
     const ethIn = min(pos0(wei - keep), parseEther((wantUsd / E).toFixed(18)))
     const inUsd = (Number(ethIn) / 1e18) * E
     if (inUsd < MIN_OPEN_USD) return void (this.reason = `the treasury has ${usd(inUsd)} of ${NET.native} free; at least ${usd(MIN_OPEN_USD)} is needed`)
@@ -637,6 +638,17 @@ export class RatchetLp {
   nftIds() {
     const p = this.active()
     return p?.tokenId ? [p.tokenId] : []
+  }
+
+  /** Raw coins of `token` this position keeps in the wallet beside its range (spare WETH and $RATCHET):
+   *  another book must not spend them. */
+  reservedOf(token: string): bigint {
+    const p = this.active()
+    if (!p) return 0n
+    const t = token.toLowerCase()
+    if (t === ADDR.weth.toLowerCase()) return BigInt(p.spareWeth)
+    if (t === String(CONFIG.ratchetAddress).toLowerCase()) return BigInt(p.spareRatchet)
+    return 0n
   }
 
   private worth(p: LpPos) {

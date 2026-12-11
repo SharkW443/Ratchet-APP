@@ -82,7 +82,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
             ['Burn', 'Sending tokens to an address nobody controls, so they can never be used again.'],
             ['Treasury', 'The agent’s own wallet on each chain. It never holds anyone else’s money.'],
             ['Gas', 'The small fee every blockchain transaction pays to the network.'],
-            ['Prop AMM', 'A pool where Ratchet sets the price itself, from the live market price, instead of a formula setting it.'],
+            ['Prop AMM', 'Ratchet’s own trading desk. Phase 1: agent-managed own liquidity in plain pools. Phase 2: a pool where Ratchet sets the price itself, from the live market price, instead of a formula setting it.'],
             ['Spread', 'The gap between the price it buys at and the price it sells at. That gap is what it earns on each trade.'],
             ['Arbitrage', 'Trading a pool whose price has drifted from the market back to the right price, and keeping the difference.'],
           ]}
@@ -318,12 +318,15 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <P>
-          Besides putting money into other pools, {APP_NAME} trades each chain’s main coin against dollars on its own: ETH on Robinhood Chain and HYPE on Elysium. It does this with small amounts while it proves itself.
+          Besides putting money into other pools, {APP_NAME} runs its own small trading desk, in two phases, with small amounts while it proves itself.
         </P>
         <List
           items={[
             <>
-              <B>Robinhood Chain: its own prices.</B> Ratchet runs a Uniswap v4 pool where it is the only market maker. A piece of code attached to the pool, a hook, fills every swap at the buy or sell price the agent posted: Binance’s live price plus a small gap, the spread. The spread is what it earns. A posted price expires after 60 seconds, so if the agent stops, no old price stays open.
+              <B>Phase 1: agent-managed own liquidity.</B> The agent holds its own ranges in plain Uniswap pools with no hook on Robinhood Chain, starting with USDG/PLTR (and USDG/ANT on paper). Nothing opens until an owner approves that exact pool, capital and range. Then the agent manages it by itself: it collects fees at $2 (or once a week) and turns them into ETH for the burn, pauses after 24 hours out of range, goes back in after 24 hours only if the pool’s real volume and a cost check pass, and closes at −15% of the dollars put in or −5% against holding the coins. At most 25% of the treasury goes into one pool, 1% of that pool’s liquidity in range, 40% into stock tokens and 50% into Phase 1 as a whole for its first 14 days. The positions it holds on paper follow the same rules on the real pools and send nothing.
+            </>,
+            <>
+              <B>Phase 2: its own quotes through the hook.</B> On Robinhood Chain, a Uniswap v4 pool where Ratchet is the only market maker: a hook fills every swap at the buy or sell price the agent posted, Binance’s live price plus a small gap, the spread. A posted price expires after 60 seconds. It returns once routers send swaps to the hook; until then the hook posts nothing and its coins stay parked in it, still counted in the treasury.
             </>,
             <>
               <B>Elysium: fixing prices that drift.</B> Swaps in the public HYPE and USDC pool sometimes leave its price off the market for a few seconds. The agent trades the pool back to the right price and keeps the difference. It only trades when the difference beats the pool fee and the network cost, at most $25 at a time.

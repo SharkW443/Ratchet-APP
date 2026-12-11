@@ -24,6 +24,7 @@
     "pools/worker.ts",
     "pools/strategytest.ts",
     "agent/pickRehearsal.ts",
+    "ownlp/rehearsal.ts",
     "indexes/test.ts",
     "staking/test.ts"
   ]

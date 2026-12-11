@@ -140,6 +140,54 @@ if (POOL_FINDER) {
   setInterval(sharePicks, 5 * 60_000).unref()
 }
 
+/** Every 5 minutes each agent's own-liquidity book (Phase 1, server/ownlp/manager.ts) gets its entry
+ *  pools' 24-hour volume (with the real-volume filter) and 7-day replays from the pool finder, and the
+ *  whole treasury's value and Phase 1 live dollars across chains, for its caps. */
+function shareOwnLp() {
+  const views = CHAINS.map((c) => workers.get(c)?.propamm?.ownLp as Obj | null | undefined).filter(Boolean) as Obj[]
+  const live: Obj[] = views.flatMap((v) => ((v.positions ?? []) as Obj[]).filter((p) => !p.paper && p.status !== 'closed').map((p) => ({ ...p, chain: v.chain })))
+  const worth = (xs: Obj[]) => sum(xs.map((p) => Number(p.worthUsd) || 0))
+  const deployedUsd = { total: worth(live), stock: worth(live.filter((p) => p.category === 'stock')), elysium: worth(live.filter((p) => p.chain === 'elysium')) }
+  // when these dollars were read: the pools query below can take minutes, and a position opened since
+  // is added by the worker itself
+  const deployedAt = Date.now()
+  const treasuryUsd = wholeTreasuryUsd()
+  for (const chain of CHAINS) {
+    const w = workers.get(chain)
+    const v = w?.propamm?.ownLp as Obj | null | undefined
+    if (!w?.proc || !v) continue
+    const send = (pools: unknown) => w.proc?.send({ type: 'ownlpContext', context: { at: Date.now(), treasuryUsd: treasuryUsd || undefined, deployedUsd, deployedAt, pools: pools && typeof pools === 'object' ? pools : {} } })
+    // each entry pool with the entry's own capital and range, for a replay of exactly that position
+    const entries = ((v.entries ?? []) as Obj[]).filter((x) => !x.create).map((x) => ({ id: x.pool, kind: x.venue, t0: x.token0, t1: x.token1, fee: x.fee, tickSpacing: x.tickSpacing, usd: x.capUsd, halfTicks: x.halfTicks }))
+    if (!entries.length || !poolWorkers.get(chain)?.proc) {
+      send({})
+      continue
+    }
+    poolsQuery(chain, 'ownlp', { entries }, 240_000)
+      .then(send)
+      .catch((e: Error) => {
+        console.error(`[${chain}] own liquidity context:`, e.message)
+        send({})
+      })
+  }
+}
+setTimeout(shareOwnLp, 120_000).unref()
+setInterval(shareOwnLp, 5 * 60_000).unref()
+
+/** The treasury's value on every live chain (every chain while none is live), as the site counts it
+ *  less the prop AMM hooks and the multisig: the base of the Phase 1 caps. */
+function wholeTreasuryUsd() {
+  const ws = CHAINS.map((c) => workers.get(c)?.world).filter(Boolean) as Obj[]
+  const anyLive = ws.some((w) => w.live?.mode === 'live')
+  let s = 0
+  for (const w of anyLive ? ws.filter((x) => x.live?.mode === 'live') : ws) {
+    const t = (w.treasury ?? {}) as Obj
+    s += (Number(t.idleUsd) || 0) + (Number(t.picksUsd) || 0) + (Number(t.ratchetLpUsd) || 0) + (Number(t.ownLpUsd) || 0)
+    for (const p of Object.values((w.positions ?? {}) as Record<string, Obj>)) if (p.status === 'active') s += Number(p.depositedUsd) || 0
+  }
+  return s
+}
+
 /** Asks one chain's pool finder (server/pools/worker.ts). */
 export function poolsQuery(chain: string, op: string, args: Record<string, unknown> = {}, ms = 30_000): Promise<unknown> {
   const w = poolWorkers.get(chain as ChainKey)
@@ -194,6 +242,7 @@ export async function adminAction(action: string, chain?: string, args: Record<s
   if (action.startsWith('index') && !chain) throw new Error('name the chain for index launchpad actions')
   if (action.startsWith('taker') && action !== 'takerStatus' && !chain) throw new Error('name the chain for pool arbitrage actions')
   if (action.startsWith('ratchetLp') && action !== 'ratchetLpStatus' && !chain) throw new Error('name the chain for $RATCHET market-making actions')
+  if (action.startsWith('ownLp') && action !== 'ownLpStatus' && !chain) throw new Error('name the chain for agent-managed own liquidity actions')
   if (action.startsWith('safe') && action !== 'safeStatus' && !chain) throw new Error('name the chain for multisig actions')
   if (action === 'safeExec') {
     // the agent gets the stored proposal with the owners' approvals; it checks them again on chain
@@ -210,7 +259,7 @@ export async function adminAction(action: string, chain?: string, args: Record<s
     }
     const id = ++seq
     // exitAll may close several positions, one transaction each; prop AMM actions wait for a tick
-    const ms = action === 'exitAll' || action === 'exit' ? 15 * 60_000 : action === 'bridgeFees' || action === 'buybackNow' || action.startsWith('propamm') || action.startsWith('index') || action === 'stopAll' ? 6 * 60_000 : 60_000
+    const ms = action === 'exitAll' || action === 'exit' ? 15 * 60_000 : action === 'bridgeFees' || action === 'buybackNow' || action.startsWith('propamm') || action.startsWith('index') || action.startsWith('ownLp') || action === 'stopAll' ? 6 * 60_000 : 60_000
     out[w.chain] = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         w.pending.delete(id)
@@ -265,6 +314,7 @@ export function health() {
       unsettled: ((live?.unsettled ?? []) as unknown[]).length,
       reconcile: (live?.reconcile as string | null | undefined) ?? null,
       propamm: (workers.get(c)?.propamm?.error as string | null | undefined) ?? null,
+      ownLp: ((workers.get(c)?.propamm?.ownLp as Obj | null | undefined)?.reason as string | undefined) ?? null,
     }
   })
   return { ok: chains.every((c) => Date.now() - lastTick(c.lastTickAt) < STALE_MS), problems: [...problems().values()], chains, build }
@@ -294,6 +344,9 @@ function problems() {
       out.set(`${c}:unsettled:${u.hash}`, `${c}: ${u.label} (${u.hash}) has no receipt after ${Math.round((Date.now() - u.at) / 60_000)} min; the agent sends nothing until it settles`)
     if (live.reconcile) out.set(`${c}:reconcile`, `${c}: ${live.reconcile}`)
     if (w?.propamm?.error) out.set(`${c}:propamm`, `${c}: prop AMM error: ${w.propamm.error}`)
+    const own = w?.propamm?.ownLp as Obj | null | undefined
+    if (own?.error) out.set(`${c}:ownlp`, `${c}: agent-managed own liquidity error: ${own.error}`)
+    for (const a of (own?.alerts ?? []) as { t: number; text: string }[]) if (Date.now() - a.t < 24 * 3_600_000) out.set(`${c}:ownlp:${a.t}`, `${c}: ${a.text}`)
   }
   return out
 }
@@ -401,7 +454,7 @@ export function mergedWorld(): Obj {
     positionOrder: Object.values(positions as Record<string, Obj>).sort((a, b) => a.openedAt - b.openedAt).map((p) => p.id),
     buybacks: money.flatMap((w) => w.buybacks).sort((a, b) => b.t - a.t),
     events: ws.flatMap((w) => w.events).sort((a, b) => b.t - a.t).slice(0, 900),
-    treasury: { startUsd: sum(money.map((w) => w.treasury.startUsd || 0)), idleUsd: sum(money.map((w) => w.treasury.idleUsd || 0)), picksUsd: sum(money.map((w) => w.treasury.picksUsd || 0)), ratchetLpUsd: sum(money.map((w) => w.treasury.ratchetLpUsd || 0)) },
+    treasury: { startUsd: sum(money.map((w) => w.treasury.startUsd || 0)), idleUsd: sum(money.map((w) => w.treasury.idleUsd || 0)), picksUsd: sum(money.map((w) => w.treasury.picksUsd || 0)), ratchetLpUsd: sum(money.map((w) => w.treasury.ratchetLpUsd || 0)), ownLpUsd: sum(money.map((w) => w.treasury.ownLpUsd || 0)) },
     dollarPicks: money.flatMap((w) => w.dollarPicks ?? []),
     ratchet: ratchetW.ratchet,
     feeHours,

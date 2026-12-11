@@ -1,6 +1,6 @@
 // Checks the strategy replay on made-up swaps where the right answer is known.
 //   npm run pools-test
-import { evaluate, perUnit, rangeTicks, run, sqrtAt, tickOf, type Series } from './strategy.ts'
+import { evaluate, perDay, perUnit, rangeTicks, run, sqrtAt, tickOf, type Series } from './strategy.ts'
 
 let failed = 0
 const check = (name: string, ok: boolean, detail = '') => {
@@ -104,6 +104,20 @@ function series(days: number, path: (d: number) => number, usd = 200): Series {
   const rep = evaluate(x, pool, { depositQ: 1000, gasQ: 0.02 })
   check('an edge too small to notice: verdict avoid', rep.verdict === 'avoid', `median ${rep.best?.windows.medianVsHoldPct.toFixed(5)}% a day`)
   check('it says the range only matched holding', rep.reasons.some((r) => r.includes('only about matched holding')))
+}
+
+// 8. Money per day: fees less gas less IL is what the position made over holding, less the gas to open it.
+{
+  const x = series(2, (d) => (d < 0.5 ? 50 : 60))
+  const r = run(x, pool, { id: 'c', label: '', width: 0.02, rebalanceAfterSec: 3600 }, x.t[0], x.t[x.t.length - 1], 1000, 0.5)!
+  const d = perDay(r, 0.5)
+  const days = r.totalSec / 86_400
+  check('per day: net is the gap to holding less the opening gas', Math.abs(d.netQ * days - (r.valueQ - r.holdQ - 0.5)) < 1e-6, `${d.netQ.toFixed(4)} a day`)
+  check('per day: gas counts the open and each re-centre', Math.abs(d.gasQ * days - (r.rebalances + 1) * 0.5) < 1e-9)
+  check('per day: a price move costs IL', d.ilQ > 0, d.ilQ.toFixed(4))
+  const flat = series(2, () => 50)
+  const f = perDay(run(flat, pool, { id: 'd', label: '', width: 0.02, rebalanceAfterSec: null }, flat.t[0], flat.t[flat.t.length - 1], 1000, 0)!, 0)
+  check('per day: a flat price costs no IL', Math.abs(f.ilQ) < 1e-6 && f.feesQ > 0, `IL ${f.ilQ.toExponential(2)}, fees ${f.feesQ.toFixed(4)}`)
 }
 
 console.log(failed ? `\n${failed} check(s) failed` : '\nall checks passed')

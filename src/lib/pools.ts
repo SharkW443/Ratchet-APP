@@ -215,6 +215,8 @@ export interface FleetAgent {
   wins: number
   status: string
   position: null | { pair: string; poolId: string; range: string; since: number; depositUsd: number; valueUsd: number; feesUsd: number; vsHoldUsd: number; inRangePct: number; rebalances: number; why: string }
+  /** A fixed mandate's pools (the Phase 1 rules on paper), each with its own capital. */
+  legs?: { pair: string; poolId: string; status: 'waiting' | 'active' | 'paused' | 'stopped'; range: string; since: number | null; depositUsd: number; valueUsd: number; feesUsd: number; vsHoldUsd: number; inRangePct: number | null; outSince: number | null; why: string | null }[]
   history: FleetTrade[]
   log: { t: number; text: string }[]
 }

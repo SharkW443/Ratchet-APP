@@ -25,6 +25,11 @@ import { checkRelayQuote, TREASURIES } from './agent/relay.ts'
 import { RATCHET_POOL, reviewedPool } from '../src/lib/reviewedPools.ts'
 import { basePrice, priceChange, toCandles } from './pools/candles.ts'
 import { buyAmount, liquidityFor, liquidityInBand, minOutInBand, perUnit, rangeAbove, rangeAround, share1, sqrtAtTick, token1InBand } from '../src/lib/lpMath.ts'
+import { allowed, approvalKey, BOOK, brakeOf, breakdown, entryCostBps, maxEntryCostBps, maxExitCostBps, centredTicks, collectDue, g2, gate, killReason, lpFeePips, net7d, oneSidedTicks, pauseDue, profitBook as ownProfitBook, realVolume, recentreCostOk, recentreDue as ownRecentreDue, reenterOk, sizeFor, stopReason, v4SwapFee, volumeFloorUsd, volumeOk, widthOf, type Approval, type Entry, type Marks, type SizeIn } from './ownlp/rules.ts'
+import { DEFAULT_ENTRIES, keepsOtherCoin } from './ownlp/entries.ts'
+import { sqrtPriceX96Of } from './ownlp/venues.ts'
+import { perDay, run as replayRun } from './pools/strategy.ts'
+import { outOfRangeSince } from './pools/fleet.ts'
 
 let passed = 0
 let failed = 0
@@ -391,6 +396,128 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
   check('withdraw: any move within 2% either way passes the minimums', pays(0.02) && pays(-0.0196) && pays(0.005) && pays(-0.005))
   check('withdraw: a 4% move fails them (a sandwich)', !pays(0.04) && !pays(-0.04))
   check('withdraw: the minimums sit under what the range holds now', m0 < 1e18 * u0 && m1 < 1e18 * u1 && m0 > 0.9 * 1e18 * u0 && m1 > 0.9 * 1e18 * u1)
+// ---------------------------------------------------------------- Phase 1: agent-managed own liquidity (server/ownlp/rules.ts)
+
+{
+  const pltr = DEFAULT_ENTRIES.find((e) => e.id === 'rh-usdg-pltr')!
+  const ant = DEFAULT_ENTRIES.find((e) => e.id === 'rh-usdg-ant')!
+  const ethRatchet = DEFAULT_ENTRIES.find((e) => e.id === 'rh-eth-ratchet-new')!
+  check('own liquidity: the plan\'s two pairs and the two $RATCHET pools to create are the entries', !!pltr && !!ant && !!ethRatchet && !!DEFAULT_ENTRIES.find((e) => e.id === 'rh-ratchet-usdg-new'))
+  check('own liquidity: PLTR $150 at ±600 ticks in the v4 1% pool, ANT $100 at ±975 in the 0.25% pool, paper only', pltr.capUsd === 150 && pltr.halfTicks === 600 && pltr.pool.fee === 10_000 && ant.capUsd === 100 && ant.halfTicks === 975 && ant.pool.fee === 2_500 && ant.paperOnly === true && !pltr.paperOnly)
+  check('own liquidity: every entry is a hookless pool', DEFAULT_ENTRIES.every((e) => /^0x0{40}$/i.test(e.pool.hooks ?? '0x0000000000000000000000000000000000000000')))
+  check('own liquidity: $RATCHET pools are only ever created, and never sell $RATCHET', DEFAULT_ENTRIES.filter((e) => e.category === 'ratchet').every((e) => !!e.create && keepsOtherCoin(e)) && !keepsOtherCoin(pltr))
+
+  // owner-action gating
+  const ok = (a: Approval | undefined, e: Entry): Approval => a ?? { key: approvalKey(e), at: 0, capUsd: e.capUsd, halfTicks: e.halfTicks, create: !!e.create, live: !e.paperOnly }
+  const g = (x: Partial<Parameters<typeof gate>[0]>) => gate({ action: 'open', mode: 'live', entry: pltr, agentLive: true, ...x })
+  check('own liquidity: opening without an approval is refused', !g({ approval: undefined }).ok && /not approved/.test(g({ approval: undefined }).why ?? ''))
+  check('own liquidity: opening with an approval is live', g({ approval: ok(undefined, pltr) }).ok && g({ approval: ok(undefined, pltr) }).live)
+  check('own liquidity: an approval of another capital or range is refused', !g({ approval: { ...ok(undefined, pltr), key: approvalKey({ ...pltr, capUsd: 300 }) } }).ok && approvalKey(pltr) !== approvalKey({ ...pltr, halfTicks: 800 }))
+  check('own liquidity: live is refused in paper mode', !g({ mode: 'paper', wantLive: true, approval: ok(undefined, pltr) }).ok)
+  check('own liquidity: paper mode opens on paper only', g({ mode: 'paper' }).ok && !g({ mode: 'paper' }).live)
+  check('own liquidity: off refuses opening', !g({ mode: 'off', approval: ok(undefined, pltr) }).ok)
+  check('own liquidity: live is refused while the agent is not live', !g({ agentLive: false, approval: ok(undefined, pltr) }).ok)
+  check('own liquidity: a paper-only entry approved without lifting it stays off live', !g({ entry: ant, approval: ok(undefined, ant) }).ok && g({ entry: ant, approval: { ...ok(undefined, ant), live: true } }).ok)
+  check('own liquidity: creating a pool needs an approval that covers creating it', !gate({ action: 'createPool', mode: 'live', entry: ethRatchet, agentLive: true, approval: { ...ok(undefined, ethRatchet), create: false } }).ok && gate({ action: 'createPool', mode: 'live', entry: ethRatchet, agentLive: true, approval: ok(undefined, ethRatchet) }).ok)
+  for (const mode of ['off', 'paper', 'live'] as const) {
+    check(`own liquidity: close is always allowed (${mode})`, gate({ action: 'close', mode, agentLive: false }).ok)
+    check(`own liquidity: pause is always allowed (${mode})`, gate({ action: 'pause', mode, agentLive: false }).ok)
+  }
+  for (const a of ['ownLpApprove', 'ownLpOpen', 'ownLpCreatePool', 'ownLpResume']) check(`own liquidity: ${a} is an owner action (second key)`, OWNER_ACTIONS.has(a) && adminRefusal(a, { send: true }, false) !== null)
+  for (const a of ['ownLpClose', 'ownLpPause', 'ownLpStatus', 'ownLpPlan']) check(`own liquidity: ${a} needs only the token`, adminRefusal(a, { send: true }, false) === null)
+
+  // sizing
+  const base: SizeIn = { treasuryUsd: 1_000, freeUsd: Infinity, deployed: { totalUsd: 0, stockUsd: 0, elysiumUsd: 0 }, inRangeDepthUsd: 1e9, bookAgeDays: 0 }
+  check('own liquidity: size is the entry\'s capital when every cap allows it', sizeFor(pltr, base).size === 150)
+  check('own liquidity: at most 25% of the treasury in one pool', sizeFor(pltr, { ...base, treasuryUsd: 400 }).size === 100)
+  check('own liquidity: at most 1% of the pool\'s in-range liquidity', Math.abs(sizeFor(pltr, { ...base, inRangeDepthUsd: 5_000 }).size - 5_000 / 99) < 1e-9 && sizeFor(pltr, { ...base, inRangeDepthUsd: 1_000 }).size === 0)
+  check('own liquidity: stock tokens at most 40% of the treasury', sizeFor(pltr, { ...base, deployed: { totalUsd: 390, stockUsd: 390, elysiumUsd: 0 } }).size === 0 && /stockTokens|total/.test(sizeFor(pltr, { ...base, deployed: { totalUsd: 390, stockUsd: 390, elysiumUsd: 0 } }).why ?? ''))
+  check('own liquidity: all of Phase 1 at most 50% for the first 14 days', sizeFor(pltr, { ...base, deployed: { totalUsd: 470, stockUsd: 0, elysiumUsd: 0 } }).size === 30 && sizeFor(pltr, { ...base, bookAgeDays: 20, laterTotalPct: 80, deployed: { totalUsd: 470, stockUsd: 0, elysiumUsd: 0 } }).size === 150)
+  check('own liquidity: Elysium at most 10% of the treasury', sizeFor({ ...pltr, chain: 'elysium', category: 'crypto' }, base).size === 100)
+  check('own liquidity: nothing under $20', sizeFor(pltr, { ...base, freeUsd: 19 }).size === 0)
+
+  // G2
+  const g2in = { positionUsd: 150, feeUsdPerDayInRange: 1.2, dailyVolPct: 3, halfTicks: 600, gasUsd: 0.01, swapShare: 0, swapFee: 3000, impactBps: 5, k: 2 }
+  const good = g2(g2in)
+  check('own liquidity: G2 passes when the fees expected, less LVR, beat twice the cost', good.ok && good.feesUsd > good.lvrUsd && good.days > 0 && good.days <= BOOK.horizonDays)
+  check('own liquidity: G2 refuses when fees do not cover LVR', !g2({ ...g2in, feeUsdPerDayInRange: 0.05 }).ok)
+  check('own liquidity: G2 counts the swap on a centred re-entry', g2({ ...g2in, swapShare: 0.5 }).costUsd > good.costUsd && !g2({ ...g2in, feeUsdPerDayInRange: 0.6, swapShare: 0.5, gasUsd: 0.5 }).ok)
+  check('own liquidity: G2 is also judged at 10x lower volume', !good.okAt10xLowerVolume || good.feesUsd / 10 - good.lvrUsd >= 2 * good.costUsd)
+  check('own liquidity: ±600 ticks is about ±6.2%', Math.abs(widthOf(600) - 0.0618) < 0.001)
+
+  // stops, pause, re-entry, re-centre, collect, kill
+  const m = (x: Partial<Marks>): Marks => ({ depositUsd: 100, principalUsd: 100, feesCollectedUsd: 0, feesOwedUsd: 0, gasUsd: 0, holdUsd: 100, ...x })
+  check('own liquidity: stop at -15% of the deposit, fees counted', !!stopReason(m({ principalUsd: 84, holdUsd: 84 })) && !stopReason(m({ principalUsd: 84, holdUsd: 84, feesCollectedUsd: 2 })))
+  check('own liquidity: stop at 5% behind holding', /behind holding/.test(stopReason(m({ principalUsd: 90, holdUsd: 96 })) ?? '') && !stopReason(m({ principalUsd: 95, holdUsd: 97, feesOwedUsd: 1 })))
+  const b = breakdown(m({ principalUsd: 97, holdUsd: 99, feesCollectedUsd: 3, gasUsd: 0.5 }))
+  check('own liquidity: net = fees - gas - IL', Math.abs(b.netVsHoldUsd - (b.feesUsd - b.gasUsd - b.ilUsd)) < 1e-12 && Math.abs(b.netUsd - (97 + 3 - 0.5 - 100)) < 1e-12)
+  const t = 1_800_000_000_000
+  const H = 3_600_000
+  check('own liquidity: pause after 24 h out of range', pauseDue(pltr, { outSince: t - 24 * H }, t) && !pauseDue(pltr, { outSince: t - 23 * H }, t) && !pauseDue(pltr, {}, t))
+  check('own liquidity: no timed re-centre, only after 12 h out of range', ownRecentreDue(pltr, { outSince: t - 12 * H }, t) && !ownRecentreDue(pltr, { outSince: t - 11 * H }, t) && !ownRecentreDue(pltr, {}, t))
+  check('own liquidity: re-entry waits 24 h', !reenterOk(pltr, { pausedAt: t - 23 * H }, t, true, { ok: true }).ok && reenterOk(pltr, { pausedAt: t - 24 * H }, t, true, { ok: true }).ok)
+  check('own liquidity: re-entry needs the volume floor and G2', !reenterOk(pltr, { pausedAt: t - 30 * H }, t, false, { ok: true }).ok && !reenterOk(pltr, { pausedAt: t - 30 * H }, t, true, { ok: false }).ok)
+  check('own liquidity: re-centres cost at most 25% of 7 days of fees', recentreCostOk([], 4, 1, t) && !recentreCostOk([{ t: t - H, costUsd: 0.6 }], 4, 0.5, t) && recentreCostOk([{ t: t - 8 * 24 * H, costUsd: 5 }], 4, 1, t))
+  check('own liquidity: collect at $2 of fees or weekly', collectDue({ owedUsd: 2, lastCollect: t }, t) && !collectDue({ owedUsd: 1.5, lastCollect: t - 6 * 24 * H }, t) && collectDue({ owedUsd: 1.5, lastCollect: t - 7 * 24 * H }, t) && !collectDue({ owedUsd: 0.005, lastCollect: 0 }, t))
+  check('own liquidity: the kill switch waits 7 days', killReason(pltr, { openedAt: t - 6 * 24 * H, net7dUsd: -5 }, t) === null)
+  check('own liquidity: kill when the 7-day net is below zero', /Kill switch/.test(killReason(pltr, { openedAt: t - 8 * 24 * H, net7dUsd: -0.01 }, t) ?? ''))
+  check('own liquidity: kill under 30% of the backtest', !!killReason(pltr, { openedAt: t - 8 * 24 * H, net7dUsd: 0.3 * 0.393 * 7 - 0.01 }, t) && !killReason(pltr, { openedAt: t - 8 * 24 * H, net7dUsd: 0.3 * 0.393 * 7 + 0.01 }, t))
+  check('own liquidity: the 7-day net is from the snapshot a week back', net7d([{ t: t - 8 * 24 * H, netVsHoldUsd: 1 }, { t: t - 2 * 24 * H, netVsHoldUsd: 3 }], 4, t) === 3)
+  const pb = ownProfitBook([{ ...m({ feesCollectedUsd: 3, gasUsd: 0.5, principalUsd: 98, holdUsd: 99 }), feesToNativeUsd: 2.9 }], t)
+  check('own liquidity: the burn gets fees in ETH after gas, held back by IL', Math.abs(pb.realizedUsd - 2.4) < 1e-12 && Math.abs(pb.vsHoldUsd - 1.5) < 1e-12 && profitDue({ ...pb, source: 'ownLp' }) === 1.5)
+  const pbSwap = ownProfitBook([{ ...m({ feesCollectedUsd: 3, gasUsd: 0.5, principalUsd: 98, holdUsd: 99 }), feesToNativeUsd: 2.9, swapCostUsd: 1 }], t)
+  const pbBehind = ownProfitBook([{ ...m({ feesCollectedUsd: 3, gasUsd: 0.5, principalUsd: 98, holdUsd: 99 }), feesToNativeUsd: 2.9, swapCostUsd: 2 }], t)
+  check('own liquidity: the burn\'s book takes the entry and exit swaps\' cost off its lead over holding', Math.abs(pbSwap.vsHoldUsd - 0.5) < 1e-12 && profitDue({ ...pbSwap, source: 'ownLp' }) === 0.5 && pbBehind.vsHoldUsd < 0 && profitDue({ ...pbBehind, source: 'ownLp' }) === 0)
+  // the brakes run before anything else, in every state: a paused position (all its coins beside the pool) is stopped too
+  const paused16 = brakeOf({ marks: m({ principalUsd: 84, holdUsd: 84 }), kill: null })
+  check('own liquidity: a position worth 16% under its deposit is stopped, whatever its state', !!paused16 && paused16.rules && /15% limit/.test(paused16.why))
+  check('own liquidity: an owner\'s close comes first and keeps the approval; the kill switch withdraws it', brakeOf({ closeAsked: 'An owner closed it.', marks: m({ principalUsd: 84, holdUsd: 84 }), kill: 'k' })?.rules === false && brakeOf({ marks: m({}), kill: 'Kill switch' })?.why === 'Kill switch' && brakeOf({ marks: m({}), kill: null }) === null)
+  // what a round may do: a live position is acted on only while the agent is live; money goes back in only in live mode, the agent not stopped
+  const A = (paper: boolean, mode: 'off' | 'paper' | 'live', agentLive: boolean, agentPaused = false) => allowed({ paper, mode, agentLive, agentPaused })
+  check('own liquidity: a live position with the agent not live is only marked', !A(false, 'live', false).act && !A(false, 'paper', false).act && !A(false, 'off', false).addMoney)
+  check('own liquidity: OWNLP_MODE paper or off keeps a live position\'s brakes but puts no money back in', A(false, 'paper', true).act && !A(false, 'paper', true).addMoney && A(false, 'off', true).act && !A(false, 'off', true).addMoney)
+  check('own liquidity: a stopped agent (PAUSED, stopAll, books disagreeing) puts no money back in', A(false, 'live', true, true).act && !A(false, 'live', true, true).addMoney && A(false, 'live', true).addMoney)
+  check('own liquidity: paper positions follow paper mode', A(true, 'paper', false).act && A(true, 'paper', false).addMoney && !A(true, 'off', true).act)
+  // a pool created at a cheap token's price: the sqrt price is exact to well under a basis point
+  const back = (sp: bigint, d0: number, d1: number) => (Number(sp) / 2 ** 96) ** 2 * 10 ** (d0 - d1)
+  const offBp = (price: number, d0: number, d1: number) => Math.abs(back(sqrtPriceX96Of(price, d0, d1), d0, d1) / price - 1) * 1e4
+  check('own liquidity: the sqrt price of a very cheap token against a 6-decimal dollar is exact (2e-11, 1e-12, 1e-15)', offBp(2e-11, 18, 6) < 0.01 && offBp(1e-12, 18, 6) < 0.01 && offBp(1e-15, 18, 6) < 0.01 && offBp(3_000, 18, 6) < 0.01)
+  check('own liquidity: a price no pool can hold is refused', (() => { try { sqrtPriceX96Of(1e-40, 18, 6); return false } catch { return true } })())
+  check('own liquidity: volume floor is half the replay\'s break-even', Math.abs(volumeFloorUsd(pltr, { volumeUsdPerDay: 10_000, feesUsdPerDay: 1, ilUsdPerDay: 0.4, gasUsdPerDay: 0.1 }) - 2_500) < 1e-9 && volumeFloorUsd(pltr, null) === 9_800)
+  check('own liquidity: an unknown volume does not pause, a low one does', volumeOk(null, 9_800) && !volumeOk(4_000, 9_800) && volumeOk(9_800, 9_800))
+
+  // ticks
+  const [cl, cu] = centredTicks(1_234, 200, 600)
+  check('own liquidity: a centred range is ±halfTicks on the spacing', cl === 600 && cu === 1_800)
+  const [al, au] = oneSidedTicks(1_234, 200, 1_200, true)
+  const [bl, bu] = oneSidedTicks(1_234, 200, 1_200, false)
+  check('own liquidity: a one-sided re-centre sits next to the price on the side of the coin held', al > 1_234 && au - al === 1_200 && al % 200 === 0 && bu <= 1_234 && bu - bl === 1_200)
+
+  // the entry swap: its whole cost against the pool's price, capped at the pool's own fee plus the gap allowance
+  check('own liquidity: an entry swap that gives 0.97% less than the pool price costs 97 bp', Math.abs(entryCostBps(1e6, 1e6 * 0.9903 * 2, 2) - 97) < 1e-6)
+  check('own liquidity: a swap that gives more than the pool price costs nothing', entryCostBps(1e6, 2.1e6, 2) === 0 && entryCostBps(0, 1, 2) === Infinity)
+  check('own liquidity: PLTR may pay up to 1.3% to enter (1% pool fee + 0.3%), ANT up to 0.55%', maxEntryCostBps(pltr) === 130 && maxEntryCostBps(ant) === 55)
+  check('own liquidity: an exit sale may pay 5% more than an entry (PLTR 6.3%, ANT 5.55%); past it the venue is off the market', maxExitCostBps(pltr) === 630 && maxExitCostBps(ant) === 555 && BOOK.exitSlackBps === 500)
+
+  // the protocol fee is not LP income
+  check('protocol fee: v4 USDG/PLTR swaps pay 1.099%, LPs keep 0.999%', v4SwapFee(10_000, 1_000) === 10_990 && lpFeePips('v4', 10_990, 0x3e83e8, true) === 9_990 && lpFeePips('v4', 10_990, 0x3e83e8, false) === 9_990)
+  check('protocol fee: one direction only when only one is set', lpFeePips('v4', 3_000, 500, true) === 2_500 && lpFeePips('v4', 3_000, 500, false) === 3_000)
+  check('protocol fee: v3 feeProtocol is a divisor per direction', lpFeePips('v3', 3_000, 4 | (5 << 4), true) === 2_250 && lpFeePips('v3', 3_000, 4 | (5 << 4), false) === 2_400 && lpFeePips('v3', 3_000, 0, true) === 3_000)
+
+  // the real-volume filter
+  const routers = new Set(['0xrouter'])
+  const rv = realVolume([{ by: { '0xrouter': [500, 400], '0xbot': [300, 300] } }, { by: { '0xuser': [100, 0] } }], routers)
+  check('real volume: one caller\'s same-hour round trips are taken out', rv.volumeUsd === 1_600 && rv.realVolumeUsd === 1_000)
+  check('real volume: the top caller\'s share leaves routers out', Math.abs(rv.topSenderShare - 600 / 1_600) < 1e-12)
+
+  // the replay split per day, and a fixed range's time out of range
+  const series = { t: [0, 3_600, 7_200, 10_800, 14_400], s: [1, 1.001, 1.002, 1.2, 1.2], L: [1e6, 1e6, 1e6, 1e6, 1e6], f0: [10, 10, 10, 10, 10], f1: [0, 0, 0, 0, 0] }
+  const info = { d0: 0, d1: 0, fee: 3_000, tickSpacing: 10, quoteIs1: true }
+  const spec = { id: 'x', label: 'x', width: 0.05, rebalanceAfterSec: null }
+  const r = replayRun(series, info, spec, 0, 14_400, 1_000, 0.5)!
+  const d = perDay(r, 0.5)
+  check('replay: net a day = fees - gas - IL, and 10x lower volume earns less', !!r && Math.abs(d.netQ - (d.feesQ - d.gasQ - d.ilQ)) < 1e-9 && d.net10xLowerQ < d.netQ)
+  check('fleet: a fixed range knows when the price left it', outOfRangeSince(series, spec, 10, 0) === 10_800 && outOfRangeSince({ ...series, s: [1, 1, 1, 1, 1] }, spec, 10, 0) === null)
 }
 
 // ---------------------------------------------------------------- admin lockout, on a real server

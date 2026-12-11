@@ -49,10 +49,30 @@ export interface RunResult {
   rebalances: number
 }
 
+/** One period's result split per day, in quote units: the fees earned (LP part only), the gas (every
+ *  re-centre plus opening and closing once), the loss against holding the two coins (with the
+ *  re-centres' swap fees), the net, and the same with ten times less volume (fees / 10). */
+export interface PerDay {
+  feesQ: number
+  gasQ: number
+  ilQ: number
+  netQ: number
+  net10xLowerQ: number
+}
+
+export function perDay(r: RunResult, gasQ: number): PerDay {
+  const days = Math.max(r.totalSec / 86_400, 1 / 24)
+  const gas = (r.rebalances + 1) * gasQ
+  // valueQ already paid each re-centre's gas and swap fee; the IL is what is left of the gap to holding
+  const il = r.holdQ - (r.valueQ - r.feesQ) - r.rebalances * gasQ
+  const net = r.feesQ - gas - il
+  return { feesQ: r.feesQ / days, gasQ: gas / days, ilQ: il / days, netQ: net / days, net10xLowerQ: (r.feesQ / 10 - gas - il) / days }
+}
+
 export interface Summary {
   spec: Spec
   /** Whole period, opened at its start and run to now. */
-  whole: { feeAprPct: number; netAprPct: number; vsHoldPct: number; inRangePct: number; rebalances: number; days: number }
+  whole: { feeAprPct: number; netAprPct: number; vsHoldPct: number; inRangePct: number; rebalances: number; days: number; perDay: PerDay }
   /** 24-hour windows. vsHold figures are per day, in percent of the deposit. */
   windows: { n: number; beatHold: number; medianVsHoldPct: number; p25VsHoldPct: number; worstVsHoldPct: number; medianFeeAprPct: number; medianInRangePct: number }
   score: number
@@ -257,6 +277,7 @@ function summarize(x: Series, p: PoolInfo, spec: Spec, starts: number[], deposit
       inRangePct: (whole.inRangeSec / whole.totalSec) * 100,
       rebalances: whole.rebalances,
       days,
+      perDay: perDay(whole, gasQ),
     },
     windows: {
       n: per.length,

@@ -9,7 +9,7 @@ import { IndexService } from '../indexes/service.ts'
 import { Fleet } from './fleet.ts'
 import { PropScouts } from './propscout.ts'
 import { loadFair } from '../propamm/flow.ts'
-import { PoolService } from './service.ts'
+import { PoolService, type RangeReplay } from './service.ts'
 
 type Msg = { type: 'query'; id: number; op: string; args?: Record<string, unknown> } | { type: 'shutdown' }
 
@@ -51,6 +51,8 @@ async function answer(op: string, a: Record<string, unknown>): Promise<unknown> 
       return fleet.view()
     case 'scouts':
       return scouts.view()
+    case 'ownlp':
+      return ownLpContext(a.entries)
     case 'simulate':
       return svc.simulate(a.from, a.txs)
     case 'indexes':
@@ -66,6 +68,43 @@ async function answer(op: string, a: Record<string, unknown>): Promise<unknown> 
     default:
       throw new Error(`unknown query ${op}`)
   }
+}
+
+/** Phase 1, agent-managed own liquidity (server/ownlp/manager.ts): for each entry pool, its 24-hour
+ *  volume with the real-volume filter, and a 7-day replay of the entry's own range and capital
+ *  (fees net of the protocol fee, gas, IL, net, and net at 10x lower volume), kept 30 minutes. */
+const ownReplays = new Map<string, { at: number; v: RangeReplay | null }>()
+async function ownLpContext(list: unknown) {
+  const out: Record<string, unknown> = {}
+  const st = svc.status() as { ready?: boolean; coveredHours?: number }
+  const fullDay = !!st.ready && (st.coveredHours ?? 0) >= 23
+  for (const x of (Array.isArray(list) ? list.slice(0, 20) : []) as Record<string, unknown>[]) {
+    const id = str(x.id, 66).toLowerCase()
+    if (!/^0x[0-9a-f]{40}([0-9a-f]{24})?$/.test(id)) continue
+    const kind = x.kind === 'v3' ? 'v3' : 'v4'
+    // a pool that has not traded lately is still replayed: its key comes with the entry
+    if (!svc.dir.meta(id) && isAddress(str(x.t0, 42)) && isAddress(str(x.t1, 42)))
+      svc.dir.setMeta({ id, kind, t0: str(x.t0, 42).toLowerCase(), t1: str(x.t1, 42).toLowerCase(), fee: num(x.fee, 3000), dynamic: false, tickSpacing: num(x.tickSpacing, 60), hooks: null })
+    const usd = Math.min(100_000, Math.max(10, num(x.usd, 100)))
+    // just under the half width, so the replay's range rounds to exactly ±halfTicks
+    const w = Math.min(1, Math.max(0.001, 1.0001 ** (Math.min(20_000, Math.max(1, num(x.halfTicks, 600))) - 0.5) - 1))
+    const key = `${id}|${usd}|${w}`
+    let rep = ownReplays.get(key)
+    if (!rep || Date.now() - rep.at > 30 * 60_000) {
+      rep = { at: Date.now(), v: await svc.rangeReplay(id, 7, usd, w).catch((e: Error) => (console.error('[pools] own liquidity replay:', e.message.split('\n')[0]), null)) }
+      ownReplays.set(key, rep)
+    }
+    const row = svc.pool(id) as { volume24hUsd?: number | null; realVolume24hUsd?: number | null; topSenderShare24h?: number | null } | null
+    // no row once a full day is read: it did not trade at all
+    out[id] = {
+      volume24hUsd: row ? (row.volume24hUsd ?? null) : fullDay ? 0 : null,
+      realVolume24hUsd: row ? (row.realVolume24hUsd ?? null) : fullDay ? 0 : null,
+      topSenderShare24h: row?.topSenderShare24h ?? null,
+      dailyVolPct: rep.v?.dailyVolPct ?? null,
+      replay: rep.v,
+    }
+  }
+  return out
 }
 
 /** Which reader an index key belongs to: '3' is the current launcher's index 3, 'v1-0' the first's 0. */

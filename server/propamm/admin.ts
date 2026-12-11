@@ -266,6 +266,12 @@ export async function propammAdmin(amm: PropAmm, action: string, a: Args) {
     if (nativeWei > 0n) txs.push(call(`withdraw ${Number(nativeWei) / 1e18} ${NET.native}${fair ? ` ($${((Number(nativeWei) / 1e18) * fair).toFixed(2)})` : ''}`, hook, 'withdraw', [NATIVE, nativeWei, treasury!.address]))
     if (stable > 0n) txs.push(call(`withdraw $${(Number(stable) / 10 ** D1).toFixed(2)} of stablecoin`, hook, 'withdraw', [ADDR.stable, stable, treasury!.address]))
     if (!txs.length) throw new Error('the hook holds nothing')
+    // pauseFirst: pause the hook in the same batch (one multisig proposal with via: 'safe'), so no
+    // swap can fill against a quote while the coins leave; it stays paused until propammUnpause
+    if (a.pauseFirst === true) {
+      const paused = (await pub.readContract({ address: hook, abi: hookAbi, functionName: 'paused' })) as boolean
+      if (!paused) txs.unshift(call('pause the hook first (no swap fills while its coins leave)', hook, 'pause', []))
+    }
     return run(txs, send)
   }
 

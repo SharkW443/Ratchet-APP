@@ -1,9 +1,10 @@
 // Several days of one pool's swaps, for the strategy replay. Loaded on request, one pool at a time
 // (the RPC is shared with the trading agents), kept in memory and topped up from where it stopped.
 import { type Address, type Hex } from 'viem'
-import { ADDR, pub } from '../agent/chain.ts'
+import { ADDR, pub, stateViewAbi } from '../agent/chain.ts'
+import { lpFeePips } from '../ownlp/rules.ts'
 import { type PoolMeta } from './directory.ts'
-import { BlockClock, scanEach, v3Swap, v4Swap } from './scan.ts'
+import { BlockClock, scanEach, v3PoolAbi, v3Swap, v4Swap } from './scan.ts'
 import { type Series } from './strategy.ts'
 
 export interface Loaded extends Series {
@@ -30,6 +31,18 @@ function lastDays(x: Loaded, days: number): Loaded {
   return { ...x, days, t: x.t.slice(lo), s: x.s.slice(lo), L: x.L.slice(lo), f0: x.f0.slice(lo), f1: x.f1.slice(lo) }
 }
 const clock = new BlockClock()
+
+/** The pool's protocol fee now: v4 slot0's protocolFee (12 bits per direction, in pips), v3 slot0's
+ *  feeProtocol (a 4-bit divisor per direction). LPs earn the swap fee less this cut, so the replay
+ *  counts only their part. 0 when it cannot be read. */
+export async function protocolFeeOf(meta: Pick<PoolMeta, 'id' | 'kind'>): Promise<number> {
+  try {
+    if (meta.kind === 'v4') return Number((await pub.readContract({ address: ADDR.stateView, abi: stateViewAbi, functionName: 'getSlot0', args: [meta.id as Hex] }))[2])
+    return Number((await pub.readContract({ address: meta.id as Address, abi: v3PoolAbi, functionName: 'slot0' }))[5])
+  } catch {
+    return 0
+  }
+}
 
 export class Histories {
   private cache = new Map<string, Loaded & { usedAt: number }>()
@@ -77,6 +90,8 @@ export class Histories {
         ? { ...old, t: [...old.t], s: [...old.s], L: [...old.L], f0: [...old.f0], f1: [...old.f1] }
         : { id: meta.id, fromBlock: want, toBlock: want, days, loadedAt: 0, t: [], s: [], L: [], f0: [], f1: [] }
       const span = Number(head.number - from) || 1
+      // the LP part of each swap's fee: the protocol's cut is not LP income
+      const protocolFee = await protocolFeeOf(meta)
       const get = meta.kind === 'v4'
         ? (a: bigint, b: bigint) => pub.getLogs({ address: ADDR.poolManager, event: v4Swap, args: { id: meta.id as Hex }, fromBlock: a, toBlock: b })
         : (a: bigint, b: bigint) => pub.getLogs({ address: meta.id as Address, event: v3Swap, fromBlock: a, toBlock: b })
@@ -88,11 +103,13 @@ export class Histories {
           const in0 = meta.kind === 'v4' ? (a0 < 0n ? -a0 : 0n) : a0 > 0n ? a0 : 0n
           const in1 = meta.kind === 'v4' ? (a1 < 0n ? -a1 : 0n) : a1 > 0n ? a1 : 0n
           const fee = meta.kind === 'v4' ? Number(l.args.fee) : meta.fee
+          // token0 paid in: the zeroForOne direction's protocol fee applies
+          const lp = protocolFee ? lpFeePips(meta.kind, fee, protocolFee, in0 > 0n) : fee
           x.t.push(clock.time(l.blockNumber!))
           x.s.push(Number(l.args.sqrtPriceX96 as bigint) / 2 ** 96)
           x.L.push(Number(l.args.liquidity as bigint))
-          x.f0.push((Number(in0) * fee) / 1e6)
-          x.f1.push((Number(in1) * fee) / 1e6)
+          x.f0.push((Number(in0) * lp) / 1e6)
+          x.f1.push((Number(in1) * lp) / 1e6)
         }
       }, { step: 50_000n, pauseMs: 150, progress: (done) => this.progress.set(meta.id, Math.min(0.99, Number(done) / span)) })
       // drop what fell out of the window

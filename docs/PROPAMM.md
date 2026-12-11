@@ -1,6 +1,79 @@
 # Prop AMM runbook
 
-Ratchet quotes its own bid and ask in a Uniswap v4 pool. A hook (`contracts/BellowsPropAMM.sol`) fills every swap in that pool at the posted price instead of a curve; the agent server re-posts the price from Binance's live feed. The dashboard is at `/#/propamm`.
+The prop AMM runs in two phases. The dashboard for both is at `/#/propamm`.
+
+- **Phase 1, agent-managed own liquidity** (below): the agent holds and manages its own ranges in plain Uniswap pools with no hook, under the owners' rules.
+- **Phase 2, own quotes through the hook**: Ratchet quotes its own bid and ask in a Uniswap v4 pool. A hook (`contracts/BellowsPropAMM.sol`) fills every swap in that pool at the posted price instead of a curve; the agent server re-posts the price from Binance's live feed. It returns on Robinhood Chain once routing to the hook is solved (the routers do not send swaps to it today). Until then run `PROPAMM_MODE_ROBINHOOD=off`: the hook posts nothing, its coins stay parked in it (read every minute and counted in the treasury, tagged "parked" and "no quote" on the dashboard), and the Elysium pool arbitrage keeps running. The hook's code stays as it is.
+
+## Phase 1: agent-managed own liquidity
+
+Code: `server/ownlp/` (`rules.ts` the rules, pure and unit-tested; `entries.ts` the pairs; `venues.ts` v4 and v3 positions; `route.ts` swaps through the Universal Router; `manager.ts` the loop). Its book is saved in `<data>/ownlp.json`.
+
+**Modes.** `OWNLP_MODE` (a chain suffix wins: `OWNLP_MODE_ROBINHOOD`):
+
+| `OWNLP_MODE` | What happens |
+|---|---|
+| `paper` (default) | Every entry of an existing pool is held on paper: sized by the caps, its entry swap costed from a real quote, a virtual range marked every minute on the pool's real price and fee growth (net of the protocol fee), with every rule below. Nothing is signed. |
+| `live` | As paper, and an owner can open an approved entry for real (`ownLpOpen`, `ownLpCreatePool`). Nothing opens by itself. Also needs the agent live (`AGENT_MODE=live`). A rule that stops a live position also withdraws its approval. |
+| `off` | Paper stops; the book is kept. |
+
+Live positions still open while the mode is `paper` or `off` keep their brakes (the stop, the kill switch, pause, collect, close), but no money goes back into a pool (no re-centre, no re-entry) until the mode is `live` again; the owners get an alert at start. While the agent is not live (`AGENT_MODE=paper`, a missing or blocked key) a live position is only marked, never acted on from a simulation, and one alert says so. Before each live send the module saves what it is about to do and the wallet's coins; after a restart, or a send that got no receipt, the next round reads from the chain what it did (a mint by its NFT, a take-out by the NFT being empty, a collect by the fees no longer owed, a swap by the wallet's coins) before the position is touched again, and an open cut short closes back to the book coin. The coins a live position keeps beside its range are reserved from the agent's new entries, the burn's set-aside, the dollar picks, the $RATCHET market making and the pool arbitrage, and theirs from it.
+
+**Pairs** (`server/ownlp/entries.ts`, Robinhood Chain):
+
+| Entry | Pool | Capital | Range | Entry swap | Note |
+|---|---|---|---|---|---|
+| `rh-usdg-pltr` | v4 USDG/PLTR 1% (`0xee43…4623`, LP fee 10000, protocol fee 1000) | $150 | ±600 ticks (±6.2%) | the pool or the PLTR v3 0.3% pool, whichever gives more; at most 1.3% against the pool's price (its 1% fee + 0.3%) | Replay: +$0.39 a day |
+| `rh-usdg-ant` | v4 USDG/ANT 0.25% (`0x2f7a…7988`, LP fee 2500, protocol fee 400) | $100 | ±975 ticks | the pool or the ANT v3 0.05% pool; at most 0.55% (0.25% + 0.3%) | Paper only first (`paperOnly`); replay +$0.27 a day |
+| `rh-eth-ratchet-new` | a new hookless v4 ETH/$RATCHET 1% pool | $50 | ±2600 ticks | none: created at the $RATCHET launch pool's price | Not approved; `ownLpCreatePool` only |
+| `rh-ratchet-usdg-new` | a new hookless v4 $RATCHET/USDG 1% pool | $50 | ±2600 ticks | none: priced through the launch pool and ETH/USDG | Not approved; `ownLpCreatePool` only |
+
+PLTR and ANT are not Ratchet Picks (`server/pools/picks.ts` is unchanged). The fleet runs the same two on paper as its "Own Liquidity" mandate.
+
+**Rules** (`server/ownlp/rules.ts`):
+
+- **Entry swap.** The book coin is swapped into the other coin through the pool or a listed route, whichever gives more; it waits while even the best costs more than the pool's own fee plus `maxEntryGapBps` (0.3%) against the pool's price, so a gap between the pools is never paid on top of a fee.
+- **Size.** At most 25% of the treasury (both chains) in one pool and 1% of the pool's in-range liquidity; stock tokens at most 40% of the treasury, Elysium 10%, all of Phase 1 50% for its first 14 days (`OWNLP_MAX_TOTAL_PCT` after that); never more than the entry's capital or the free book coin; nothing under $20.
+- **Stop.** Closes back to the book coin at -15% of the dollars put in (fees counted) or 5% of the deposit behind holding the starting coins, in every state: a paused position (its coins beside the pool) is stopped too.
+- **Exit sales.** A close (and a change of fee coins) sells through the venue that pays most, but never at more than the entry's cap plus 5% under the pool's own price (6.3% for PLTR): past that the venue is off the market (drained or pushed). A close is done only once the other coin is sold: with no fair venue, a sale that fails or one with no receipt yet, the range still comes out, a stop still withdraws the approval at once, and the coins wait in the treasury; the position shows as paused with "closing, waiting for a fair sale", the owners get one alert, every round tries the sale again, and it cannot be resumed.
+- **Pause and re-entry.** After `pauseOutH` (24 h) out of range the range comes out and its coins wait beside it. It goes back in, centred, after `reenterAfterH` (24 h), only if the volume floor and G2 pass. There is no timed re-centre: a re-centre (one-sided, next to the price, with no swap) happens only after 12 h out of range when G2 passes with k = 2, and only while re-centres cost under 25% of the last 7 days' fees. When one is held back, the position's log says why once per out-of-range spell.
+- **G2.** The fees expected until the next exit, less the expected LVR, must be at least k × (gas + swap fee + impact).
+- **Volume floor.** It pauses while the pool's real 24-hour volume (the pool finder's filter: one caller's round trips within the hour taken out) is under half the break-even volume of the 7-day replay of the entry's own range (or the entry's `volumeFloorUsd`: $9,800 for PLTR, $164,000 for ANT).
+- **Fees.** Collected at $2 or weekly; changed into ETH (stablecoin through the busiest hookless ETH/USDG pool, other tokens first into the stablecoin by the cheapest route) and handed to the burn by `propProfit` (source `ownLp`, live positions only). $RATCHET fees go straight to the burn address; $RATCHET is never sold.
+- **Kill switch.** After 7 days, a position whose 7-day net is below zero or below 30% of its backtest closes, and its approval is withdrawn.
+- **Brakes.** `PAUSED` (or `stopAll`), or the treasury's NFTs and books disagreeing, stops new opens, creations, resumes, re-entries and re-centres; collecting, pausing and closing still run.
+
+**Owner actions** (`POST /api/admin`, `"chain":"robinhood"`; without `"send": true` each returns its plan, simulated where it can be):
+
+| Action | Args | Level |
+|---|---|---|
+| `ownLpStatus` | | anyone with the token |
+| `ownLpPlan` | `id` | caps, size, route and gap, range, protocol fee, replay |
+| `ownLpApprove` | `id`, or `entry` for a new pool (pair, hookless pool key, capital, range, routes; the coins' decimals are read from the chain, and a `d0`/`d1` that disagrees is refused); `paperOnlyOverride` | owner (second key) |
+| `ownLpOpen` | `id`, optional `usd` (at most the approved capital and the caps) | owner (second key) |
+| `ownLpCreatePool` | `id` of a create entry, optional `usd` | owner (second key) |
+| `ownLpResume` | `id` | owner (second key) |
+| `ownLpPause` | `id` (a position, an entry, or `all`), optional `why` | brake: token alone |
+| `ownLpClose` | `id` (a position, an entry, or `all`), optional `why` | brake: token alone |
+
+Owner-level actions need `ADMIN_OWNER_ACTIONS=on` to send. Live opens are refused unless `OWNLP_MODE=live`, the agent is live, the entry is approved with exactly the pool, capital, range and creation that the approval names, and (for a paper-only entry) the approval lifted it.
+
+**Runbook.**
+
+1. Watch the paper positions on `/#/propamm` (fees, gas, IL and net a day, %/yr, in or out of range) for at least a few days, and the fleet's "Own Liquidity" agent.
+2. Plan: `{"action":"ownLpPlan","chain":"robinhood","args":{"id":"rh-usdg-pltr"}}`.
+3. Approve: `{"action":"ownLpApprove","chain":"robinhood","args":{"id":"rh-usdg-pltr","send":true}}` (with `ADMIN_OWNER_ACTIONS=on`).
+4. Set `OWNLP_MODE_ROBINHOOD=live` and restart.
+5. Open: `{"action":"ownLpOpen","chain":"robinhood","args":{"id":"rh-usdg-pltr"}}` to see the plan, then with `"send": true`.
+6. To stop: `ownLpClose` with `{"id":"all","send":true}`; every coin comes back to the treasury in dollars.
+
+A new $RATCHET pool (`ownLpCreatePool`) is created at the launch pool's price in the same transaction as its first range, within the treasury's caps. Each v4 reference hop names its pool key, so its coins are checked against its id (a v3 hop's are read from the pool), and the reference must agree within 3% (or the entry's `maxDeviationBps` if wider) with a second source: $RATCHET's median price over the last 6 hours, or another pool of the pair. The range sits on one side of the price unless the treasury already holds the other coin; then it takes only half the deposit's worth of it. If someone created that pool first at a price more than 0.5% away, it is refused. If the pool turns out to be at another price right after the send, the range is taken out at once and the approval withdrawn. A new pool has no flow until routers index it.
+
+**Rehearsal.** `FORK_URL=http://127.0.0.1:8622 npm run ownlp-rehearsal` runs the module live on an anvil fork of Robinhood Chain (`anvil --fork-url https://rpc.mainnet.chain.robinhood.com --fork-header "user-agent: curl/8.5.0" --port 8622 --base-fee 20072000 --gas-price 20072000`) with a fresh treasury of 0.5 ETH and $600 (never the real key). It prints PASS or FAIL for each of its 146 checks in 19 steps, with each step's gas in dollars at 0.02 gwei: paper while nothing is approved and the refusals; the USDG/PLTR open with its entry swap through the v3 0.3% pool; marks and fees checked against the pool's own numbers; fees collected, changed into ETH and booked for the burn; G2 refusing a re-centre that would not pay (time warp) and a re-centre that does; the pause after 24 h out of range and the re-entry; the volume-floor pause and the brakes; the -15% and against-holding stops withdrawing the approval; a pool someone created first refused; a new hookless USDG/PLTR 0.5% pool created, swapped through the Universal Router, its close waiting while the v3 route is pushed off the market and selling once it lines up; both $RATCHET pools and a restart; the modes; an entry swap whose receipt the node loses (held in flight through a restart, then booked from the chain and the cut-short open closed back to dollars); a paused position falling past its stop (only marked while the agent is not live, then stopped under `OWNLP_MODE=paper`); `PROPAMM_MODE_ROBINHOOD=off` (no Robinhood quotes, the Elysium settings unchanged); and `propammWithdraw` with `pauseFirst` run through the Safe by two impersonated owners. The whole run is about 143 transactions and $0.41 of gas. `PROXY_PORT` sets the port of its local proxy.
+
+## Phase 2: own quotes through the hook
+
+Everything below is about the hook and the pool arbitrage that runs beside it.
 
 ## Modes
 
@@ -8,7 +81,7 @@ Ratchet quotes its own bid and ask in a Uniswap v4 pool. A hook (`contracts/Bell
 |---|---|
 | `live` (default) | Quotes are posted to the deployed hook; fills come from the hook's events. With no hook yet the server runs in shadow and activates itself (below). Without a treasury key it stays in shadow and says why on the dashboard. |
 | `shadow` | Nothing is sent. Every real swap in the chain's native/stablecoin pools is checked against the quote we would have had on chain, one posting delay late; when our price beats the trader's, the fill is booked against a simulated book. |
-| `off` | The prop AMM does not run. |
+| `off` | The quoter posts nothing. A deployed hook is still read every minute: its coins stay parked in it and count in the treasury (the site tags it "parked" and "no quote"). The pool arbitrage on another chain is not affected. |
 
 The prop AMM and the pool arbitrage send transactions only on a chain whose agent is live (`AGENT_MODE=live`). On a paper chain `live` runs as `shadow` and the arbitrage is off.
 
@@ -75,7 +148,7 @@ Every hour the agent moves the prop AMM's new profit into the $RATCHET buyback v
 - **Where the money comes from.** The treasury sets the same amount of the native coin aside in its vault, as fees are; the hook's or the arbitrage's own coins stay where they are as its capital, so the capital grows with what it keeps. Deposits and withdrawals change the capital, not the profit. If the treasury holds too little native coin past its gas reserve and the fees already waiting, the payout waits for the next hour.
 - **Then.** On Robinhood Chain it burns with the next buyback. Elysium's share waits in Elysium's vault until it is bridged, like its pool fees.
 - **Limits.** At least $0.25 at a time; live books only; each payout is an event in the decision feed, and the Prop AMM page shows the total each book has given.
-- **Getting the capital back.** The hook's coins answer to the multisig: `propammWithdraw` with `"via":"safe"` returns them to the treasury once two owners approve.
+- **Getting the capital back.** The hook's coins answer to the multisig: `propammWithdraw` with `"via":"safe"` returns them to the treasury once two owners approve. With `"pauseFirst": true` the same proposal pauses the hook first, so no swap fills while the coins leave.
 
 ## Safety
 
@@ -146,7 +219,7 @@ Stopping:
 - **Pause:** `propammPause` stops all swaps at once, and the server stops quoting.
 - **Resume:** `propammUnpause` with `"via":"safe"` (the owner's, so the multisig's).
 - **Return to shadow:** set `PROPAMM_MODE=shadow` (or `PROPAMM_MODE_ROBINHOOD=shadow` for one chain). The server cancels the live quote as it shuts down.
-- **Withdraw:** `propammWithdraw` with `"via":"safe"` proposes to return everything to the treasury (or pass `nativeUsd` / `stableUsd` for part); it runs once two owners approve.
+- **Withdraw:** `propammWithdraw` with `"via":"safe"` proposes to return everything to the treasury (or pass `nativeUsd` / `stableUsd` for part); it runs once two owners approve. `"pauseFirst": true` adds the hook's pause in front, in the same proposal.
 - **Unwrap:** `propammUnwrap` with `native` (an amount of wrapped HYPE) turns it back into HYPE in the treasury, for the LP agent.
 - **Limits:** `propammLimits` with `maxSizeUsd`, `bandLow`, `bandHigh`, `minSpreadBps`, `maxJumpBps` or `maxAge`, and `"via":"safe"`, proposes new ones.
 - **More inventory:** deposits are the owner's too. Send the coins to the multisig first (on Robinhood Chain: ETH and USDG `0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168`, about half each so it can quote both sides), then `propammFund` with `"via":"safe"` and `nativeUsd` / `stableUsd` (or `"all":true` for everything it holds) proposes the deposit from the multisig's own coins; it checks the multisig holds them. The quotes' gas and the profit set aside for the burn come from the treasury, so keep some ETH there too.

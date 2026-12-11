@@ -6,8 +6,9 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Address, type Hex, type Log } from 'viem'
-import { ADDR, NET, pub } from '../agent/chain.ts'
+import { ADDR, NET, pub, stateViewAbi } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
+import { lpFeePips, realVolume } from '../ownlp/rules.ts'
 import { BlockClock, positionManagerKeysAbi, scanEach, v3PoolAbi, v3Swap, v4Swap } from './scan.ts'
 import { perUnit } from './strategy.ts'
 import { NATIVE, isNativeLike, isStable, loadTokens, restoreTokens, saveTokens, token, type Tok } from './tokens.ts'
@@ -30,6 +31,8 @@ export interface PoolMeta {
   tickSpacing: number
   /** v4 hook contract; null when the pool has none. */
   hooks: string | null
+  /** The protocol's cut of the swap fee (v4 slot0 protocolFee, v3 slot0 feeProtocol): not LP income. */
+  protocolFee?: number
 }
 
 interface Bucket {
@@ -50,7 +53,15 @@ interface Bucket {
   cb: number
   hi: number
   lo: number
+  /** Raw amounts paid in by each caller of the pool (the contract that called it: a router, or a bot
+   *  calling it directly), for the real-volume filter: top-sender share and same-hour round trips. */
+  by?: Record<string, [number, number]>
 }
+
+/** Callers that route many people's swaps: their volume is never counted as one trader's. */
+const ROUTERS = new Set<string>([NET.addr.universalRouter, ADDR.positionManager].filter(Boolean).map((a) => String(a).toLowerCase()))
+const MAX_SENDERS = 150
+const ROUTER_LIKE = 'many'
 
 interface Entry {
   kind: 'v3' | 'v4'
@@ -84,6 +95,11 @@ export interface PoolRow {
   liquidity: number
   swaps24h: number
   volume24hUsd: number | null
+  /** The 24-hour volume less what one caller bought and sold back within the hour (wash and bot loops);
+   *  null until the hours are read with their callers. */
+  realVolume24hUsd?: number | null
+  /** The biggest single caller's share of the 24-hour volume (routers excluded: they carry many people). */
+  topSenderShare24h?: number | null
   fees24hUsd: number | null
   /** Dollars of active liquidity within ±2% of the price (as if spread evenly there). */
   depth2pctUsd: number | null
@@ -163,6 +179,7 @@ export class Directory {
         this.status.ready = true
         this.status.lastError = null
         this.prune()
+        await this.refreshProtocolFees().catch((e: Error) => console.error('[pools] protocol fees:', e.message.split('\n')[0]))
         if (Date.now() - saved > 10 * 60_000) {
           this.save()
           saved = Date.now()
@@ -209,6 +226,7 @@ export class Directory {
       let in0: bigint
       let in1: bigint
       let fee: number
+      let sender: string
       if (a === pm) {
         if (!('id' in l.args)) continue
         id = (l.args.id as string).toLowerCase()
@@ -217,6 +235,7 @@ export class Directory {
         in0 = a0 < 0n ? -a0 : 0n
         in1 = a1 < 0n ? -a1 : 0n
         fee = Number(l.args.fee)
+        sender = String(l.args.sender ?? '').toLowerCase()
       } else {
         if ('id' in l.args) continue
         const e = this.entries.get(a)
@@ -227,6 +246,7 @@ export class Directory {
         in0 = a0 > 0n ? a0 : 0n
         in1 = a1 > 0n ? a1 : 0n
         fee = e.meta.fee
+        sender = String(l.args.sender ?? '').toLowerCase()
       }
       let e = this.entries.get(id)
       if (!e) {
@@ -248,8 +268,17 @@ export class Directory {
         e.hours.push(b)
         e.hours.sort((x, y) => x.h - y.h)
       }
-      const f0 = (Number(in0) * fee) / 1e6
-      const f1 = (Number(in1) * fee) / 1e6
+      // the LP part of the fee: the protocol's cut is not LP income
+      const lp = e.meta?.protocolFee ? lpFeePips(e.kind, fee, e.meta.protocolFee, in0 > 0n) : fee
+      const f0 = (Number(in0) * lp) / 1e6
+      const f1 = (Number(in1) * lp) / 1e6
+      if (sender) {
+        b.by ??= {}
+        const k = b.by[sender] || Object.keys(b.by).length < MAX_SENDERS ? sender : 'other'
+        const v = (b.by[k] ??= [0, 0])
+        v[0] += Number(in0)
+        v[1] += Number(in1)
+      }
       b.n++
       b.in0 += Number(in0)
       b.in1 += Number(in1)
@@ -273,18 +302,18 @@ export class Directory {
     for (let i = 0; i < addrs.length; i += 100) {
       const part = addrs.slice(i, i + 100)
       const res = await pub.multicall({
-        contracts: part.flatMap((a) => (['factory', 'token0', 'token1', 'fee', 'tickSpacing'] as const).map((fn) => ({ address: a as Address, abi: v3PoolAbi, functionName: fn }))),
+        contracts: part.flatMap((a) => (['factory', 'token0', 'token1', 'fee', 'tickSpacing', 'slot0'] as const).map((fn) => ({ address: a as Address, abi: v3PoolAbi, functionName: fn }))),
         allowFailure: true,
       })
       part.forEach((a, j) => {
-        const [f, t0, t1, fee, ts] = res.slice(j * 5, j * 5 + 5)
+        const [f, t0, t1, fee, ts, s0] = res.slice(j * 6, j * 6 + 6)
         if (f.status !== 'success' || String(f.result).toLowerCase() !== v3Factory || t0.status !== 'success' || t1.status !== 'success' || fee.status !== 'success') {
           this.ignored.add(a)
           return
         }
         this.entries.set(a, {
           kind: 'v3',
-          meta: { id: a, kind: 'v3', t0: String(t0.result).toLowerCase(), t1: String(t1.result).toLowerCase(), fee: Number(fee.result), dynamic: false, tickSpacing: ts.status === 'success' ? Number(ts.result) : 1, hooks: null },
+          meta: { id: a, kind: 'v3', t0: String(t0.result).toLowerCase(), t1: String(t1.result).toLowerCase(), fee: Number(fee.result), dynamic: false, tickSpacing: ts.status === 'success' ? Number(ts.result) : 1, hooks: null, protocolFee: s0.status === 'success' ? Number((s0.result as readonly unknown[])[5]) : 0 },
           sqrtP: 0,
           tick: 0,
           liq: 0,
@@ -316,10 +345,42 @@ export class Directory {
         const e = this.entries.get(id)!
         e.meta = { id, kind: 'v4', t0: c0.toLowerCase(), t1: c1.toLowerCase(), fee: Number(fee) === DYNAMIC_FEE ? 3000 : Number(fee), dynamic: Number(fee) === DYNAMIC_FEE, tickSpacing: Number(ts), hooks: hooks.toLowerCase() === ZERO_KEY ? null : hooks.toLowerCase() }
       })
+      await this.readProtocolFees(part.filter((id) => this.entries.get(id)?.meta))
     }
     const need = [...this.entries.values()].filter((e) => e.meta).flatMap((e) => [e.meta!.t0, e.meta!.t1]).filter((a) => !token(a))
     if (need.length) await loadTokens(need)
     this.status.pools = [...this.entries.values()].filter((e) => e.meta && e.hours.length).length
+  }
+
+  /** v4 protocol fees from the StateView (slot0), for pools just keyed or every 6 hours. */
+  private pfAt = 0
+  private async readProtocolFees(ids: string[]) {
+    for (let i = 0; i < ids.length; i += 200) {
+      const part = ids.slice(i, i + 200)
+      const res = await pub.multicall({ contracts: part.map((id) => ({ address: ADDR.stateView, abi: stateViewAbi, functionName: 'getSlot0' as const, args: [id as Hex] as const })), allowFailure: true })
+      part.forEach((id, j) => {
+        const m = this.entries.get(id)?.meta
+        const r = res[j]
+        if (m && r.status === 'success') m.protocolFee = Number((r.result as readonly unknown[])[2])
+      })
+    }
+  }
+
+  private async refreshProtocolFees() {
+    if (Date.now() - this.pfAt < 6 * 3_600_000) return
+    this.pfAt = Date.now()
+    const v4 = [...this.entries.entries()].filter(([, e]) => e.meta?.kind === 'v4').map(([id]) => id)
+    await this.readProtocolFees(v4)
+    const v3 = [...this.entries.entries()].filter(([, e]) => e.meta?.kind === 'v3').map(([id]) => id)
+    for (let i = 0; i < v3.length; i += 200) {
+      const part = v3.slice(i, i + 200)
+      const res = await pub.multicall({ contracts: part.map((a) => ({ address: a as Address, abi: v3PoolAbi, functionName: 'slot0' as const })), allowFailure: true })
+      part.forEach((a, j) => {
+        const m = this.entries.get(a)?.meta
+        const r = res[j]
+        if (m && r.status === 'success') m.protocolFee = Number((r.result as readonly unknown[])[5])
+      })
+    }
   }
 
   private prune() {
@@ -380,7 +441,7 @@ export class Directory {
     // the last 24 hours: the current hour and the 23 before it
     const minH = Math.floor(this.headAt / 3600) - 24
     const day = e.hours.filter((b) => b.h > minH)
-    const sum = (k: keyof Bucket) => day.reduce((s, b) => s + b[k], 0)
+    const sum = (k: Exclude<keyof Bucket, 'by'>) => day.reduce((s, b) => s + b[k], 0)
     const hours = Math.max(1, this.status.coveredHours)
     const val = (raw0: number, raw1: number) => (k0.usd === null || k1.usd === null ? null : (raw0 / 10 ** k0.decimals) * k0.usd + (raw1 / 10 ** k1.decimals) * k1.usd)
     const vol = val(sum('in0'), sum('in1'))
@@ -397,6 +458,11 @@ export class Directory {
       return fplDay === null || !v ? null : ((fplDay * (24 / Math.min(24, hours))) / v) * 365 * 100
     }
     const v2 = unitValue(0.02)
+    // the real-volume filter: one caller's share of the day, and what the same caller bought and sold back
+    const real = k0.usd === null || k1.usd === null ? null : realVolume(day.map((b) => ({ by: Object.fromEntries(Object.entries(b.by ?? {}).map(([k, [r0, r1]]) => [k === 'other' ? ROUTER_LIKE : k, [(r1 / 10 ** k1.decimals) * k1.usd!, (r0 / 10 ** k0.decimals) * k0.usd!] as [number, number]])) })), new Set([...ROUTERS, ROUTER_LIKE]))
+    // only a day where every swap carries its caller: hours from before the callers were read (or a swap
+    // whose caller is unknown) would leave their volume out of the filter and pass it as real
+    const covered = !!real && vol !== null && real.volumeUsd >= vol * 0.999 - 0.01
     // price moves (squared: these are square roots of the price)
     const first = day.find((b) => b.o > 0)
     const hi = Math.max(...day.map((b) => b.hi || 0))
@@ -418,6 +484,8 @@ export class Directory {
       liquidity: e.liq,
       swaps24h: sum('n'),
       volume24hUsd: vol,
+      realVolume24hUsd: real && covered && vol !== null ? Math.min(vol, real.realVolumeUsd) : null,
+      topSenderShare24h: real && covered ? real.topSenderShare : null,
       fees24hUsd: fees,
       depth2pctUsd: v2 === null ? null : v2 * e.liq,
       feeApr5: apr(0.05),

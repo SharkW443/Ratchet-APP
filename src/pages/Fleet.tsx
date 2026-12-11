@@ -19,13 +19,13 @@ export function Fleet() {
   const start = agents.reduce((s, a) => s + a.startUsd, 0)
   const vsHold = agents.reduce((s, a) => s + a.vsHoldUsd, 0)
   const fees = agents.reduce((s, a) => s + a.feesUsd, 0)
-  const inPool = agents.filter((a) => a.position).length
+  const inPool = agents.filter((a) => a.position || a.legs?.some((l) => l.status === 'active')).length
   const now = Date.now()
 
   return (
     <div>
       <PageHead eyebrow="Agent fleet" title={<>A fleet of agents. Each one picks its own liquidity.</>}>
-        Six mandates on each chain, each with its own rules for which pools to look at, how wide a range to take and when to leave. Every agent starts with $1,000 of paper money. Each position is valued on the pool's real swaps from the moment it was taken, with the same replay that scores Ratchet Picks. Nothing here is signed or sent: this is the track record a mandate builds before it gets real funds.
+        Six mandates on each chain, each with its own rules for which pools to look at, how wide a range to take and when to leave, and on Robinhood Chain a seventh that runs Phase 1's own-liquidity rules in fixed pools. Every agent starts with $1,000 of paper money (the Phase 1 one with the capital it would hold for real). Each position is valued on the pool's real swaps from the moment it was taken, with the same replay that scores Ratchet Picks. Nothing here is signed or sent: this is the track record a mandate builds before it gets real funds.
       </PageHead>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -77,9 +77,25 @@ export function Fleet() {
                       <td className="num px-3 py-3 text-right">{fmtUsd(a.feesUsd, { compact: false })}</td>
                       <td className="num px-3 py-3 text-right">
                         {a.trades}
-                        {a.trades - (a.position ? 1 : 0) > 0 && <span className="text-muted"> · {a.wins} beat holding</span>}
+                        {a.trades - (a.position ? 1 : 0) - (a.legs?.filter((l) => l.status === 'active').length ?? 0) > 0 && <span className="text-muted"> · {a.wins} beat holding</span>}
                       </td>
-                      <td className="px-5 py-3">{a.position ? <Tag tone="accent">{a.position.pair}</Tag> : <span className="text-[13px] text-muted">{a.status}</span>}</td>
+                      <td className="px-5 py-3">
+                        {a.position ? (
+                          <Tag tone="accent">{a.position.pair}</Tag>
+                        ) : a.legs?.some((l) => l.status === 'active') ? (
+                          <span className="flex flex-wrap gap-1">
+                            {a.legs
+                              .filter((l) => l.status === 'active')
+                              .map((l) => (
+                                <Tag key={l.poolId} tone="accent">
+                                  {l.pair}
+                                </Tag>
+                              ))}
+                          </span>
+                        ) : (
+                          <span className="text-[13px] text-muted">{a.status}</span>
+                        )}
+                      </td>
                     </tr>
                     {open === a.id && (
                       <tr className="border-t border-line bg-white/[0.015]">
@@ -119,7 +135,34 @@ function AgentDetail({ a, now }: { a: FleetAgent; now: number }) {
     <div className="grid gap-5 lg:grid-cols-[1.2fr_1fr]">
       <div>
         <p className="text-[14px] text-muted">{a.style}</p>
-        {p ? (
+        {a.legs && (
+          <ul className="mt-4 space-y-3">
+            {a.legs.map((l) => (
+              <li key={l.poolId} className="rounded-xl border border-line p-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link to={`/explore/${a.chain}/${l.poolId}`} className="font-medium underline underline-offset-2">
+                    {l.pair}
+                  </Link>
+                  <Tag>{l.range}</Tag>
+                  <Tag tone={l.status === 'active' ? 'up' : l.status === 'stopped' ? 'down' : 'plain'}>{l.status === 'active' ? (l.outSince ? 'out of range' : 'in range') : l.status}</Tag>
+                  {l.since && (
+                    <span className="text-[13px] text-muted" title={fmtDateTime(l.since)}>
+                      since {timeAgo(l.since, now)} ago
+                    </span>
+                  )}
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-3 text-[13px] sm:grid-cols-4">
+                  <Fig label="Value" value={fmtUsd(l.valueUsd, { compact: false })} sub={`in ${fmtUsd(l.depositUsd, { compact: false })}`} />
+                  <Fig label="Fees" value={fmtUsd(l.feesUsd, { compact: false })} />
+                  <Fig label="Vs holding" value={<span className={tone(l.vsHoldUsd)}>{signedUsd(l.vsHoldUsd)}</span>} />
+                  <Fig label="In range" value={l.inRangePct === null ? '—' : `${l.inRangePct.toFixed(0)}%`} />
+                </div>
+                {l.why && <p className="mt-3 text-[13px] text-muted">{l.why}</p>}
+              </li>
+            ))}
+          </ul>
+        )}
+        {a.legs ? null : p ? (
           <div className="mt-4 rounded-xl border border-line p-4">
             <div className="flex flex-wrap items-center gap-2">
               <Link to={`/explore/${a.chain}/${p.poolId}`} className="font-medium underline underline-offset-2">

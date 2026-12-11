@@ -162,6 +162,8 @@ export interface Buyback {
   price: number
   positions: number
   tx: string
+  /** A paper buyback: nothing was bought or burned on chain. */
+  paper?: boolean
 }
 
 export type EventKind = 'enter' | 'create' | 'launch' | 'fill' | 'rebalance' | 'exit' | 'buyback' | 'reject'
@@ -229,8 +231,9 @@ export interface World {
   positionOrder: string[]
   buybacks: Buyback[]
   events: AgentEvent[]
-  /** picksUsd: the dollar picks' positions (server/agent/dollarPicks.ts), outside the wallet. */
-  treasury: { startUsd: number; idleUsd: number; picksUsd?: number; ratchetLpUsd?: number }
+  /** picksUsd: the dollar picks' positions (server/agent/dollarPicks.ts), outside the wallet.
+   *  ownLpUsd: Phase 1's live agent-managed own liquidity (server/ownlp/manager.ts), outside the wallet. */
+  treasury: { startUsd: number; idleUsd: number; picksUsd?: number; ratchetLpUsd?: number; ownLpUsd?: number }
   ratchet: { supply0: number; burned: number; price: number; L: number; history: { t: number; p: number; burned: number }[] }
   /** Fees earned per hour bucket (key: hour index since epoch). */
   feeHours: Record<number, number>
@@ -248,13 +251,63 @@ export interface World {
   seq: number
   /** Agent status from the server; absent until the first state arrives. */
   live?: LiveInfo
-  /** The prop AMM on each chain, as the server sends it; only its mode and its hook's coins are read here. */
-  /** parked: with quoting off (Phase 1), the coins kept in the hook for Phase 2. */
-  propamm?: { chain: string; mode?: string; inventory?: { totalUsd?: number } | null; parked?: { totalUsd?: number } | null }[]
+  /** The prop AMM on each chain, as the server sends it; only its mode and its hook's coins are read here.
+   *  parked: with quoting off (Phase 1), the coins kept in the hook for Phase 2. */
+  propamm?: { chain: string; mode?: string; inventory?: { totalUsd?: number } | null; parked?: { totalUsd?: number } | null; ownLp?: OwnLpView | null }[]
   /** What the multisig holds on each chain: coins sent to it before they go into the prop AMM. */
   multisig?: { chain: string; native: number; stable: number; usd: number | null; at: number }[]
   /** Ratchet Picks with no native coin in the pool, held in dollars, per chain. */
   dollarPicks?: DollarPicksView[]
+}
+
+/** One position of Phase 1, agent-managed own liquidity (server/ownlp/manager.ts). */
+export interface OwnLpRow {
+  id: string
+  entryId: string
+  pair: string
+  pool: string
+  venue: 'v3' | 'v4'
+  feePct: number
+  category: 'stock' | 'crypto' | 'ratchet'
+  /** Paper: marked on the pool's real price and fees, nothing sent. */
+  paper: boolean
+  status: 'active' | 'paused' | 'closed'
+  depositUsd: number
+  worthUsd: number
+  feesUsd: number
+  gasUsd: number
+  ilUsd: number
+  swapCostUsd: number
+  netVsHoldUsd: number
+  netUsd: number
+  perDay: { feesUsd: number; gasUsd: number; ilUsd: number; netUsd: number; netAprPct: number }
+  inRange: boolean | null
+  outSince: number | null
+  rangeLoUsd: number | null
+  rangeHiUsd: number | null
+  priceUsd: number | null
+  halfWidthPct: number | null
+  rebalances: number
+  openedAt: number
+  closedAt: number | null
+  why: string | null
+  tokenId: string | null
+  txs: string[]
+  log: { t: number; text: string; tx?: string }[]
+}
+
+export interface OwnLpView {
+  chain: string
+  mode: 'off' | 'paper' | 'live'
+  live: boolean
+  status: string
+  reason: string
+  error: string | null
+  startedAt: number
+  toBurnUsd: number
+  entries: { id: string; pair: string; pool: string; venue: string; feePct: number; capUsd: number; halfWidthPct: number; create: boolean; paperOnly: boolean; approved: boolean; approvedLive: boolean; note: string | null; waiting?: string | null }[]
+  alerts: { t: number; text: string }[]
+  positions: OwnLpRow[]
 }
 
 export interface DollarPickRow {
@@ -352,11 +405,11 @@ export function deployedUsd(w: World) {
 }
 
 export function treasuryValue(w: World) {
-  return w.treasury.idleUsd + (w.treasury.picksUsd ?? 0) + (w.treasury.ratchetLpUsd ?? 0) + deployedUsd(w)
+  return w.treasury.idleUsd + (w.treasury.picksUsd ?? 0) + (w.treasury.ratchetLpUsd ?? 0) + (w.treasury.ownLpUsd ?? 0) + deployedUsd(w)
 }
 
-/** The coins in the prop AMM hooks: the multisig's capital, kept apart from the agent's treasury. A live
- *  hook's inventory, and a hook whose quoting is off (Phase 1) with its coins parked in it. */
+/** The coins in the prop AMM hooks: the multisig's capital, kept apart from the agent's treasury. A
+ *  live hook's inventory, and a hook whose quoting is off (Phase 1) with its coins parked in it. */
 export function propAmmUsd(w: World) {
   let s = 0
   for (const p of w.propamm ?? []) {
@@ -364,6 +417,11 @@ export function propAmmUsd(w: World) {
     else if (p.mode === 'off') s += Number(p.parked?.totalUsd) || 0
   }
   return s
+}
+
+/** Phase 1's own-liquidity books on every chain that has one. */
+export function ownLpViews(w: World): OwnLpView[] {
+  return (w.propamm ?? []).map((p) => p.ownLp).filter((v): v is OwnLpView => !!v)
 }
 
 /** Coins sitting in the multisig (native coin and dollars), counted as soon as they land. */

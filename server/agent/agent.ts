@@ -1084,7 +1084,9 @@ export async function adminAction(action: string, args: { amount?: number; id?: 
   if (action === 'exit') {
     // Close one position and sell its tokens; the agent keeps running. Its pool is dropped, so the
     // agent does not walk back in.
-    const pos = activePositions().find((p) => p.id === args.id)
+    // the site shows ids with the chain in front (rh-p403); this chain's agent knows them as p403
+    const want = String(args.id ?? '').replace(/^[a-z]+-/, '')
+    const pos = activePositions().find((p) => p.id === want)
     if (!pos) throw new Error(`no open position "${args.id ?? ''}"; open: ${activePositions().map((p) => p.id).join(', ') || 'none'}`)
     for (let i = 0; agent.busy && i < 600; i++) await new Promise((r) => setTimeout(r, 250))
     if (agent.busy) throw new Error('the agent is busy; try again in a minute')

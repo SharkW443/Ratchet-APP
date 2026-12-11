@@ -2,8 +2,9 @@
 // artifacts (ABI + bytecode) to contracts/out/; --index or --propamm builds one of the two. With
 // --test it also builds the v4-core test routers the simulation tests use into contracts/out/test/
 // (not committed). --staking builds only contracts/RatchetStaking.sol, and with --test the mock
-// tokens of its simulation tests (contracts/test/StakingMocks.sol) instead of the routers.
-//   node contracts/compile.mjs [--index|--propamm|--staking] [--test]
+// tokens of its simulation tests (contracts/test/StakingMocks.sol) instead of the routers. --vault
+// builds only contracts/RatchetVault.sol, and with --test the routers and mock token its fork tests use.
+//   node contracts/compile.mjs [--index|--propamm|--staking|--vault] [--test]
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
@@ -62,7 +63,22 @@ function save(file, name, c, settings = SETTINGS) {
   console.log(`${name}: ${(c.evm.deployedBytecode.object.length / 2).toLocaleString()} bytes runtime → ${file.replace(root + '/', '')}`)
 }
 
-const only = process.argv.includes('--index') ? 'index' : process.argv.includes('--propamm') ? 'propamm' : process.argv.includes('--staking') ? 'staking' : null
+const only = process.argv.includes('--index') ? 'index' : process.argv.includes('--propamm') ? 'propamm' : process.argv.includes('--staking') ? 'staking' : process.argv.includes('--vault') ? 'vault' : null
+if (only === 'vault') {
+  const v = build({ 'RatchetVault.sol': { content: readFileSync(join(here, 'RatchetVault.sol'), 'utf8') } })
+  save(join(here, 'out/RatchetVault.json'), 'RatchetVault', v['RatchetVault.sol'].RatchetVault)
+  if (process.argv.includes('--test')) {
+    const tests = build({
+      'src/test/PoolSwapTest.sol': { content: readFileSync(join(v4, 'src/test/PoolSwapTest.sol'), 'utf8') },
+      'src/test/PoolModifyLiquidityTest.sol': { content: readFileSync(join(v4, 'src/test/PoolModifyLiquidityTest.sol'), 'utf8') },
+    })
+    save(join(here, 'out/test/PoolSwapTest.json'), 'PoolSwapTest', tests['src/test/PoolSwapTest.sol'].PoolSwapTest)
+    save(join(here, 'out/test/PoolModifyLiquidityTest.json'), 'PoolModifyLiquidityTest', tests['src/test/PoolModifyLiquidityTest.sol'].PoolModifyLiquidityTest)
+    const mocks = build({ 'test/StakingMocks.sol': { content: readFileSync(join(here, 'test/StakingMocks.sol'), 'utf8') } })
+    save(join(here, 'out/test/MockERC20.json'), 'MockERC20', mocks['test/StakingMocks.sol'].MockERC20)
+  }
+  process.exit(0)
+}
 if (only === 'staking') {
   const st = build({ 'RatchetStaking.sol': { content: readFileSync(join(here, 'RatchetStaking.sol'), 'utf8') } })
   save(join(here, 'out/RatchetStaking.json'), 'RatchetStaking', st['RatchetStaking.sol'].RatchetStaking)

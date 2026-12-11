@@ -151,9 +151,17 @@ interface Placed {
   gasWei: bigint
 }
 
+/** The stablecoin in the wallet that is another book's (the pool arbitrage's own), not to be spent here. */
+let reservedStable: () => bigint = () => 0n
+export function setReservedStable(read: () => bigint) {
+  reservedStable = read
+}
+
 export class DollarPicks {
   /** On wherever the agent provides to picks, except a chain whose pool arbitrage trades the same dollars. */
-  readonly enabled = CONFIG.dollarPicks && CONFIG.picks && !PROP.taker
+  /** Off beside a pool arbitrage that trades the whole wallet's stablecoin (Elysium); on beside one
+   *  with a book of its own, whose dollars it leaves alone (setReservedStable). */
+  readonly enabled = CONFIG.dollarPicks && CONFIG.picks && !(PROP.taker && !PROP.takerCapitalUsd)
   status: 'off' | 'watching' | 'working' = 'off'
   reason = ''
   error: string | null = null
@@ -357,7 +365,7 @@ export class DollarPicks {
     // the native coin set aside for the buyback and the dollars other positions keep beside their range are not free
     const nativeUsd = (Number(pos0(wei - BigInt(agent.s.feeEth))) / 1e18) * E
     const ownStable = this.active().reduce((s, p) => s + BigInt(p.spareStable), 0n)
-    const stableUsd = units(pos0(stableRaw - ownStable), f.stableDecimals)
+    const stableUsd = units(pos0(stableRaw - ownStable - reservedStable()), f.stableDecimals)
     const agentUsd = agent.s.positionOrder.map((id) => agent.s.positions[id]).filter((p) => p?.status === 'active').reduce((s, p) => s + p.depositedUsd, 0)
     const equityUsd = nativeUsd + stableUsd + this.valueUsd() + agentUsd
     const fund = funding({ native: NET.native, stableUsd, nativeUsd, equityUsd, keepNativePct: CONFIG.dollarKeepNativePct, gasUsd: CONFIG.gasReserveEth * E + 3, maxUsd: Math.min(CONFIG.dollarPickMaxUsd, CONFIG.maxPositionUsd), minUsd: DOLLAR.minUsd })

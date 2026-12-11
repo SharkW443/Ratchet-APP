@@ -22,6 +22,10 @@ const flag = (name: string, d: boolean) => {
   const v = (pick(name) || '').trim().toLowerCase()
   return v === '' ? d : ['1', 'true', 'yes', 'on'].includes(v)
 }
+function takerModeOf(v: string) {
+  const x = v.trim().toLowerCase()
+  return x === 'live' ? 'live' : x === 'watch' ? 'watch' : 'off'
+}
 
 export const PROP = {
   /** off: nothing runs. shadow: quotes are computed and fills simulated against the chain's real
@@ -38,8 +42,27 @@ export const PROP = {
    *  Uniswap's Universal Router, to prove the path a trader takes. 0 turns it off; at most $5. */
   testTradeUsd: Math.min(5, num('PROPAMM_TEST_TRADE_USD', 1)),
   /** Pool arbitrage (taker.ts): trades the public v3 pool back toward fair after swaps push it away.
-   *  On by default on Elysium, where gaps last seconds; off on Robinhood Chain, where bots close them. */
-  taker: CONFIG.live && (pick('PROPAMM_TAKER') || (rh ? 'off' : 'live')).toLowerCase() === 'live',
+   *  live on Elysium, where gaps last seconds. On Robinhood Chain it starts in watch: it reads the
+   *  pool and Binance as it would live and only records what it would have traded, then goes live by
+   *  itself once that record passes (takerWatchMin, takerWatchMinFills). Runs only when the agent is live. */
+  takerMode: (CONFIG.live ? takerModeOf(pick('PROPAMM_TAKER') || (rh ? 'watch' : 'live')) : 'off') as 'off' | 'watch' | 'live',
+  taker: CONFIG.live && takerModeOf(pick('PROPAMM_TAKER') || (rh ? 'watch' : 'live')) !== 'off',
+  /** Minutes of watching before it may go live, and trades that would have filled by then. */
+  takerWatchMin: num('PROPAMM_TAKER_WATCH_MIN', 60),
+  takerWatchMinFills: num('PROPAMM_TAKER_WATCH_MIN_FILLS', 5),
+  /** Watch: milliseconds from seeing a gap to the trade landing on chain, when it checks again. */
+  takerWatchLatencyMs: num('PROPAMM_TAKER_WATCH_LATENCY_MS', 700),
+  /** Go live by itself when the watch record passes. */
+  takerAutoLive: flag('PROPAMM_TAKER_AUTO_LIVE', true),
+  /** Dollars of the treasury's native coin the taker turns into its own book (half wrapped, half
+   *  changed into the stablecoin), kept apart from the agent's coins and the dollar picks. 0: the
+   *  whole wrapped coin and stablecoin in the wallet are its book (Elysium, where nothing else uses them). */
+  takerCapitalUsd: num('PROPAMM_TAKER_CAPITAL_USD', rh ? 60 : 0),
+  /** Fee tier of a busier pool whose price joins the basis to Binance (0: none). */
+  takerBasisFee: num('PROPAMM_TAKER_BASIS_FEE', rh ? 100 : 0),
+  /** Check each trade with a call before sending it. Saves a reverted trade's gas, costs time; off
+   *  where gas is tiny and gaps close fast. */
+  takerPrecheck: flag('PROPAMM_TAKER_PRECHECK', !rh),
   takerPoolFee: num('PROPAMM_TAKER_POOL_FEE', 500),
   /** Trade once the pool is this far past its fee from fair. */
   takerEdgeBps: num('PROPAMM_TAKER_EDGE_BPS', 5),

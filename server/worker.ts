@@ -1,7 +1,7 @@
 // One agent per chain, run as a child of the web server (server/hub.ts) with CHAIN set.
 // It sends its dashboard state after every tick and runs admin actions it is sent.
 import { adminAction, agent, setOtherEquity, setOtherNfts, setPicks, setPropBooks, startAgent, stopAgent } from './agent/agent.ts'
-import { DollarPicks } from './agent/dollarPicks.ts'
+import { DollarPicks, setReservedStable } from './agent/dollarPicks.ts'
 import type { PickFeed } from './agent/pickFeed.ts'
 import type { PropBook } from './agent/propProfit.ts'
 import { buildWorld, setWalletTokens } from './agent/view.ts'
@@ -12,6 +12,7 @@ import { PropAmm } from './propamm/quoter.ts'
 import { NET, erc20Abi, pub, treasury } from './agent/chain.ts'
 import { SAFE_ADDRESS } from '../src/lib/safe.ts'
 import { Taker } from './propamm/taker.ts'
+import { PROP } from './propamm/config.ts'
 
 type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'picks'; picks: PickFeed[]; raw?: unknown[] } | { type: 'shutdown' }
 
@@ -26,6 +27,7 @@ const taker = new Taker(() => amm)
 // Ratchet Picks with no native coin in the pool (SPY/USDG), held with the treasury's dollars.
 const dollars = new DollarPicks()
 setOtherNfts(() => dollars.nftIds())
+setReservedStable(() => taker.reservedStable())
 // the wallet's wrapped coin and dollars, read every 20 s below, and the dollar picks: new-pool
 // positions are sized on the whole treasury
 let wallet = { wrapped: 0, stable: 0 }
@@ -117,12 +119,26 @@ process.on('message', (m: Msg) => {
   }
   if (m?.type !== 'admin') return
   const args = m.args ?? {}
-  const run = m.action === 'stopAll' ? stopAll() : m.action.startsWith('dollar') ? dollarAdmin(m.action, args) : m.action.startsWith('propamm') ? propammAdmin(amm, m.action, args) : m.action.startsWith('index') ? indexAdmin(m.action, args) : m.action.startsWith('safe') ? safeAdmin(amm, m.action, args) : adminAction(m.action, args as { amount?: number; id?: string })
+  const run = m.action === 'stopAll' ? stopAll() : m.action.startsWith('dollar') ? dollarAdmin(m.action, args) : m.action.startsWith('taker') ? takerAdmin(m.action, args) : m.action.startsWith('propamm') ? propammAdmin(amm, m.action, args) : m.action.startsWith('index') ? indexAdmin(m.action, args) : m.action.startsWith('safe') ? safeAdmin(amm, m.action, args) : adminAction(m.action, args as { amount?: number; id?: string })
   run.then(
     (value) => process.send?.({ type: 'result', id: m.id, ok: true, value }),
     (e: Error) => process.send?.({ type: 'result', id: m.id, ok: false, error: e.message }),
   )
 })
+
+/** The pool arbitrage. takerStatus: its view. takerWatch / takerOff: the brakes (watch only, or
+ *  nothing), kept across restarts. takerLive: trade for real now, without waiting for the watch record
+ *  (an owner action: needs "send": true and ADMIN_OWNER_ACTIONS=on; without them, the plan). */
+async function takerAdmin(action: string, args: Record<string, unknown>) {
+  if (action === 'takerStatus') return taker.view() ?? { status: 'off', reason: 'the pool arbitrage is off on this chain' }
+  if (action === 'takerWatch') return taker.setMode('watch', 'an owner switched it to watch only', false)
+  if (action === 'takerOff') return taker.setMode('off', 'an owner switched it off', false)
+  if (action === 'takerLive') {
+    if (args.send !== true) return { sent: false, plan: `trade for real now${taker.allocated ? `, on a book of its own of up to $${PROP.takerCapitalUsd} made from the treasury's native coin` : ''}`, note: 'pass "send": true to switch' }
+    return taker.setMode('live', 'an owner switched it on', false)
+  }
+  throw new Error(`unknown action ${action}`)
+}
 
 /** dollarStatus: the dollar picks' book. dollarExit {id}: take one out (its id, or its pair). */
 async function dollarAdmin(action: string, args: Record<string, unknown>) {

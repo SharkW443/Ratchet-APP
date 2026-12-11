@@ -115,6 +115,7 @@ The main agent only takes pools against the chain's gas coin. Some of the best p
 - **Re-centring.** When the replay's range has a rule, after that many seconds out of range. When it is never rebalanced, after an hour out of range and only if the range is at least a day old.
 - **Exit.** When the pick's replay turns to `avoid`, when the position is worth 10% less than the dollars put in, or when an owner asks (`dollarExit`). The position is burned with minimums 1% under the live price, and the token is sold back into dollars. A token left in the wallet above what the treasury held before is sold again later, with a pause after each failure.
 - **The burn.** Fees earned count as profit and go to the burn like the agent's own.
+- **Beside the pool arbitrage.** Where the arbitrage trades the wallet's whole stablecoin (Elysium) the dollar picks are off. Where it has a book of its own (Robinhood Chain) they run beside it and leave its dollars alone.
 - **Storage.** The book is `dollar-picks.json` in the chain's data folder. A position whose mint was sent but not confirmed is found again after a restart from the treasury's NFTs.
 
 `npm run dollar-rehearsal` runs it on a fork of Robinhood Chain with a test key: entry from dollars and the gas coin, a $30,000 push out of range and the re-centre, the exit when the pick turns to `avoid`, a new entry, and an owner's exit.

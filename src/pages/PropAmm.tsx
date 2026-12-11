@@ -77,10 +77,37 @@ interface TakerTrade {
   gasUsd: number
   tx: string
 }
+interface WatchTradeView {
+  t: number
+  side: 'buy' | 'sell'
+  usd: number
+  devBps: number
+  landedDevBps: number
+  filled: boolean
+  netUsd: number
+}
 interface TakerView {
   status: 'off' | 'starting' | 'setting up' | 'watching' | 'halted'
   reason: string
   error: string | null
+  /** watch: it records what it would trade and sends nothing; it goes live once that record passes. */
+  mode?: 'off' | 'watch' | 'live'
+  auto?: boolean
+  /** A book of its own made from the native coin; 0 = the wallet's wrapped coin and stablecoin. */
+  capitalUsd?: number
+  watch?: {
+    startedAt: number
+    seen: number
+    fills: number
+    reverts: number
+    netUsd: number
+    volumeUsd: number
+    latencyMs: number
+    minMinutes: number
+    minFills: number
+    verdict: { live: boolean; why: string }
+    recent: WatchTradeView[]
+  } | null
   pool: { address: string; feeBps: number } | null
   edgeBps: number
   maxTradeUsd: number
@@ -157,6 +184,7 @@ function usePropAmm() {
 const fine = (x: number) => (Math.abs(x) < 1 ? `$${Math.abs(x).toFixed(3)}` : fmtUsd(x))
 const bps = (x: number) => `${x >= 0 ? '' : '−'}${Math.abs(x).toFixed(1)} bp`
 const price = (p: number) => (p >= 100 ? fmtPrice(p) : `$${p.toFixed(3)}`)
+const signedFine = (x: number) => `${x >= 0 ? '+' : '−'}${fine(Math.abs(x))}`
 
 export function PropAmm() {
   const { data, failed } = usePropAmm()
@@ -348,18 +376,43 @@ function Readiness({ items, live }: { items?: View['readiness']; live: boolean }
 
 /** Pool arbitrage: the treasury trades the chain's v3 pool back toward fair when a swap leaves it too far. */
 function TakerPanel({ t, chain, native, now, ops }: { t: TakerView; chain: ChainId; native: string; now: number; ops: boolean }) {
-  const tone = t.status === 'watching' ? 'up' : t.status === 'halted' ? 'down' : 'plain'
+  const watchOnly = t.mode === 'watch'
+  const tone = watchOnly ? 'accent' : t.status === 'watching' ? 'up' : t.status === 'halted' ? 'down' : 'plain'
   const band = (t.pool?.feeBps ?? 0) + t.edgeBps
+  const w = t.watch
   return (
     <div className="border-t border-line">
       <div className="flex flex-wrap items-center gap-3 px-5 pb-3 pt-4">
         <p className="label">Pool arbitrage</p>
-        <Tag tone={tone}>{t.status === 'halted' ? 'Stopped' : t.status}</Tag>
+        <Tag tone={tone}>{t.mode === 'off' ? 'Off' : watchOnly ? 'Watch only' : t.status === 'halted' ? 'Stopped' : t.status}</Tag>
         {t.reason && <span className={`text-[13px] ${t.status === 'halted' ? 'text-down' : 'text-muted'}`}>{t.reason}</span>}
       </div>
       <p className="px-5 pb-4 text-[13px] leading-relaxed text-muted">
         The treasury trades the {t.pool ? `${(t.pool.feeBps / 100).toFixed(2)}%` : ''} {native} pool back toward fair whenever a swap leaves it more than {band} bp away (the pool's fee plus {t.edgeBps} bp), at most {fmtUsd(t.maxTradeUsd)} a trade. Each trade carries a minimum output that keeps it above fair after gas, so a gap that closed first only reverts. It stops {fmtUsd(t.maxLossUsd)} down against holding.
+        {(t.capitalUsd ?? 0) > 0 && ` Here it trades a book of its own of up to ${fmtUsd(t.capitalUsd!)}, made once from the treasury's ${native} (half wrapped, half in dollars) and counted apart from the agent's coins and the dollar picks.`}
       </p>
+      {w && (
+        <div className="px-5 pb-4">
+          <p className="text-[13px] leading-relaxed text-muted">
+            {watchOnly ? 'Watching first, nothing sent. ' : 'It watched first. '}For every gap it works out the trade it would send, then reads the pool again {(w.latencyMs / 1000).toFixed(1)} s later, when that trade would have landed: if the gap had closed, the trade would have reverted. {t.auto || !watchOnly ? `It goes live by itself after ${w.minMinutes} minutes once at least ${w.minFills} trades would have filled, no more reverted than filled, and they made money after gas.` : 'An owner keeps it in watch.'}
+          </p>
+          <div className="mt-3 grid grid-cols-2 gap-px border border-line bg-line md:grid-cols-4">
+            <Metric label="Would have filled" value={<span className="num">{w.fills}</span>} sub={`of ${w.seen} gaps · ${fmtUsd(w.volumeUsd)}`} />
+            <Metric label="Would have reverted" value={<span className="num">{w.reverts}</span>} sub="The gap closed first" />
+            <Metric label="After gas" value={<Signed value={w.netUsd} f={fine} />} sub={`in ${Math.max(1, Math.round((now - w.startedAt) / 60_000))} minutes`} />
+            <Metric label="Goes live" value={<span>{w.verdict.live || !watchOnly ? 'Yes' : 'Not yet'}</span>} sub={watchOnly ? w.verdict.why : 'It trades for real'} />
+          </div>
+          {watchOnly && w.recent.length > 0 && (
+            <ul className="mt-3 space-y-1 text-[12.5px] text-muted">
+              {w.recent.slice(0, 6).map((x, k) => (
+                <li key={`${x.t}-${k}`}>
+                  {timeAgo(x.t, now)} · would {x.side === 'buy' ? 'buy' : 'sell'} {fmtUsd(x.usd, { compact: false })} at {x.devBps.toFixed(1)} bp from fair · {x.filled ? <span className="text-up">fills, {signedFine(x.netUsd)}</span> : <span>gap closed ({x.landedDevBps.toFixed(1)} bp), reverts</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-px border-y border-line bg-line md:grid-cols-4">
         <Metric label="Profit vs holding" value={<Signed value={t.pnlUsd} f={fine} />} sub={t.trades ? `${t.perDay.pnlUsd >= 0 ? '+' : '−'}${fmtUsd(Math.abs(t.perDay.pnlUsd))} a day at this pace` : 'No trades yet'} hint="Wrapped coin and stablecoin now minus at the start, both at today's fair price, minus gas. Moves with the price while the inventory is lopsided." />
         <Metric label="Trades" value={<span className="num">{t.trades.toLocaleString('en-US')}</span>} sub={`${fmtUsd(t.volumeUsd)}${t.reverts ? ` · ${t.reverts} reverted` : ''}`} />

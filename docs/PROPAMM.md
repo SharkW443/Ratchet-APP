@@ -25,7 +25,7 @@ In live mode with no hook, the server deploys and funds one by itself, once, as 
 - **Test trades.** Once live, once per hook, the treasury buys about $1 from the hook's ask and sells about $1 to its bid through Uniswap's Universal Router: the path a real trader takes. If the treasury has no stablecoin, it first swaps about $1.25 of the gas coin for some in the chain's public v4 pool. The spread it pays lands in the hook, so only gas is spent (cents). Each side waits for a fresh quote that has at least 30 s left. The fills show as "test" on the dashboard, and the "Going live" list shows the transactions. The results are saved with the book, so a deploy that keeps the storage volume does not trade again; a new hook or lost storage runs them once more. `PROPAMM_TEST_TRADE_USD=0` turns them off; `propammTestTrade` with `side` (`buy` or `sell`) and `usd` (at most 5) runs one by hand.
 - **Switch.** The quoter restarts live on its own once the hook is funded. `PROPAMM_AUTO_DEPLOY=false` turns this off and leaves the manual steps below.
 
-## Pool arbitrage (Elysium)
+## Pool arbitrage (Elysium, Robinhood Chain)
 
 The hook has had no outside fills: the routers do not find it. Meanwhile ordinary swaps push Elysium's public pools away from Binance's price, and nobody pushes them back for seconds. So on Elysium the treasury trades the public pool instead.
 
@@ -35,7 +35,12 @@ The hook has had no outside fills: the routers do not find it. Meanwhile ordinar
 - **Inventory.** On its first start it moves the hook's coins back to the treasury (`PROPAMM_TAKER_USE_HOOK`). On that first start only, it wraps the HYPE above the gas reserve plus $2; HYPE sent to the treasury later is left for the LP agent. It lets the router spend wrapped HYPE and USDC through Permit2. The prop AMM then halts with no inventory; it is not refilled.
 - **Stops.** It stops `PROPAMM_TAKER_MAX_LOSS_USD` ($1.50) down against holding the starting coins, gas included. It also stops after three reverts in a row (for 5 minutes), without a fresh Binance price, and when the pool is more than 3% from Binance.
 - **Backtest.** 4-hour windows, December 2026: about $1.5–3 a day on $25, and $10–18 a day on $250. Gaps up and down were equally common.
-- **Robinhood Chain.** It is off there: bots close every gap within a second.
+- **Robinhood Chain.** Bots keep the 0.01% ETH/USDG pool within about 1 bp of Binance, so it trades the 0.05% v3 pool, which trails Binance by about a second. A 6-hour replay on exact block times (December 2026) found about 13 gaps an hour still open 0.7 s after they appeared: before any discount, about $4.5 a day on $25 trades. Live results on Elysium came to about a third of its replay, so expect about $1–2 a day. Gas is about $0.006 a trade.
+  - **Watch first.** It starts in watch (`PROPAMM_TAKER=watch`): it reads the pool and Binance as it would live and, for each gap, works out the trade it would send and reads the pool again `PROPAMM_TAKER_WATCH_LATENCY_MS` (700 ms) later, when that trade would have landed. If the trade's minimum output would no longer be met, it counts as a revert. Nothing is sent.
+  - **Going live by itself.** After `PROPAMM_TAKER_WATCH_MIN` (60) minutes it goes live once at least `PROPAMM_TAKER_WATCH_MIN_FILLS` (5) trades would have filled, no more reverted than filled, and the fills made money after gas (`PROPAMM_TAKER_AUTO_LIVE`, on).
+  - **Its own book.** On its first live start it wraps `PROPAMM_TAKER_CAPITAL_USD` ($60) of the treasury's ETH, never more than what is free above the gas reserve, the ETH set aside for the burn and $3, and changes half into USDG through the same pool. It trades only that book and counts it apart, so the agent's ETH and the dollar picks' USDG in the same wallet are never traded or counted as its profit. The dollar picks leave its USDG alone.
+  - **It checks with no call before sending** (`PROPAMM_TAKER_PRECHECK`, off there): gas is tiny and gaps close fast, and the minimum output still makes a late trade revert.
+  - **Brakes.** Admin `takerWatch` (back to watch, and it stays there) and `takerOff`, both kept across restarts; `stopAll` stops it too. `takerLive` switches it on without waiting for the record; it is an owner action. `takerStatus` shows its view. Run `npm run taker-rehearsal` against a fork to see the whole path.
 - **Dashboard.** The Elysium panel's "Pool arbitrage" block shows the pool against fair, the trades with their edge over fair, gas, and the result against holding.
 
 ## Choosing the next pools (scouts)
@@ -158,7 +163,14 @@ Stopping:
 | `PROPAMM_MAX_LOSS_USD` | 25 | Stop after losing this much in 24 h, gas included. |
 | `PROPAMM_MAX_LOSS_PCT` | 10 | …or this share of the book, if less (never under $1). |
 | `PROPAMM_MAX_DEVIATION_PCT` | 1.5 | Stop when Binance and the chain's pools disagree by more. |
-| `PROPAMM_TAKER` | `live` Elysium · `off` Robinhood | Pool arbitrage on or off. |
+| `PROPAMM_TAKER` | `live` Elysium · `watch` Robinhood | Pool arbitrage: `live`, `watch` (records what it would trade, sends nothing, goes live once the record passes) or `off`. |
+| `PROPAMM_TAKER_WATCH_MIN` | 60 | Minutes of watching before it may go live. |
+| `PROPAMM_TAKER_WATCH_MIN_FILLS` | 5 | Trades that must have filled in watch before it goes live. |
+| `PROPAMM_TAKER_WATCH_LATENCY_MS` | 700 | In watch, how long after a gap the pool is read again, as the trade would land. |
+| `PROPAMM_TAKER_AUTO_LIVE` | `true` | Go live by itself once the watch record passes. |
+| `PROPAMM_TAKER_CAPITAL_USD` | 0 Elysium · 60 Robinhood | A book of its own made from the native coin; 0 trades the wallet's whole wrapped coin and stablecoin. |
+| `PROPAMM_TAKER_BASIS_FEE` | 0 Elysium · 100 Robinhood | Fee tier of a busier pool whose price joins the basis to Binance. |
+| `PROPAMM_TAKER_PRECHECK` | `true` Elysium · `false` Robinhood | Check each trade with a call before sending it. |
 | `PROPAMM_TAKER_POOL_FEE` | 500 | Fee tier of the v3 pool it trades (500 = 0.05%). |
 | `PROPAMM_TAKER_EDGE_BPS` | 5 | Trade when the pool is further from fair than its fee plus this. |
 | `PROPAMM_TAKER_MAX_TRADE_USD` | 25 | Most dollars a trade. |

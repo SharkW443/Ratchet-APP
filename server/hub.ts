@@ -192,6 +192,7 @@ export async function adminAction(action: string, chain?: string, args: Record<s
   if ((action === 'feesSent' || action === 'feesArrived') && !chain) throw new Error('name the chain for fee transfers')
   if (action.startsWith('propamm') && action !== 'propammStatus' && !chain) throw new Error('name the chain for prop AMM actions')
   if (action.startsWith('index') && !chain) throw new Error('name the chain for index launchpad actions')
+  if (action.startsWith('taker') && action !== 'takerStatus' && !chain) throw new Error('name the chain for pool arbitrage actions')
   if (action.startsWith('safe') && action !== 'safeStatus' && !chain) throw new Error('name the chain for multisig actions')
   if (action === 'safeExec') {
     // the agent gets the stored proposal with the owners' approvals; it checks them again on chain

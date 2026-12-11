@@ -20,6 +20,7 @@ import { assign, buildTrades, replayBook, verdictOf, type BookOpts, type PairVie
 import { DOLLAR, dollarExitReason, dollarWanted, funding, recentreDue, tokenShare, tokenUsd } from './agent/dollarRules.ts'
 import { slimPick, toDollarFeed, toFeed, type DollarFeed } from './agent/pickFeed.ts'
 import { pickTicks } from './agent/trader.ts'
+import { bookFunding, planTrade, swapOut, watchVerdict } from './propamm/takerRules.ts'
 
 let passed = 0
 let failed = 0
@@ -212,6 +213,31 @@ check('at the position count limit: nothing', capacityFor({ ...cap, openPosition
   check('new pool: 10% under the minimum means no entry', tiny.size === 0 && /under the \$20 minimum/.test(tiny.why ?? ''))
   check('new pool on a big treasury: the dollar caps still bind', capacityFor({ ...cap, kind: 'newPool', equityUsd: 100_000 }).size === 200)
   check('a pick is not held to the new-pool caps', capacityFor({ ...small, kind: 'pick', wanted: 250 }).size === Math.min(250, 180 - 180 * 0.15))
+}
+
+// ---------------------------------------------------------------- pool arbitrage (taker)
+{
+  // ETH at $1,450 in a USDG pool (6 decimals), about $1,000 of depth per 10 bp; fee 0.05%, edge 5 bp
+  const fair = 1450
+  const sAt = (px: number) => Math.sqrt((px * 1e6) / 1e18)
+  const L = 5e16
+  const base = { L, fair, fee: 0.0005, edge: 0.0005, native: 1e18, stable: 1_000e6, maxUsd: 25, gasUsd: 0.006, stableDec: 6 }
+  const sell = planTrade({ ...base, side: 'sell', s0: sAt(fair * 1.0015) })
+  check('taker: a pool 15 bp over fair is sold into, up to the trade cap', !!sell && Math.abs(sell.inUsd - 25) < 0.01 && sell.expected > 0, sell ? `$${sell.inUsd.toFixed(2)} in, +$${sell.expected.toFixed(4)}` : 'no trade')
+  check('taker: its floor keeps it at fair after gas, and it fills on the state it saw', !!sell && Math.abs(sell.minOut - (sell.inUsd + base.gasUsd) * 1e6) < 1 && swapOut('sell', sell.amountIn, sAt(fair * 1.0015), L, base.fee) >= sell.minOut)
+  check('taker: if the gap closed before it landed, the floor makes it revert', !!sell && swapOut('sell', sell.amountIn, sAt(fair * 1.0003), L, base.fee) < sell.minOut)
+  check('taker: inside fee + edge it does nothing', planTrade({ ...base, side: 'sell', s0: sAt(fair * 1.0008) }) === null && planTrade({ ...base, side: 'buy', s0: sAt(fair * 0.9992) }) === null)
+  const buy = planTrade({ ...base, side: 'buy', s0: sAt(fair * 0.998), stable: 12e6 })
+  check('taker: a pool under fair is bought from, within the dollars it holds', !!buy && Math.abs(buy.inUsd - 12) < 1e-6 && buy.expected > 0)
+  const t0 = 1_000_000
+  const rec = (x: Partial<{ fills: number; reverts: number; netUsd: number }>) => ({ startedAt: t0, fills: 8, reverts: 3, netUsd: 0.12, ...x })
+  const at = (min: number) => t0 + min * 60_000
+  check('taker watch: not before its time', !watchVerdict(rec({}), at(59), 60, 5).live)
+  check('taker watch: passes with enough fills, more fills than reverts and a profit', watchVerdict(rec({}), at(61), 60, 5).live)
+  check('taker watch: too few fills stay in watch', !watchVerdict(rec({ fills: 4 }), at(120), 60, 5).live)
+  check('taker watch: more reverts than fills stay in watch', !watchVerdict(rec({ reverts: 9 }), at(120), 60, 5).live)
+  check('taker watch: no profit after gas stays in watch', !watchVerdict(rec({ netUsd: -0.01 }), at(120), 60, 5).live)
+  check('taker book: its capital, within the free coin, at least $10', bookFunding(60, 97) === 60 && bookFunding(60, 40) === 40 && bookFunding(60, 9) === null)
 }
 
 // ---------------------------------------------------------------- exits

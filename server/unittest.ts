@@ -396,6 +396,8 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
   check('withdraw: any move within 2% either way passes the minimums', pays(0.02) && pays(-0.0196) && pays(0.005) && pays(-0.005))
   check('withdraw: a 4% move fails them (a sandwich)', !pays(0.04) && !pays(-0.04))
   check('withdraw: the minimums sit under what the range holds now', m0 < 1e18 * u0 && m1 < 1e18 * u1 && m0 > 0.9 * 1e18 * u0 && m1 > 0.9 * 1e18 * u1)
+}
+
 // ---------------------------------------------------------------- Phase 1: agent-managed own liquidity (server/ownlp/rules.ts)
 
 {

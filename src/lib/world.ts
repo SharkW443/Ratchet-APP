@@ -253,11 +253,24 @@ export interface World {
   live?: LiveInfo
   /** The prop AMM on each chain, as the server sends it; only its mode and its hook's coins are read here.
    *  parked: with quoting off (Phase 1), the coins kept in the hook for Phase 2. */
-  propamm?: { chain: string; mode?: string; inventory?: { totalUsd?: number } | null; parked?: { totalUsd?: number } | null; ownLp?: OwnLpView | null }[]
+  propamm?: { chain: string; mode?: string; inventory?: { totalUsd?: number } | null; parked?: { totalUsd?: number } | null; ownLp?: OwnLpView | null; ratchetLp?: RatchetLpFees | null }[]
   /** What the multisig holds on each chain: coins sent to it before they go into the prop AMM. */
   multisig?: { chain: string; native: number; stable: number; usd: number | null; at: number }[]
   /** Ratchet Picks with no native coin in the pool, held in dollars, per chain. */
   dollarPicks?: DollarPicksView[]
+}
+
+/** The fee figures of the treasury's market making in $RATCHET's own pool (server/propamm/ratchetLp.ts). */
+export interface RatchetLpFees {
+  /** Every fee it earned, collected or not: the $RATCHET half (burned as it comes) and the ETH half. */
+  feesUsd?: number
+  /** The ETH half of the collected fees, in dollars. */
+  feesEthUsd?: number
+  /** ETH fees already set aside for the burn, when the server reports it. */
+  toBurnUsd?: number
+  /** ETH fees collected and not yet set aside, when the server reports it. */
+  ethFeesWaitingUsd?: number
+  position?: { status?: string; owedUsd?: number } | null
 }
 
 /** One position of Phase 1, agent-managed own liquidity (server/ownlp/manager.ts). */
@@ -441,6 +454,46 @@ export function feesSince(w: World, since: number) {
 export function totalFees(w: World) {
   let s = 0
   for (const k in w.feeHours) s += w.feeHours[k]
+  return s
+}
+
+const n = (x: unknown) => (Number.isFinite(Number(x)) ? Number(x) : 0)
+
+/** Every fee the treasury's real pool positions have earned, collected or not: the agent's positions,
+ *  the market making in $RATCHET's own pool, the dollar picks and live own liquidity. Paper is left
+ *  out. Each book refreshes its fees on its own loop (15 to 60 seconds), so a fee shows here within
+ *  about a minute of the swap that paid it. A new kind of position belongs here too. */
+export function feesEarned(w: World) {
+  let s = 0
+  for (const id of w.positionOrder) {
+    const p = w.positions[id]
+    if (!p.paper) s += n(p.feesUsd)
+  }
+  for (const m of w.propamm ?? []) s += n(m.ratchetLp?.feesUsd)
+  for (const d of w.dollarPicks ?? []) s += n(d.feesUsd)
+  for (const o of ownLpViews(w)) for (const p of o.positions) if (!p.paper) s += n(p.feesUsd)
+  return s
+}
+
+/** The part of feesEarned that is not burned yet: the fee vaults on every chain, fees still in the
+ *  pools, the market making's ETH fees not yet set aside, and what the dollar picks and live own
+ *  liquidity have not given to the burn yet. */
+export function feesWaiting(w: World) {
+  let s = 0
+  const chains = w.live?.chains ?? (w.live ? [w.live] : [])
+  for (const c of chains) s += n(c.feeVaultUsd)
+  for (const id of w.positionOrder) {
+    const p = w.positions[id]
+    if (!p.paper && p.status === 'active') s += n(p.pendingUsd)
+  }
+  for (const m of w.propamm ?? []) {
+    const r = m.ratchetLp
+    if (!r) continue
+    if (r.position?.status === 'active') s += n(r.position.owedUsd)
+    s += r.ethFeesWaitingUsd !== undefined ? n(r.ethFeesWaitingUsd) : Math.max(0, n(r.feesEthUsd) - n(r.toBurnUsd))
+  }
+  for (const d of w.dollarPicks ?? []) s += Math.max(0, n(d.feesUsd) - n(d.toBurnUsd))
+  for (const o of ownLpViews(w)) s += Math.max(0, o.positions.reduce((a, p) => a + (p.paper ? 0 : n(p.feesUsd)), 0) - n(o.toBurnUsd))
   return s
 }
 

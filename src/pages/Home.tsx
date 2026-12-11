@@ -9,7 +9,7 @@ import { fmtBurned, fmtNum, fmtPct, fmtUsd, timeAgo } from '../lib/format'
 import { POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
 import { OpensIn } from '../components/Countdown'
-import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, multisigUsd, ownLpViews, pendingFees, positionPnl, propAmmUsd, totalFees, treasuryValue, type Position, type World } from '../lib/world'
+import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, multisigUsd, feesEarned, feesWaiting, ownLpViews, positionPnl, propAmmUsd, totalFees, treasuryValue, type Position, type World } from '../lib/world'
 
 const STEPS = [
   { title: 'Watch', text: 'It sees every new token pool on Robinhood Chain and Elysium the moment it opens.' },
@@ -102,7 +102,8 @@ function buybackState(w: World, nextMs: number) {
 export function Home() {
   const { w, v } = useWorld()
   const now = w.now
-  const pending = pendingFees(w) + (w.live?.feeVaultUsd ?? 0)
+  const pending = feesWaiting(w)
+  const earned = feesEarned(w)
   const ratchetLive = Boolean(w.live?.ratchetAddress)
   const nextBuyback = Math.max(0, w.lastCollect + POLICY.collectEveryHours * HOUR - now)
   const treasury = treasuryValue(w)
@@ -166,7 +167,7 @@ export function Home() {
             <HorizonStat label="Treasury" value={fmtUsd(project)} sub={project > treasury ? split : undefined} />
             <HorizonStat label="Pools checked" value={fmtNum(w.candidates, 0)} />
             <HorizonStat label={`$${TOKEN} burned`} value={fmtBurned(w.ratchet.burned, 0)} />
-            <HorizonStat label="Fees for the burn" value={fmtUsd(pending)} accent />
+            <HorizonStat label="Fees earned" value={fmtUsd(earned)} sub={`${fmtUsd(pending, { compact: false })} waiting to burn`} accent />
           </div>
         </div>
       </section>

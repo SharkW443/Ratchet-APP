@@ -197,6 +197,22 @@ export function PropAmm() {
   )
 }
 
+/** Time to the next quote, ticking each second between the page's 2 s refreshes. Times are the server's. */
+function NextQuote({ at, now }: { at: number; now: number }) {
+  const [, tick] = useState(0)
+  const offset = useMemo(() => now - Date.now(), [now])
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 1000)
+    return () => clearInterval(t)
+  }, [])
+  const s = Math.max(0, Math.ceil((at - (Date.now() + offset)) / 1000))
+  return (
+    <span className="font-mono text-[12px] tabular-nums text-muted" title="Quotes are spaced out to keep the gas cost low.">
+      {s > 0 ? `Next quote in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : 'Posting a quote'}
+    </span>
+  )
+}
+
 function ChainPanel({ v, now, ops }: { v: View; now: number; ops: boolean }) {
   const statusTone = v.status === 'quoting' ? 'up' : v.status === 'halted' ? 'down' : 'plain'
   const q = v.quote
@@ -226,7 +242,8 @@ function ChainPanel({ v, now, ops }: { v: View; now: number; ops: boolean }) {
           </Tag>
           <Tag tone={statusTone}>{v.status === 'halted' ? 'Stopped' : v.status}</Tag>
           {ops && v.reason && <span className="text-[13px] text-down">{v.reason}</span>}
-          {(!ops || !v.reason) && v.pacing && <span className="text-[13px] text-muted">{v.pacing}</span>}
+          {/* visitors see a countdown; the operator's view keeps the full pacing sentence */}
+          {ops ? !v.reason && v.pacing && <span className="text-[13px] text-muted">{v.pacing}</span> : v.status === 'quoting' && v.nextQuoteAt && <NextQuote at={v.nextQuoteAt} now={now} />}
         </div>
         <span className="font-mono text-[11px] uppercase tracking-[0.08em] text-dim">
           {v.native}/USD · running {hours < 1 ? `${Math.round(hours * 60)} min` : `${hours.toFixed(1)} h`}

@@ -184,6 +184,13 @@ Elysium fees are paid in HYPE and $RATCHET trades on Robinhood Chain, so they cr
 
 Each step is logged in the decision feed.
 
+The server can do step 1 to 3 itself through [Relay](https://relay.link): `bridgeFees` quotes a native HYPE-to-ETH transfer from the Elysium treasury to the Robinhood Chain treasury (both hard-coded; a quote that pays anyone else, sends another amount, needs more than one deposit or loses more than 10% is refused) and takes the amount out of the fee vault once it is sent. Without `"send": true` it only quotes and simulates. Step 4 stays as above, with the amount that arrived. To burn the vault now instead of waiting for the next buyback window and the 0.002 ETH minimum, use `buybackNow`; the spike check, the 1% impact limit and the slippage limit still apply:
+
+```bash
+curl -X POST https://YOUR-APP/api/admin -H "Authorization: Bearer $ADMIN_TOKEN" -H "content-type: application/json" -d '{"action":"bridgeFees","chain":"elysium","args":{"send":true}}'
+curl -X POST https://YOUR-APP/api/admin -H "Authorization: Bearer $ADMIN_TOKEN" -H "content-type: application/json" -d '{"action":"buybackNow","chain":"robinhood","args":{"send":true}}'
+```
+
 ## Prop AMM
 
 Beside the agent, each chain runs a market maker that quotes its own bid and ask in a Uniswap v4 pool through a hook. It runs live: once the treasury can pay, the server deploys and funds its hook by itself, capped at $10 a side on Robinhood Chain and $20 on Elysium while it is being tested, and quotes in shadow (simulated fills, nothing sent) until then. After each start it makes a $1 test buy and sell with its own hook. `PROPAMM_MODE=shadow` keeps it simulated, and it never sends anything while the chain's `AGENT_MODE` is not `live`. On Elysium the hook gets no outside fills, so its coins move to a pool arbitrage instead. The treasury trades the 0.05% v3 pool back toward Binance's price whenever a swap leaves it further than the fee plus 5 bp, never below fair after gas. Every hour the new profit of both goes to the $RATCHET burn, and their capital stays in place. Activation, the safety design, the tests and the settings are in [docs/PROPAMM.md](docs/PROPAMM.md).

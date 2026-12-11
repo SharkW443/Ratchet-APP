@@ -189,7 +189,7 @@ export async function adminAction(action: string, chain?: string, args: Record<s
   if (refused) throw new Error(refused)
   const targets = chain ? [workers.get(chain as ChainKey)].filter(Boolean) : [...workers.values()]
   if (!targets.length) throw new Error(`unknown chain ${chain}; running: ${CHAINS.join(', ')}`)
-  if ((action === 'feesSent' || action === 'feesArrived') && !chain) throw new Error('name the chain for fee transfers')
+  if (['feesSent', 'feesArrived', 'bridgeFees', 'buybackNow'].includes(action) && !chain) throw new Error('name the chain for fee transfers and buybacks')
   if (action.startsWith('propamm') && action !== 'propammStatus' && !chain) throw new Error('name the chain for prop AMM actions')
   if (action.startsWith('index') && !chain) throw new Error('name the chain for index launchpad actions')
   if (action.startsWith('taker') && action !== 'takerStatus' && !chain) throw new Error('name the chain for pool arbitrage actions')
@@ -210,7 +210,7 @@ export async function adminAction(action: string, chain?: string, args: Record<s
     }
     const id = ++seq
     // exitAll may close several positions, one transaction each; prop AMM actions wait for a tick
-    const ms = action === 'exitAll' || action === 'exit' ? 15 * 60_000 : action.startsWith('propamm') || action.startsWith('index') || action === 'stopAll' ? 6 * 60_000 : 60_000
+    const ms = action === 'exitAll' || action === 'exit' ? 15 * 60_000 : action === 'bridgeFees' || action === 'buybackNow' || action.startsWith('propamm') || action.startsWith('index') || action === 'stopAll' ? 6 * 60_000 : 60_000
     out[w.chain] = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         w.pending.delete(id)

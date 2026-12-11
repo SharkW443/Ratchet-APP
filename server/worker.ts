@@ -125,7 +125,7 @@ process.on('message', (m: Msg) => {
   }
   if (m?.type !== 'admin') return
   const args = m.args ?? {}
-  const run = m.action === 'stopAll' ? stopAll() : m.action.startsWith('dollar') ? dollarAdmin(m.action, args) : m.action.startsWith('taker') ? takerAdmin(m.action, args) : m.action.startsWith('ratchetLp') ? ratchetLpAdmin(m.action, args) : m.action.startsWith('propamm') ? propammAdmin(amm, m.action, args) : m.action.startsWith('index') ? indexAdmin(m.action, args) : m.action.startsWith('safe') ? safeAdmin(amm, m.action, args) : adminAction(m.action, args as { amount?: number; id?: string })
+  const run = m.action === 'stopAll' ? stopAll() : m.action.startsWith('dollar') ? dollarAdmin(m.action, args) : m.action.startsWith('taker') ? takerAdmin(m.action, args) : m.action.startsWith('ratchetLp') ? ratchetLpAdmin(m.action, args) : m.action.startsWith('propamm') ? propammAdmin(amm, m.action, args) : m.action.startsWith('index') ? indexAdmin(m.action, args) : m.action.startsWith('safe') ? safeAdmin(amm, m.action, args) : adminAction(m.action, args as { amount?: number; id?: string; send?: boolean })
   run.then(
     (value) => process.send?.({ type: 'result', id: m.id, ok: true, value }),
     (e: Error) => process.send?.({ type: 'result', id: m.id, ok: false, error: e.message }),

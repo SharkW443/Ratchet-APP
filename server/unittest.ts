@@ -21,6 +21,7 @@ import { DOLLAR, dollarExitReason, dollarWanted, funding, recentreDue, tokenShar
 import { slimPick, toDollarFeed, toFeed, type DollarFeed } from './agent/pickFeed.ts'
 import { pickTicks } from './agent/trader.ts'
 import { bookFunding, planTrade, swapOut, watchVerdict } from './propamm/takerRules.ts'
+import { checkRelayQuote, TREASURIES } from './agent/relay.ts'
 
 let passed = 0
 let failed = 0
@@ -280,6 +281,33 @@ check('prop AMM profit: only what is past the earlier payouts is due', profitDue
 check('prop AMM profit: a loss after a payout is never paid out again', profitDue(book(2, 2), { startedAt: 1, usd: 3 }) === 0)
 check('prop AMM profit: a new book counts from zero', profitDue(book(1, 1, 2), { startedAt: 1, usd: 3 }) === 1)
 check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) === 0)
+
+// ---------------------------------------------------------------- fee bridge (Relay) quote checks
+{
+  const from = TREASURIES.elysium.address
+  const to = TREASURIES.robinhood.address
+  const want = { from, to, fromChainId: 99901, value: 17591537900805720n }
+  const rid = '0x' + '17'.repeat(32)
+  const quote = (o: { from?: string; recipient?: string; value?: string; chainId?: number; outUsd?: string; steps?: number; kind?: string } = {}) => ({
+    steps: Array.from({ length: o.steps ?? 1 }, () => ({ id: 'deposit', kind: o.kind ?? 'transaction', requestId: rid, items: [{ data: { from: o.from ?? from, to: '0x0729e2a4716d9f7dd17858d5d504426d228697f7', data: '0xcd6e13f7', value: o.value ?? '17591537900805720', chainId: o.chainId ?? 99901 } }] })),
+    details: { sender: o.from ?? from, recipient: o.recipient ?? to, currencyIn: { amount: '17591537900805720', amountUsd: '1.036' }, currencyOut: { amount: '699007837698880', amountUsd: o.outUsd ?? '1.008' } },
+  })
+  const ok = checkRelayQuote(quote(), want)
+  check('bridge: a quote paying our other treasury is accepted', ok.value === want.value && ok.outWei === 699007837698880n && ok.requestId === rid, `fee $${ok.feeUsd.toFixed(3)}`)
+  const refused = (label: string, q: ReturnType<typeof quote>) => {
+    let msg = ''
+    try { checkRelayQuote(q, want) } catch (e) { msg = (e as Error).message }
+    check(`bridge: refused when ${label}`, msg !== '', msg)
+  }
+  refused('it pays someone else', quote({ recipient: '0x000000000000000000000000000000000000dEaD' }))
+  refused('the deposit is from another address', quote({ from: '0x000000000000000000000000000000000000bEEF' }))
+  refused('it sends a different amount', quote({ value: '27591537900805720' }))
+  refused('it runs on another chain', quote({ chainId: 4663 }))
+  refused('more than 10% is lost', quote({ outUsd: '0.90' }))
+  refused('it needs more than one step', quote({ steps: 2 }))
+  refused('the step is a signature, not a transaction', quote({ kind: 'signature' }))
+  check('bridge: the destination is hard-coded to the treasuries', TREASURIES.robinhood.address === '0x0fc06eAC1eA156A56d3018bf59b6a408e9642844' && TREASURIES.elysium.chainId === 99901)
+}
 
 // ---------------------------------------------------------------- admin lockout, on a real server
 

@@ -11,11 +11,12 @@ import { findRatchetPool } from './ratchetPool.ts'
 import { claimIndexFees } from '../indexes/fees.ts'
 import { reviewEntry } from './review.ts'
 import { freshState, loadState, saveState, type AgentState, type EventRec, type Leftover, type PoolRec, type PosRec, archiveState } from './state.ts'
-import { actor, buyAndBurn, closeNfts, collectFees, errText, isLive, keyOf, openBetween, openRange, openUpOnly, owedFees, pickTicks, restoreUnsettled, sellTokens, settled, transientError, unsettledTxs, walletEth, blockLive, liveBlocked, type Opened } from './trader.ts'
+import { actor, buyAndBurn, closeNfts, Exec, collectFees, errText, isLive, keyOf, openBetween, openRange, openUpOnly, owedFees, pickTicks, restoreUnsettled, sellTokens, settled, transientError, unsettledTxs, walletEth, blockLive, liveBlocked, type Opened } from './trader.ts'
 import type { PickFeed } from './pickFeed.ts'
 import { profitDue, type PropBook } from './propProfit.ts'
 import { PROP } from '../propamm/config.ts'
 import { slot0, type PoolKey, simulate } from './v4.ts'
+import { relayQuote, TREASURIES } from './relay.ts'
 
 const HOUR = 3_600_000
 /** Every amount the agent writes down is in US dollars. */
@@ -1044,23 +1045,37 @@ async function maybeBuyback() {
   const t = now()
   if (!CONFIG.ratchetAddress || st.paused) return
   if (t - st.lastBuyback < CONFIG.buybackEveryHours * HOUR) return
+  if (BigInt(st.feeEth) < toWei(CONFIG.buybackMinEth)) return
+  await buyback(t, false)
+}
+
+interface BuybackResult { ok: boolean; error?: string; burned?: number; spentEth?: number; spentUsd?: number; tx?: string; feeVault: number }
+
+/** Buys $RATCHET with what the fee vault holds and burns it. The tick calls it every few hours once
+ *  the vault passes the minimum; the operator can force one now (buybackNow), which skips only the
+ *  wait and the minimum: the spike check, the impact limit and the slippage limit still apply. */
+async function buyback(t: number, forced: boolean): Promise<BuybackResult> {
+  const st = s()
+  const vault = () => eth(BigInt(st.feeEth))
   const fee = BigInt(st.feeEth)
-  if (fee < toWei(CONFIG.buybackMinEth)) return
+  const token = CONFIG.ratchetAddress
+  if (!token) return { ok: false, error: `$RATCHET does not trade on ${NET.name}`, feeVault: vault() }
   st.lastBuyback = t
   await refreshRatchet()
   const r = st.ratchet
-  if (!r?.poolId) { st.lastError = '$RATCHET pool not found yet; fees stay in the vault'; return }
+  if (!r?.poolId) { st.lastError = '$RATCHET pool not found yet; fees stay in the vault'; return { ok: false, error: st.lastError, feeVault: vault() } }
   // try again in 15 minutes instead of waiting the full interval
   const retrySoon = () => { st.lastBuyback = t - Math.max(0, CONFIG.buybackEveryHours * HOUR - 15 * 60_000) }
   // Do not buy into a spike: compare with the hourly readings before this one.
   const ref = median(r.history.slice(-7, -1).map((h) => h.p).filter((p) => p > 0))
   if (ref && r.price > ref * (1 + CONFIG.buybackMaxSpikePct / 100)) {
     retrySoon()
-    console.log(`[agent] buyback waits: $RATCHET at ${r.price.toPrecision(4)} is over ${CONFIG.buybackMaxSpikePct}% above its 6-hour median ${ref.toPrecision(4)}`)
-    return
+    const why = `$RATCHET at ${r.price.toPrecision(4)} is over ${CONFIG.buybackMaxSpikePct}% above its 6-hour median ${ref.toPrecision(4)}`
+    console.log(`[agent] buyback waits: ${why}`)
+    return { ok: false, error: `buyback waits: ${why}`, feeVault: vault() }
   }
   const key: PoolKey = { currency0: r.c0 as Address, currency1: r.c1 as Address, fee: r.fee, tickSpacing: r.tickSpacing, hooks: r.hooks as Address }
-  const res = await buyAndBurn(key, CONFIG.ratchetAddress, fee, BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: errText(e), burned: 0n, spent: 0n, hashes: [] as string[] }))
+  const res = await buyAndBurn(key, token, fee, BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: errText(e), burned: 0n, spent: 0n, hashes: [] as string[] }))
   // fees recorded while the swap was out, and any part the size limit left, stay for the next buyback
   const used = res.spent
   const spend = () => { st.feeEth = (BigInt(st.feeEth) > used ? BigInt(st.feeEth) - used : 0n).toString() }
@@ -1068,7 +1083,7 @@ async function maybeBuyback() {
     // sent but not confirmed: count the fees as spent, so they can never be spent twice
     if (res.hashes.length) spend()
     event({ kind: 'buyback', title: 'Buyback failed', detail: `${res.error ?? 'unknown error'}${res.hashes.length ? ' The fees it used are taken out of the vault, since the swap may still land.' : ''}`, tx: res.hashes[0] }, t)
-    return
+    return { ok: false, error: res.error ?? 'unknown error', tx: res.hashes[0], feeVault: vault() }
   }
   spend()
   if (BigInt(st.feeEth) >= toWei(CONFIG.buybackMinEth)) retrySoon()
@@ -1076,16 +1091,77 @@ async function maybeBuyback() {
   const burned = units(res.burned, r.decimals)
   const spentUsd = eth(used) * st.ethUsd
   st.buybacks.push({ id: `b${++st.seq}`, t, eth: eth(used), usd: spentUsd, ratchet: burned, price: burned > 0 ? spentUsd / burned : 0, positions: activePositions().length, tx: res.hashes[0] ?? '', paper: !isLive() })
-  event({ kind: 'buyback', title: `Bought back and burned ${fmt(burned)} RATCHET`, detail: `${usd(spentUsd)} of fees${isLive() ? '' : ' · paper'}`, tx: res.hashes[0] }, t)
+  event({ kind: 'buyback', title: `Bought back and burned ${fmt(burned)} RATCHET`, detail: `${usd(spentUsd)} of fees${forced ? ', started by the operator' : ''}${isLive() ? '' : ' · paper'}`, tx: res.hashes[0] }, t)
   await refreshRatchet()
+  return { ok: true, burned, spentEth: eth(used), spentUsd, tx: res.hashes[0], feeVault: vault() }
+}
+
+/** Waits for the tick to finish, then runs `f` with the agent to itself. */
+async function alone<T>(f: () => Promise<T>): Promise<T> {
+  for (let i = 0; agent.busy && i < 600; i++) await new Promise((r) => setTimeout(r, 250))
+  if (agent.busy) throw new Error('the agent is busy; try again in a minute')
+  agent.busy = true
+  try {
+    return await f()
+  } finally {
+    agent.busy = false
+    try { saveState(s()) } catch (e) { console.error('[agent] save failed', (e as Error).message) }
+  }
+}
+
+/** Fees earned on a chain where $RATCHET does not trade go to the $RATCHET chain's treasury through
+ *  Relay; that treasury records them with feesArrived and they burn at its next buyback. */
+async function bridgeFees(args: { amount?: number; send?: boolean }) {
+  const st = s()
+  if (CONFIG.ratchetAddress) throw new Error(`${NET.name} is the $RATCHET chain: its fees burn here (buybackNow)`)
+  const from = TREASURIES[CONFIG.chain as keyof typeof TREASURIES]
+  const dest = TREASURIES[CONFIG.ratchetChain as keyof typeof TREASURIES]
+  if (!from || !dest || from === dest) throw new Error('no treasury to bridge to')
+  if (!isLive() || actor().toLowerCase() !== from.address.toLowerCase()) throw new Error(`bridging runs only live, from the treasury ${from.address}`)
+  // quote, check and send with the agent to itself, so the vault and the wallet cannot move in between
+  const run = async () => {
+    const fee = BigInt(st.feeEth)
+    const value = args.amount !== undefined ? toWei(Number(args.amount)) : fee
+    if (value <= 0n) throw new Error('the fee vault is empty')
+    if (value > fee) throw new Error(`only ${eth(fee)} ${NET.native} of fees are in the vault`)
+    agent.walletWei = await walletEth()
+    if (value + toWei(CONFIG.gasReserveEth) > agent.walletWei) throw new Error(`the wallet holds ${eth(agent.walletWei)} ${NET.native}, too little for ${eth(value)} plus the gas reserve`)
+    const q = await relayQuote(from.address, from.chainId, dest.address, dest.chainId, value)
+    const tx = { to: q.to, data: q.data, value: q.value, label: `bridge ${eth(value).toPrecision(4)} ${NET.native} of fees to ${CONFIG.ratchetChain} via Relay` }
+    const plan = { from: from.address, to: dest.address, sent: eth(value), sentUsd: q.inUsd, arrivesWei: q.outWei.toString(), arrives: Number(q.outWei) / 1e18, arrivesUsd: q.outUsd, feeUsd: q.feeUsd, depositTo: q.to, requestId: q.requestId, status: q.status }
+    if (args.send !== true) {
+      const [sim] = await simulate(from.address, [tx])
+      return { plan, simulated: sim.status ? `ok, ${sim.gasUsed} gas` : `would revert: ${sim.error ?? 'no reason'}`, note: 'Add "send": true to send it. Then record the arrival on the other chain with feesArrived.' }
+    }
+    const t = now()
+    const r = await new Exec(BigInt(st.paperEth)).step([tx])
+    // sent, landed or not: the fees left the vault, so they can never be bridged twice
+    if (r.hashes.length) st.feeEth = (BigInt(st.feeEth) > value ? BigInt(st.feeEth) - value : 0n).toString()
+    if (!r.ok) {
+      event({ kind: 'buyback', title: 'Bridging fees failed', detail: `${r.error ?? 'unknown error'}${r.hashes.length ? ' The fees are taken out of the vault, since the deposit may still land.' : ''}`, tx: r.hashes[0] }, t)
+      return { ok: false, error: r.error, hashes: r.hashes, plan }
+    }
+    event({ kind: 'buyback', title: `Sent ${usd(q.inUsd)} of fees to the bridge`, detail: `Fees earned on ${NET.name}, bridged through Relay to the treasury on ${CONFIG.ratchetChain === 'robinhood' ? 'Robinhood Chain' : 'Elysium'} (about ${usd(q.outUsd)} arrives) to buy and burn RATCHET.`, tx: r.hashes[0] }, t)
+    return { ok: true, hashes: r.hashes, plan, feeVault: eth(st.feeEth) }
+  }
+  return args.send === true ? alone(run) : run()
 }
 
 // ---------------------------------------------------------------- admin
 
-export async function adminAction(action: string, args: { amount?: number; id?: string } = {}) {
+export async function adminAction(action: string, args: { amount?: number; id?: string; send?: boolean } = {}) {
   if (agent.halted) throw new Error(`the agent is halted: ${agent.halted}`)
   if (agent.stopping) throw new Error('the agent is shutting down; try again after the restart')
   const st = s()
+  if (action === 'bridgeFees') return bridgeFees(args)
+  if (action === 'buybackNow') {
+    // Burn what the vault holds now, under the minimum and before the next interval.
+    if (!CONFIG.ratchetAddress) throw new Error(`$RATCHET does not trade on ${NET.name}; bridge its fees first (bridgeFees)`)
+    const fee = BigInt(st.feeEth)
+    if (fee <= 0n) throw new Error('the fee vault is empty')
+    if (args.send !== true) return { feeVault: eth(fee), feeVaultUsd: eth(fee) * st.ethUsd, note: 'Add "send": true to buy back and burn it now. The spike check, the impact limit and the slippage limit still apply.' }
+    return alone(() => buyback(now(), true))
+  }
   if (action === 'feesSent' || action === 'feesArrived') {
     const amount = Number(args.amount)
     if (!Number.isFinite(amount) || amount <= 0) throw new Error('amount must be a positive number of the native coin')

@@ -9,7 +9,7 @@ import { fmtBurned, fmtNum, fmtPct, fmtUsd, timeAgo } from '../lib/format'
 import { POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
 import { OpensIn } from '../components/Countdown'
-import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, pendingFees, propAmmUsd, totalFees, treasuryValue, type Position, type World } from '../lib/world'
+import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, pendingFees, positionPnl, propAmmUsd, totalFees, treasuryValue, type Position, type World } from '../lib/world'
 
 const STEPS = [
   { title: 'Watch', text: 'It sees every new token pool on Robinhood Chain and Elysium the moment it opens.' },
@@ -83,6 +83,22 @@ function SectionTitle({ kicker, title, right }: { kicker: string; title: string;
   )
 }
 
+/** When the next buyback can run: only the vault on $RATCHET's chain buys, and only past its minimum. */
+function buybackState(w: World, nextMs: number) {
+  const chains = w.live?.chains ?? (w.live ? [w.live] : [])
+  const home = chains.find((c) => c.ratchetChain)
+  const pendingOn = (chain: string) => w.positionOrder.reduce((s, id) => (w.positions[id].chain === chain ? s + w.positions[id].pendingUsd : s), 0)
+  const away = chains.filter((c) => !c.ratchetChain).map((c) => ({ name: c.chainName, usd: c.feeVaultUsd + pendingOn(c.chain) })).filter((c) => c.usd >= 0.005)
+  const awayNote = away.map((c) => `${fmtUsd(c.usd, { compact: false })} on ${c.name} waits for the bridge`).join(' · ')
+  if (!home) return { ready: false, note: awayNote || 'no fees yet' }
+  const minUsd = (home.buybackMinEth ?? 0) * home.ethUsd
+  const ready = home.feeVaultUsd >= minUsd
+  const homeNote = ready
+    ? `every ${POLICY.collectEveryHours}h, next in ${Math.max(1, Math.round(nextMs / 60_000))} min`
+    : `buys once ${home.chainName} holds ${fmtUsd(minUsd, { compact: false })} in fees (now ${fmtUsd(home.feeVaultUsd + pendingOn(home.chain), { compact: false })})`
+  return { ready, note: [homeNote, awayNote].filter(Boolean).join(' · ') }
+}
+
 export function Home() {
   const { w, v } = useWorld()
   const now = w.now
@@ -94,6 +110,10 @@ export function Home() {
   const prop = propAmmUsd(w)
   const split = `Agent ${fmtUsd(treasury)} · Prop AMM ${fmtUsd(prop)}`
   const deployed = deployedUsd(w)
+  // gain or loss on the money the agent put into pools, fees aside; the treasury's own start figure
+  // would count every top-up as profit
+  const poolsPnl = w.positionOrder.reduce((s, id) => { const p = w.positions[id]; const t = w.tokens[p.tokenId]; return t ? s + positionPnl(p, t) : s }, 0)
+  const buyback = buybackState(w, nextBuyback)
   const active = w.positionOrder.map((id) => w.positions[id]).filter((p) => p.status === 'active')
   const fees24 = feesSince(w, now - DAY)
   const feesAll = totalFees(w)
@@ -225,7 +245,7 @@ export function Home() {
           sub={
             <>
               {prop > 0 && <>{split}. </>}
-              The agent’s <Signed value={treasury - w.treasury.startUsd} /> since it started with {fmtUsd(w.treasury.startUsd)}
+              The agent’s pools so far <Signed value={poolsPnl} />, fees aside
             </>
           }
         />
@@ -250,9 +270,9 @@ export function Home() {
               <p className="num mt-1.5 text-[22px]">{fmtUsd(boughtBackUsd(w))}</p>
             </div>
             <div>
-              <p className="label">{ratchetLive ? 'Next buyback' : 'Waiting to burn'}</p>
+              <p className="label">{ratchetLive && buyback.ready ? 'Next buyback' : 'Waiting to burn'}</p>
               <p className="num mt-1.5 text-[22px]">{fmtUsd(pending, { compact: false })}</p>
-              <p className="text-[12px] text-dim">{ratchetLive ? `every ${POLICY.collectEveryHours}h, next in ${Math.max(1, Math.round(nextBuyback / 60_000))} min` : 'saved, plus fees not collected yet'}</p>
+              <p className="text-[12px] text-dim">{ratchetLive ? buyback.note : 'saved, plus fees not collected yet'}</p>
             </div>
           </div>
           <ul className="mt-5 space-y-4 border-t border-white/[0.06] pt-4">

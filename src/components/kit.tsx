@@ -219,7 +219,17 @@ export function useSize<T extends HTMLElement>() {
 }
 
 /** Single-series bars with a hover tooltip. Today's bar is drawn lighter: the day is not over. */
-const axisUsd = (n: number) => (n >= 1000 ? `$${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}K` : `$${Math.round(n)}`)
+// small figures keep their cents, so ticks of $0.50 and $1 don't both read "$1"
+const axisUsd = (n: number) =>
+  n >= 1000 ? `$${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}K` : n >= 10 || Number.isInteger(n) ? `$${Math.round(n)}` : `$${n.toFixed(Math.max(2, 1 - Math.floor(Math.log10(n))))}`
+
+/** A round step (1, 2, 2.5 or 5 times a power of ten) at or above x. */
+function niceStep(x: number) {
+  if (!(x > 0)) return 0.5
+  const p = 10 ** Math.floor(Math.log10(x))
+  const f = x / p
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p
+}
 
 export function BarChart({ data, height = 220, fmt = (n: number) => fmtUsd(n), axisFmt = axisUsd, label, partialLast = true }: { data: { t: number; v: number }[]; height?: number; fmt?: (n: number) => string; axisFmt?: (n: number) => string; label: string; partialLast?: boolean }) {
   const [ref, w] = useSize<HTMLDivElement>()
@@ -229,11 +239,13 @@ export function BarChart({ data, height = 220, fmt = (n: number) => fmtUsd(n), a
   const bottom = 24
   const plotW = Math.max(0, w - axisW)
   const plotH = height - top - bottom
-  const max = Math.max(1, ...data.map((d) => d.v)) * 1.08
+  // two round steps that clear the tallest bar, so the axis labels are distinct round figures
+  const step = niceStep((Math.max(0, ...data.map((d) => d.v)) * 1.04) / 2)
+  const max = 2 * step
   const slot = plotW / Math.max(1, data.length)
   const barW = Math.max(2, slot - 2)
   const y = (v: number) => top + plotH - (v / max) * plotH
-  const ticks = [0, max / 2, max]
+  const ticks = [0, step, max]
   const every = Math.max(1, Math.round(data.length / (w < 520 ? 4 : 7)))
   const h = hover != null ? data[hover] : null
   return (

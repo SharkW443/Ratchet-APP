@@ -231,9 +231,11 @@ function prune(s: AgentState, now: number) {
       else delete s.pools[p.id]
     }
   }
-  // keep the most recent 120 decided-but-dropped pools for the dashboard
+  // keep the most recent 120 decided-but-dropped pools for the dashboard; never a pool one of our
+  // positions sat in, or that position (and its result) would vanish from the site
+  const held = new Set(Object.values(s.positions).map((x) => x.poolId))
   const dropped = Object.values(s.pools).filter((p) => p.status === 'dropped').sort((a, b) => b.createdAt - a.createdAt)
-  for (const p of dropped.slice(120)) delete s.pools[p.id]
+  for (const p of dropped.slice(120)) if (!held.has(p.id)) delete s.pools[p.id]
   for (const p of dropped) p.buckets = p.buckets.slice(-72)
 }
 

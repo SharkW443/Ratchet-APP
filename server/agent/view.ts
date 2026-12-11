@@ -41,6 +41,8 @@ export interface LiveInfo {
   ethUsd: number
   feeVaultEth: number
   feeVaultUsd: number
+  /** The vault buys $RATCHET once it holds this much of the gas coin. */
+  buybackMinEth: number
   paperEth: number
   caps: { totalUsd: number; positionUsd: number }
   ratchetAddress: string | null
@@ -110,6 +112,17 @@ function positionOf(pos: PosRec, p: PoolRec, E: number, mine: number): Position 
   }
 }
 
+/** A minimal pool record rebuilt from a position, for pools the state no longer keeps. */
+function stubPool(pos: PosRec): PoolRec {
+  return {
+    id: pos.poolId, token: pos.token, fee: 0, tickSpacing: 0, createdBlock: '0', createdAt: pos.openedAt, creator: '',
+    symbol: pos.symbol, name: pos.symbol, decimals: pos.decimals, totalSupply: '0', sqrtP: '0', tick: 0, liquidity: '0',
+    price: pos.entryPriceEth, buckets: [], swaps: [], liqAdded: '0', liqRemoved: '0', removals: 0, ranges: {},
+    liqNet: '0', liqPeak: '0', rugged: false, status: 'dropped', evaluations: 0, verdict: 'entered',
+    reason: pos.thesis, score: pos.scoreAtEntry, positionId: pos.id, pick: !!pos.pick,
+  }
+}
+
 export function buildWorld(): LiveWorld {
   const st = agent.s
   const E = st.ethUsd || 0
@@ -117,8 +130,9 @@ export function buildWorld(): LiveWorld {
   const positions: Record<string, Position> = {}
   for (const id of st.positionOrder) {
     const pos = st.positions[id]
-    const p = st.pools[pos.poolId]
-    if (!p) continue
+    if (!pos) continue
+    // a closed position whose pool record was pruned still shows, from what the position kept
+    const p = st.pools[pos.poolId] ?? stubPool(pos)
     tokens[tid(p.id)] = tokenOf(p, E, true)
     const mineEst = pos.status === 'active' ? pos.depositedUsd : 0
     positions[pid(id)] = positionOf(pos, p, E, mineEst)
@@ -167,6 +181,7 @@ export function buildWorld(): LiveWorld {
       ethUsd: E,
       feeVaultEth: feeEth,
       feeVaultUsd: feeEth * E,
+      buybackMinEth: CONFIG.buybackMinEth,
       paperEth: isLive() ? 0 : balEth,
       caps: { totalUsd: CONFIG.maxTotalUsd, positionUsd: CONFIG.maxPositionUsd },
       ratchetAddress: CONFIG.ratchetAddress ?? null,

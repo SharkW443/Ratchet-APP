@@ -196,6 +196,8 @@ export interface LiveInfo {
   /** Fees waiting for the next RATCHET buyback. */
   feeVaultEth: number
   feeVaultUsd: number
+  /** The vault buys $RATCHET once it holds this much of the gas coin. */
+  buybackMinEth?: number
   paperEth: number
   caps: { totalUsd: number; positionUsd: number }
   ratchetAddress: string | null

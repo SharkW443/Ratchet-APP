@@ -1054,7 +1054,7 @@ async function maybeBuyback() {
 
 // ---------------------------------------------------------------- admin
 
-export async function adminAction(action: string, args: { amount?: number } = {}) {
+export async function adminAction(action: string, args: { amount?: number; id?: string } = {}) {
   if (agent.halted) throw new Error(`the agent is halted: ${agent.halted}`)
   if (agent.stopping) throw new Error('the agent is shutting down; try again after the restart')
   const st = s()
@@ -1081,6 +1081,22 @@ export async function adminAction(action: string, args: { amount?: number } = {}
   }
   if (action === 'pause') { st.paused = true; event({ kind: 'reject', title: 'Agent paused', detail: 'No new positions until resumed. Exits still run.' }); return { paused: true } }
   if (action === 'resume') { st.paused = false; event({ kind: 'enter', title: 'Agent resumed', detail: 'Looking for new pools again.' }); return { paused: false } }
+  if (action === 'exit') {
+    // Close one position and sell its tokens; the agent keeps running. Its pool is dropped, so the
+    // agent does not walk back in.
+    const pos = activePositions().find((p) => p.id === args.id)
+    if (!pos) throw new Error(`no open position "${args.id ?? ''}"; open: ${activePositions().map((p) => p.id).join(', ') || 'none'}`)
+    for (let i = 0; agent.busy && i < 600; i++) await new Promise((r) => setTimeout(r, 250))
+    if (agent.busy) throw new Error('the agent is busy; try again in a minute')
+    agent.busy = true
+    try {
+      await exit(pos, st.pools[pos.poolId], 'Closed by the operator.', now())
+    } finally {
+      agent.busy = false
+      try { saveState(st) } catch (e) { console.error('[agent] save failed', (e as Error).message) }
+    }
+    return { id: pos.id, status: pos.status, tookOutUsd: pos.exitValueUsd ?? null, reason: pos.exitReason ?? null, open: activePositions().length }
+  }
   if (action === 'exitAll') {
     st.paused = true
     // never run alongside a tick: both could try to close the same position

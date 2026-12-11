@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
-// Work in progress: not tested yet, not externally audited and not deployed. Its tests will run on a
-// local fork of Robinhood Chain (server/vault/test.ts). Built with `node contracts/compile.mjs --vault`.
+// Not deployed and not externally audited. Tested on a local fork of Robinhood Chain with the real
+// Uniswap v4 PoolManager (server/vault/test.ts, `npm run vault-test`). See docs/VAULT.md.
 
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {IUnlockCallback} from "@uniswap/v4-core/src/interfaces/callback/IUnlockCallback.sol";

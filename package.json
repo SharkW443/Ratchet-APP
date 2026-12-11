@@ -23,6 +23,8 @@
     "safe-test": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/safe/test.ts",
     "staking-compile": "node contracts/compile.mjs --staking --test",
     "staking-test": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/staking/test.ts",
+    "vault-compile": "node contracts/compile.mjs --vault --test",
+    "vault-test": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/vault/test.ts",
     "picks-rehearsal": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/agent/pickRehearsal.ts",
     "pools-test": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/pools/strategytest.ts",
     "propamm-shadow": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/propamm/shadow.ts"

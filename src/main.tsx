@@ -13,6 +13,9 @@ import { Home } from './pages/Home'
 /** A page loaded on first visit, so the first download carries only the home page. */
 const page = <M,>(load: () => Promise<M>, name: keyof M) => async () => ({ Component: (await load())[name] as ComponentType })
 
+// A link copied from the end of a sentence carries its full stop ("#/safe."): open the page anyway.
+if (/^#\/[^?]*[.,;:!)]+$/.test(window.location.hash)) window.history.replaceState(null, '', window.location.hash.replace(/[.,;:!)]+$/, ''))
+
 // Hash routing keeps every page reachable from any static host without rewrites.
 const router = createHashRouter([
   {

@@ -3,9 +3,10 @@ import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Card, PageHead, PositionsTable, Stat, feeApr } from '../components/kit'
 import { PoolCard } from '../components/PoolCard'
+import { RatchetLpCard, RatchetLpNote, useRatchetLp } from '../components/RatchetLpCard'
 import { Empty, Select } from '../components/ui'
 import { CHAINS, type ChainId } from '../lib/chains'
-import { TOKEN } from '../lib/config'
+import { RATCHET_ADDRESS, TOKEN } from '../lib/config'
 import { fmtUsd } from '../lib/format'
 import { useWorld } from '../lib/store'
 import { positionPnl, positionValue, type Position } from '../lib/world'
@@ -69,10 +70,26 @@ export function Pools() {
       .sort((a, b) => key[sort](b) - key[sort](a))
   }, [all, status, chain, kind, sort, q, w, v])
 
+  // The treasury's market making in $RATCHET's own pool (propamm/ratchetLp.ts) lives outside the
+  // agent's positions; it is shown first, and counted in the totals above.
+  const rlp = useRatchetLp()
+  const rp = rlp?.position ?? null
+  const rq = q.trim().toLowerCase().replace(/^\$/, '')
+  const showRlp =
+    !!rp &&
+    (status === 'all' || (status === 'active') === (rp.status === 'active')) &&
+    (chain === 'all' || chain === 'robinhood') &&
+    kind === 'all' &&
+    (!rq || 'ratchet'.includes(rq) || rq === RATCHET_ADDRESS.toLowerCase())
+
   const exited = all.filter((p) => p.status === 'exited')
   const winners = exited.filter((p) => positionPnl(p, w.tokens[p.tokenId]) + p.feesUsd > 0).length
-  const fees = all.reduce((s, p) => s + p.feesUsd, 0)
+  const fees = all.reduce((s, p) => s + p.feesUsd, 0) + (rp?.feesUsd ?? 0)
   const best = [...all].sort((a, b) => b.feesUsd - a.feesUsd)[0]
+  const rlpBest = !!rp && (!best || rp.feesUsd > best.feesUsd)
+  const opened = all.length + (rp ? 1 : 0)
+  const activeCount = all.length - exited.length + (rp?.status === 'active' ? 1 : 0)
+  const closedCount = exited.length + (rp && rp.status !== 'active' ? 1 : 0)
   const chainOptions: { value: ChainId | 'all'; label: string }[] = [{ value: 'all', label: 'Chain · All' }, ...CHAINS.map((c) => ({ value: c.id, label: `Chain · ${c.name.replace(' Chain', '')}` }))]
 
   return (
@@ -82,10 +99,14 @@ export function Pools() {
       </PageHead>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Positions opened" value={all.length} sub={`${all.length - exited.length} active, ${exited.length} closed`} />
+        <Stat label="Positions opened" value={opened} sub={`${activeCount} active, ${closedCount} closed`} />
         <Stat label="Fees earned" value={fmtUsd(fees)} sub={`all of it buys and burns $${TOKEN}`} accent />
         <Stat label="Closed with a profit" value={`${exited.length ? Math.round((winners / exited.length) * 100) : 0}%`} sub="principal change plus fees, on closed positions" />
-        <Stat label="Top earner" value={best ? `$${w.tokens[best.tokenId].symbol}` : '—'} sub={best ? `${fmtUsd(best.feesUsd)} in fees` : 'no positions yet'} />
+        <Stat
+          label="Top earner"
+          value={rlpBest ? '$RATCHET' : best ? `$${w.tokens[best.tokenId].symbol}` : '—'}
+          sub={rlpBest && rp ? `${fmtUsd(rp.feesUsd)} in fees` : best ? `${fmtUsd(best.feesUsd)} in fees` : 'no positions yet'}
+        />
       </div>
 
       <div className="mt-10 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -120,10 +141,11 @@ export function Pools() {
       </div>
 
       <div className="mt-4">
-        {!list.length ? (
+        {!list.length && !showRlp ? (
           <Empty title={all.length ? 'No positions match' : 'No positions yet'}>{all.length ? 'Try another chain, strategy or status.' : 'The agent is screening new pools. Its decisions are in the log on the Agent page.'}</Empty>
         ) : view === 'grid' ? (
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {showRlp && rlp && <RatchetLpCard view={rlp} now={w.now} />}
             {list.map((p) => (
               <PoolCard key={p.id} pos={p} w={w} />
             ))}
@@ -133,6 +155,7 @@ export function Pools() {
             <PositionsTable list={list} w={w} />
           </Card>
         )}
+        {showRlp && rlp && <RatchetLpNote view={rlp} />}
       </div>
     </div>
   )

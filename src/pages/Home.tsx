@@ -9,7 +9,7 @@ import { fmtBurned, fmtNum, fmtPct, fmtUsd, timeAgo } from '../lib/format'
 import { POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
 import { OpensIn } from '../components/Countdown'
-import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, pendingFees, positionPnl, propAmmUsd, totalFees, treasuryValue, type Position, type World } from '../lib/world'
+import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, multisigUsd, pendingFees, positionPnl, propAmmUsd, totalFees, treasuryValue, type Position, type World } from '../lib/world'
 
 const STEPS = [
   { title: 'Watch', text: 'It sees every new token pool on Robinhood Chain and Elysium the moment it opens.' },
@@ -108,7 +108,10 @@ export function Home() {
   const treasury = treasuryValue(w)
   // what the project runs: the agent's own money and the prop AMM's capital
   const prop = propAmmUsd(w)
-  const split = `Agent ${fmtUsd(treasury)} · Prop AMM ${fmtUsd(prop)}`
+  // coins sent to the multisig count at once, before the owners move them into the prop AMM
+  const safe = multisigUsd(w)
+  const project = treasury + prop + (safe >= 0.5 ? safe : 0)
+  const split = [`Agent ${fmtUsd(treasury)}`, `Prop AMM ${fmtUsd(prop)}`, ...(safe >= 0.5 ? [`Multisig ${fmtUsd(safe)}`] : [])].join(' · ')
   const deployed = deployedUsd(w)
   // gain or loss on the money the agent put into pools, fees aside; the treasury's own start figure
   // would count every top-up as profit
@@ -154,7 +157,7 @@ export function Home() {
           </div>
           <OpensIn />
           <div className="mt-16 grid grid-cols-2 gap-3 sm:mt-24 sm:flex sm:justify-end">
-            <HorizonStat label="Treasury" value={fmtUsd(treasury + prop)} sub={prop > 0 ? split : undefined} />
+            <HorizonStat label="Treasury" value={fmtUsd(project)} sub={project > treasury ? split : undefined} />
             <HorizonStat label="Pools checked" value={fmtNum(w.candidates, 0)} />
             <HorizonStat label={`$${TOKEN} burned`} value={fmtBurned(w.ratchet.burned, 0)} />
             <HorizonStat label="Fees for the burn" value={fmtUsd(pending)} accent />
@@ -241,10 +244,10 @@ export function Home() {
         <Stat label="Fees, last 24h" value={fmtUsd(fees24)} sub={`${fmtUsd(feesAll)} since launch, all to the burn`} accent />
         <Stat
           label="Treasury"
-          value={fmtUsd(treasury + prop)}
+          value={fmtUsd(project)}
           sub={
             <>
-              {prop > 0 && <>{split}. </>}
+              {project > treasury && <>{split}. </>}
               The agent’s pools so far <Signed value={poolsPnl} />, fees aside
             </>
           }

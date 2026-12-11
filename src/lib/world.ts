@@ -246,6 +246,8 @@ export interface World {
   live?: LiveInfo
   /** The prop AMM on each chain, as the server sends it; only its mode and its hook's coins are read here. */
   propamm?: { chain: string; mode?: string; inventory?: { totalUsd?: number } | null }[]
+  /** What the multisig holds on each chain: coins sent to it before they go into the prop AMM. */
+  multisig?: { chain: string; native: number; stable: number; usd: number | null; at: number }[]
 }
 
 
@@ -307,6 +309,13 @@ export function treasuryValue(w: World) {
 export function propAmmUsd(w: World) {
   let s = 0
   for (const p of w.propamm ?? []) if (p.mode === 'live') s += Number(p.inventory?.totalUsd) || 0
+  return s
+}
+
+/** Coins sitting in the multisig (native coin and dollars), counted as soon as they land. */
+export function multisigUsd(w: World) {
+  let s = 0
+  for (const m of w.multisig ?? []) s += Number(m.usd) || 0
   return s
 }
 

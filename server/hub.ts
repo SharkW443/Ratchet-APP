@@ -30,6 +30,7 @@ interface Worker {
   proc?: ChildProcess
   world?: Obj
   propamm?: Obj
+  safe?: Obj
   restarts: number
   pending: Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>
 }
@@ -75,6 +76,7 @@ function spawn(w: Worker) {
   proc.on('message', (m: Obj) => {
     if (m?.type === 'world') w.world = m.world
     else if (m?.type === 'propamm') w.propamm = m.view
+    else if (m?.type === 'safe') w.safe = m.view
     else if (m?.type === 'result') {
       const p = w.pending.get(m.id)
       if (!p) return
@@ -363,11 +365,16 @@ export function propammViews(): Obj[] {
   return CHAINS.map((c) => workers.get(c)?.propamm).filter(Boolean) as Obj[]
 }
 
+/** What the multisig holds on each chain, read by that chain's worker. */
+export function multisigViews(): Obj[] {
+  return CHAINS.map((c) => workers.get(c)?.safe).filter(Boolean) as Obj[]
+}
+
 /** One dashboard state for every chain: ids are already chain-prefixed by each worker. */
 export function mergedWorld(): Obj {
   const ws = CHAINS.map((c) => workers.get(c)?.world).filter(Boolean) as Obj[]
   if (!ws.length) return { starting: true }
-  if (ws.length === 1) return { ...ws[0], live: { ...ws[0].live, chains: [ws[0].live] }, propamm: propammViews() }
+  if (ws.length === 1) return { ...ws[0], live: { ...ws[0].live, chains: [ws[0].live] }, propamm: propammViews(), multisig: multisigViews() }
   const ratchetW = ws.find((w) => w.live?.chain === RATCHET_CHAIN) ?? ws[0]
   const lives = ws.map((w) => w.live)
   const anyLive = lives.some((l) => l.mode === 'live')
@@ -403,6 +410,7 @@ export function mergedWorld(): Obj {
     cycle: Math.max(...ws.map((w) => w.cycle || 0)),
     seq: 0,
     propamm: propammViews(),
+    multisig: multisigViews(),
     live: {
       ...ratchetW.live,
       mode: anyLive ? 'live' : 'paper',

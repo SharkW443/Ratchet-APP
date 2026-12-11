@@ -8,6 +8,8 @@ import { propammAdmin } from './propamm/admin.ts'
 import { indexAdmin } from './indexes/admin.ts'
 import { safeAdmin } from './safe/admin.ts'
 import { PropAmm } from './propamm/quoter.ts'
+import { NET, erc20Abi, pub } from './agent/chain.ts'
+import { SAFE_ADDRESS } from '../src/lib/safe.ts'
 import { Taker } from './propamm/taker.ts'
 
 type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'picks'; picks: PickFeed[] } | { type: 'shutdown' }
@@ -53,6 +55,21 @@ setInterval(() => {
     console.error('[worker] could not send prop AMM state:', (e as Error).message)
   }
 }, 1_000)
+
+// What the multisig holds on this chain, every 20 s: coins sent to it count in the site's treasury
+// as soon as they land, before the owners move them into the prop AMM.
+const readSafe = async () => {
+  const [native, stable] = await Promise.all([
+    pub.getBalance({ address: SAFE_ADDRESS }),
+    pub.readContract({ address: NET.addr.stable, abi: erc20Abi, functionName: 'balanceOf', args: [SAFE_ADDRESS] }) as Promise<bigint>,
+  ])
+  const nativeAmt = Number(native) / 1e18
+  const stableAmt = Number(stable) / 10 ** NET.usd.stableDecimals
+  const price = agent.s.ethUsd || 0
+  process.send?.({ type: 'safe', view: { chain: process.env.CHAIN, native: nativeAmt, stable: stableAmt, usd: price ? nativeAmt * price + stableAmt : null, at: Date.now() } })
+}
+setTimeout(() => void readSafe().catch(() => {}), 5_000)
+setInterval(() => void readSafe().catch((e: Error) => console.error('[worker] could not read the multisig:', e.message)), 20_000)
 
 let sent = -1
 setInterval(() => {

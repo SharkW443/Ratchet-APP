@@ -5,7 +5,7 @@ import { BarChart, Card, FeedItem, Signed, Stat, aprText } from '../components/k
 import { BuyButton } from '../components/Layout'
 import { PoolCard } from '../components/PoolCard'
 import { APP_NAME, CONTACTS, LAUNCH_VENUE, TOKEN } from '../lib/config'
-import { fmtNum, fmtPct, fmtUsd, timeAgo } from '../lib/format'
+import { fmtBurned, fmtNum, fmtPct, fmtUsd, timeAgo } from '../lib/format'
 import { POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
 import { OpensIn } from '../components/Countdown'
@@ -119,8 +119,8 @@ export function Home() {
           <div className="mt-16 grid grid-cols-2 gap-3 sm:mt-24 sm:flex sm:justify-end">
             <HorizonStat label="Treasury" value={fmtUsd(treasury)} />
             <HorizonStat label="Pools checked" value={fmtNum(w.candidates, 0)} />
-            <HorizonStat label={`$${TOKEN} burned`} value={fmtNum(w.ratchet.burned, 0)} />
-            <HorizonStat label="Fees for the burn" value={fmtUsd(feesAll + (w.live?.feeVaultUsd ?? 0))} accent />
+            <HorizonStat label={`$${TOKEN} burned`} value={fmtBurned(w.ratchet.burned, 0)} />
+            <HorizonStat label="Fees for the burn" value={fmtUsd(pending)} accent />
           </div>
         </div>
       </section>
@@ -221,7 +221,7 @@ export function Home() {
         </Card>
         <Card title={`$${TOKEN} burn`} right={<Link to="/burn" className="label !text-ink underline underline-offset-4 hover:!text-accent">Burn log</Link>}>
           <p className="num font-display text-[56px] leading-none text-accent" style={{ textShadow: '0 0 30px rgb(var(--accent-rgb) / 0.4)' }}>
-            {fmtNum(w.ratchet.burned, 2)}
+            {fmtBurned(w.ratchet.burned, 2)}
           </p>
           <p className="mt-3 text-[13px] text-muted">
             {ratchetLive ? `$${TOKEN} burned so far.` : `$${TOKEN} launches on ${LAUNCH_VENUE}. Until then the fees are saved; after the launch, all of them buy $${TOKEN} and burn it.`}

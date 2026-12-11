@@ -2,7 +2,7 @@ import { Flame } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Card, LineChart, PageHead, Stat, copy } from '../components/kit'
 import { LAUNCH_URL, LAUNCH_VENUE, TOKEN } from '../lib/config'
-import { fmtDateTime, fmtNum, fmtPrice, fmtUsd, shortAddr, timeAgo } from '../lib/format'
+import { fmtBurned, fmtDateTime, fmtNum, fmtPrice, fmtUsd, shortAddr, timeAgo } from '../lib/format'
 import { POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
 import { DAY, ratchetSupply } from '../lib/world'
@@ -61,7 +61,7 @@ export function Burn() {
           </div>
         </div>
         <div className="grid grid-cols-2 gap-3">
-          <Stat label={`$${TOKEN} burned`} value={fmtNum(r.burned, 2)} sub={r.supply0 ? `${((r.burned / r.supply0) * 100).toFixed(2)}% of the supply` : 'starts at launch'} accent />
+          <Stat label={`$${TOKEN} burned`} value={fmtBurned(r.burned, 2)} sub={r.supply0 ? `${((r.burned / r.supply0) * 100).toFixed(2)}% of the supply` : 'starts at launch'} accent />
           <Stat label="Spent on buybacks" value={fmtUsd(total)} sub={`${w.buybacks.length} buybacks`} />
           <Stat label="Supply now" value={fmtNum(ratchetSupply(w), 2)} sub={`from ${fmtNum(r.supply0, 0)}`} />
           <Stat label="Burned, last 7 days" value={fmtNum(weekBurn, 2)} sub={`${fmtUsd(week.reduce((s, b) => s + b.usd, 0))} of fees`} />

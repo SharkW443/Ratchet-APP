@@ -30,6 +30,11 @@ export function fmtUsd(n: number, opts: { compact?: boolean } = {}) {
   return sign + '$' + a.toFixed(2)
 }
 
+/** A burned amount: dust smaller than the digits shown reads as 0, not as 0.00100. */
+export function fmtBurned(n: number, digits = 2) {
+  return n < 10 ** -digits ? '0' : fmtNum(n, digits)
+}
+
 export function fmtNum(n: number, digits = 2) {
   const a = Math.abs(n)
   if (a >= 1e9) return (n / 1e9).toFixed(2) + 'B'

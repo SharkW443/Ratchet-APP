@@ -217,6 +217,10 @@ function ChainPanel({ v, now, ops }: { v: View; now: number; ops: boolean }) {
   const statusTone = v.status === 'quoting' ? 'up' : v.status === 'halted' ? 'down' : 'plain'
   const q = v.quote
   const hours = Math.max(1 / 60, (now - v.startedAt) / 3_600_000)
+  // the treasury's own test trades are real but are not customers: keep them out of the fill count
+  const tests = v.recent.filter((f) => f.test).length
+  const testUsd = v.recent.filter((f) => f.test).reduce((s, f) => s + f.usd, 0)
+  const outside = Math.max(0, v.fills - tests)
   // Between quotes (gas pacing spaces them out), say when the next one goes up.
   const wait = v.nextQuoteAt ? Math.max(1, Math.ceil((v.nextQuoteAt - now) / 1000)) : null
   const noQuote = v.status === 'quoting' ? (wait ? `Next quote in ${wait} s` : 'Next quote shortly') : 'No quote'
@@ -268,8 +272,18 @@ function ChainPanel({ v, now, ops }: { v: View; now: number; ops: boolean }) {
 
       <div className="grid grid-cols-2 gap-px bg-line md:grid-cols-4">
         <Metric label="Profit vs holding" value={<Signed value={v.pnlUsd} f={fine} />} sub={`${v.perDay.pnlUsd >= 0 ? '+' : '−'}${fmtUsd(Math.abs(v.perDay.pnlUsd))} a day at this pace`} hint="Inventory now minus the starting inventory, both at today's price, minus gas." />
-        <Metric label="Fills" value={<span className="num">{v.fills.toLocaleString('en-US')}</span>} sub={`${fmtUsd(v.volumeUsd)} · ${fmtUsd(v.perDay.volumeUsd)}/day`} />
-        <Metric label="Markout, 30 s" value={<Signed value={v.markouts.m30.usd} f={fine} />} sub={v.markouts.m30.n ? `${bps(v.markouts.m30.bps)} on ${v.markouts.m30.n} fills` : 'No fills yet'} hint="What fills were worth 30 seconds later, at the fair price then. Negative means faster traders picked off a stale quote." />
+        <Metric
+          label="Fills from traders"
+          value={<span className="num">{outside.toLocaleString('en-US')}</span>}
+          sub={`${outside ? `${fmtUsd(v.volumeUsd - testUsd)} traded` : 'None yet'}${tests ? ` · ${tests} test trade${tests > 1 ? 's' : ''} not counted` : ''}`}
+          hint={tests ? `Not counted: ${tests} test trade${tests > 1 ? 's' : ''} of about $1 the treasury made itself to check the hook works (${fmtUsd(testUsd)}).` : undefined}
+        />
+        <Metric
+          label="Markout, 30 s"
+          value={outside ? <Signed value={v.markouts.m30.usd} f={fine} /> : '—'}
+          sub={outside && v.markouts.m30.n ? `${bps(v.markouts.m30.bps)} on ${v.markouts.m30.n} fills` : 'No fills from traders yet'}
+          hint="What fills were worth 30 seconds later, at the fair price then. Negative means faster traders picked off a stale quote."
+        />
         <Metric label="Gas" value={<span className="num">{fmtUsd(v.gasUsd)}</span>} sub={`${v.pushes.toLocaleString('en-US')} quotes · ${v.gasPerPushUsd ? `$${v.gasPerPushUsd.toFixed(4)}` : '—'} each`} />
       </div>
 

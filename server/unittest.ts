@@ -23,7 +23,10 @@ import { DOLLAR, dollarExitReason, dollarWanted, funding, recentreDue, tokenShar
 import { slimPick, toDollarFeed, toFeed, type DollarFeed } from './agent/pickFeed.ts'
 import { pickTicks } from './agent/trader.ts'
 import { bookFunding, planTrade, swapOut, watchVerdict } from './propamm/takerRules.ts'
-import { checkRelayQuote, TREASURIES } from './agent/relay.ts'
+import { checkRelayCapitalQuote, checkRelayQuote, RELAY_DEPOSITORY, RELAY_STABLE, TREASURIES } from './agent/relay.ts'
+import { addAmountWei, addToPick, capitalLeft, freeNative, pickAddRefusal } from './agent/capital.ts'
+import type { PosRec } from './agent/state.ts'
+import { encodeFunctionData, parseAbi } from 'viem'
 import { RATCHET_POOL, reviewedPool } from '../src/lib/reviewedPools.ts'
 import { basePrice, priceChange, toCandles } from './pools/candles.ts'
 import { buyAmount, liquidityFor, liquidityInBand, minOutInBand, perUnit, rangeAbove, rangeAround, share1, sqrtAtTick, token1InBand } from '../src/lib/lpMath.ts'
@@ -662,6 +665,133 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
   check('yearly fee rate: fees over dollar-years', near(rate, 1.2424 / (21.909 * ((now - kntq.openedAt) / (365 * 86_400_000))), 1e-9) && rate > 10 && rate < 11, String(rate))
   check('yearly fee rate: a just-opened position does not divide by zero', Number.isFinite(yearlyFeeRate([{ feesUsd: 0, depositUsd: 10, openedAt: now }], now)) && yearlyFeeRate([], now) === 0)
   check('yearly fee rate: a new position weighs only its hours', yearlyFeeRate([kntq, { feesUsd: 0, depositUsd: 100, openedAt: now - 3_600_000 }], now) < rate)
+}
+
+// ---------------------------------------------------------------- capital: USDG on Robinhood Chain to HYPE on Elysium (Relay)
+
+{
+  const RH = TREASURIES.robinhood
+  const ELY = TREASURIES.elysium
+  const USDG = RELAY_STABLE[4663]
+  const USDC = RELAY_STABLE[99901]
+  const DEP = RELAY_DEPOSITORY[4663]
+  const OTHER = '0x000000000000000000000000000000000000dEaD'
+  const NATIVE = '0x0000000000000000000000000000000000000000'
+  const AMT = 50_000_000n
+  const RID = '0x17970488347a6dfdf7050b47ae429527b6d61b5677da34e0645b308a8c009432'
+  const approveAbi = parseAbi(['function approve(address spender, uint256 amount) returns (bool)'])
+  const depAbi = parseAbi(['function depositErc20(address depositor, address token, uint256 amount, bytes32 id)'])
+  const approveData = (spender: string, amount: bigint) => encodeFunctionData({ abi: approveAbi, functionName: 'approve', args: [spender as `0x${string}`, amount] })
+  const depositData = (amount: bigint, token: string = USDG) => encodeFunctionData({ abi: depAbi, functionName: 'depositErc20', args: [RH.address, token as `0x${string}`, amount, '0x1de775ba40afe8d18ed8b2db27cc7541a490a6ce06cfb34b49136576468ae5db'] })
+  // the shape and numbers of a real quote for $50 of USDG to HYPE (12 December 2026)
+  const quote = () => ({
+    steps: [
+      { id: 'approve', kind: 'transaction', requestId: RID, items: [{ data: { from: RH.address, to: USDG, data: approveData(DEP, AMT), value: '0', chainId: 4663 } }] },
+      { id: 'deposit', kind: 'transaction', requestId: RID, items: [{ data: { from: RH.address, to: DEP, data: depositData(AMT), value: '0', chainId: 4663 } }] },
+    ],
+    fees: { gas: { amountUsd: '0.003312' }, relayer: { amountUsd: '0.124267' }, relayerGas: { amountUsd: '0.019284' }, relayerService: { amountUsd: '0.104983' }, app: { amountUsd: '0' } },
+    details: {
+      sender: RH.address, recipient: ELY.address, timeEstimate: 1,
+      currencyIn: { currency: { chainId: 4663, address: USDG, decimals: 6 }, amount: '50000000', amountUsd: '49.995750' },
+      currencyOut: { currency: { chainId: 99901, address: NATIVE, decimals: 18 }, amount: '840674104699131944', amountUsd: '49.883986', minimumAmount: '836470734175636284' },
+    },
+  })
+  type Q = ReturnType<typeof quote>
+  const want = { fromChainId: 4663, toChainId: 99901, amountIn: AMT, out: 'hype' as const }
+  const ok = checkRelayCapitalQuote(quote(), want)
+  check('capital: a good Relay quote is accepted, its approval and deposit kept as sent', ok.requestId === RID && ok.approve.to.toLowerCase() === USDG && ok.deposit.to.toLowerCase() === DEP && ok.outRaw === 840674104699131944n && ok.minOutRaw === 836470734175636284n, `${ok.outRaw} out, at least ${ok.minOutRaw}`)
+  check('capital: its fees are counted once (relayer already holds its gas and service)', Math.abs(ok.feeUsd - 0.127579) < 1e-9 && Math.abs(ok.lostUsd - 0.111764) < 1e-6, `$${ok.feeUsd.toFixed(6)} fees, $${ok.lostUsd.toFixed(6)} lost`)
+  const usdc = quote()
+  usdc.details.currencyOut = { currency: { chainId: 99901, address: USDC, decimals: 6 }, amount: '49890000', amountUsd: '49.89', minimumAmount: '49640550' }
+  check('capital: the same move paid in USDC is accepted when USDC is asked', checkRelayCapitalQuote(usdc, { ...want, out: 'usdc' }).outRaw === 49890000n)
+  const refuses = (label: string, f: (q: Q) => void, re: RegExp, w: Parameters<typeof checkRelayCapitalQuote>[1] = want) => {
+    const q = quote()
+    f(q)
+    let msg = ''
+    try { checkRelayCapitalQuote(q, w) } catch (e) { msg = (e as Error).message }
+    check(`capital: refuses ${label}`, re.test(msg), msg || 'accepted')
+  }
+  refuses('another recipient', (q) => { q.details.recipient = OTHER }, /would pay 0x0+dEaD, not the treasury/)
+  refuses('another sender', (q) => { q.details.sender = OTHER }, /sender is/)
+  refuses('transactions from another wallet', (q) => { q.steps[0].items[0].data.from = OTHER }, /not the treasury/)
+  refuses('transactions on another chain', (q) => { q.steps[1].items[0].data.chainId = 1 }, /on chain 1, not 4663/)
+  refuses('the coin taken on another chain', (q) => { q.details.currencyIn.currency.chainId = 1 }, /takes the coin on chain 1/)
+  refuses('a payment on another chain', (q) => { q.details.currencyOut.currency.chainId = 8453 }, /pays on chain 8453, not 99901/)
+  refuses('a route the other way round', () => {}, /only from Robinhood Chain/, { ...want, fromChainId: 99901, toChainId: 4663 })
+  refuses('another coin in', (q) => { q.details.currencyIn.currency.address = OTHER }, /takes 0x0+dEaD, not USDG/)
+  refuses('another coin out (USDC when HYPE is asked)', (q) => { q.details.currencyOut.currency.address = USDC }, /not native HYPE/)
+  refuses('HYPE when USDC is asked', () => {}, /not USDC/, { ...want, out: 'usdc' })
+  refuses('another amount in', (q) => { q.details.currencyIn.amount = '50000001' }, /not exactly 50000000/)
+  refuses('a minimum out under 99.5% of the quote', (q) => { q.details.currencyOut.minimumAmount = '836000000000000000' }, /under 99.5%/)
+  refuses("fees over 1% of what goes in", (q) => { q.fees.relayer.amountUsd = '0.6' }, /over 1%/)
+  refuses('more than 1% lost between in and out', (q) => { q.details.currencyOut.amountUsd = '49.40' }, /over 1%/)
+  refuses('an approval of more than is sent', (q) => { q.steps[0].items[0].data.data = approveData(DEP, AMT + 1n) }, /not exactly 50000000/)
+  refuses('an unlimited approval', (q) => { q.steps[0].items[0].data.data = approveData(DEP, 2n ** 256n - 1n) }, /not exactly/)
+  refuses("an approval whose spender is not the deposit's target", (q) => { q.steps[0].items[0].data.data = approveData(OTHER, AMT) }, /lets 0x0+dEaD spend, not the deposit's target/)
+  refuses("a deposit to another contract (approved to it too)", (q) => { q.steps[0].items[0].data.data = approveData(OTHER, AMT); q.steps[1].items[0].data.to = OTHER }, /not Relay's depository/)
+  refuses('an approval of another coin', (q) => { q.steps[0].items[0].data.to = OTHER }, /approval is for 0x0+dEaD/)
+  refuses('a deposit of another amount', (q) => { q.steps[1].items[0].data.data = depositData(AMT - 1n) }, /not exactly 50000000 of USDG/)
+  refuses('a deposit that sends native coin', (q) => { q.steps[1].items[0].data.value = '1' }, /sends native coin/)
+  refuses('an extra step', (q) => { q.steps.push(q.steps[1]) }, /only an approval then a deposit/)
+  refuses('two request ids', (q) => { q.steps[0].requestId = RID.replace(/2$/, '3') }, /single request id/)
+}
+
+// ---------------------------------------------------------------- pickAdd: native coin added to an open pick (server/agent/capital.ts)
+
+{
+  const W = 10n ** 18n
+  const w = (x: number) => BigInt(Math.round(x * 1e9)) * 10n ** 9n
+  // the Elysium treasury after $50 of HYPE arrived: 0.123 + 0.84 HYPE, a gas reserve of 0.05, the pick's 0.040893 beside its range
+  const books = { walletWei: w(0.963), gasReserveWei: w(0.05), feeVaultWei: w(0.002), unbookedFeeWei: w(0.001), positionsSpareWei: w(0.040893), ownLpWei: w(0.01), otherBooksWei: w(0.005) }
+  const f = freeNative(books)
+  check('pickAdd: free is the wallet less the gas reserve, the fee books, every spare and the other books', f.freeWei === w(0.963 - 0.05 - 0.002 - 0.001 - 0.040893 - 0.01 - 0.005) && f.lines.length === 6, `${Number(f.freeWei) / 1e18}`)
+  check('pickAdd: free is never below zero', freeNative({ ...books, walletWei: w(0.05) }).freeWei === 0n)
+  check('pickAdd: an amount in HYPE', addAmountWei({ hype: 0.84 }, 59.4) === w(0.84))
+  check('pickAdd: an amount in dollars at the HYPE price', addAmountWei({ usd: 50 }, 50) === W)
+  const throws = (fn: () => unknown) => { try { fn(); return false } catch { return true } }
+  check('pickAdd: both or neither amount, or a non-positive one, is refused', throws(() => addAmountWei({ hype: 1, usd: 50 }, 50)) && throws(() => addAmountWei({}, 50)) && throws(() => addAmountWei({ hype: -1 }, 50)) && throws(() => addAmountWei({ usd: 50 }, 0)))
+  const pick = { pair: 'HYPE/KNTQ', specId: 's', label: '±1.2%', width: 0.012, rebalanceAfterSec: 900, edgePct: 2.5 }
+  const pos = () => ({
+    id: 'p73', poolId: '0xf9', token: '0x01', symbol: 'KNTQ', decimals: 18, strategy: 'range', status: 'active', paper: false, openedAt: 0, nfts: [],
+    entryPriceEth: 0.0032, ethUsdAtEntry: 60, depositedEth: 0.3651, depositedUsd: 21.909, base: { tokens: 58.26, eth: 0.168 }, realizedEth: 0, realizedUsd: 0,
+    collectedUsd: 0, collectedEth: 0, feeTokens: '0', spareTokens: '0', spareEth: w(0.040893).toString(), hold: { tokens: 58.26484256628986, eth: 0.16815697191964285 },
+    pendingUsd: 0, feesUsd: 1.33, scoreAtEntry: 0, score: 0, thesis: '', lastReview: 0, rebalances: 9, pick, events: [], txs: [],
+  }) as unknown as PosRec
+  const refusal = (o: Partial<Parameters<typeof pickAddRefusal>[0]>) => pickAddRefusal({ pos: pos(), paused: false, amountWei: w(0.84), freeWei: f.freeWei, native: 'HYPE', ...o })
+  check('pickAdd: an open pick, the agent running, the books agreeing and enough free: allowed', refusal({}) === null)
+  check('pickAdd: refused for a position that does not exist', refusal({ pos: undefined }) === 'no such position')
+  check('pickAdd: refused for a closed position', /not open/.test(refusal({ pos: { ...pos(), status: 'exited' } }) ?? ''))
+  check('pickAdd: refused for a position that is not a pick', /not a Ratchet Pick/.test(refusal({ pos: { ...pos(), pick: undefined } }) ?? ''))
+  check('pickAdd: refused while the agent is paused', /paused/.test(refusal({ paused: true }) ?? ''))
+  check('pickAdd: refused while the books and the chain disagree', /disagree/.test(refusal({ reconcile: 'the treasury holds 1 position NFT the books do not list' }) ?? ''))
+  check('pickAdd: refused for more than is free', /only 0\.854107 HYPE is free/.test(refusal({ amountWei: f.freeWei + 1n }) ?? ''), refusal({ amountWei: f.freeWei + 1n }) ?? '')
+  const p = pos()
+  const price = 59.4
+  // the position's value now: its range (say $19.20) and what it keeps beside it, at today's prices; holding: the opening coins
+  const tokUsd = 0.17
+  const value = (x: PosRec, rangeUsd: number) => rangeUsd + (Number(BigInt(x.spareEth ?? '0')) / 1e18) * price
+  const holdUsd = (x: PosRec) => x.hold!.tokens * tokUsd + x.hold!.eth * price
+  const v0 = value(p, 19.2), pnl0 = v0 - p.depositedUsd, vsHold0 = v0 - holdUsd(p)
+  const r = addToPick(p, w(0.84), price)
+  const v1 = value(p, 19.2)
+  check('pickAdd: the coin waits beside the range for the re-centre', p.spareEth === (w(0.040893) + w(0.84)).toString())
+  check('pickAdd: the deposit grows by the amount, in coins and dollars', Math.abs(p.depositedEth - (0.3651 + 0.84)) < 1e-12 && Math.abs(p.depositedUsd - (21.909 + 0.84 * price)) < 1e-9 && r.before.depositedUsd === 21.909 && r.after.depositedUsd === p.depositedUsd)
+  check("pickAdd: holding's native leg grows by the amount, its token leg does not", Math.abs(p.hold!.eth - (0.16815697191964285 + 0.84)) < 1e-12 && p.hold!.tokens === 58.26484256628986)
+  check('pickAdd: the added money is no profit or loss against the deposit (P&L, stop loss)', Math.abs(v1 - p.depositedUsd - pnl0) < 1e-9, `${pnl0.toFixed(4)} -> ${(v1 - p.depositedUsd).toFixed(4)}`)
+  check('pickAdd: nor against holding', Math.abs(v1 - holdUsd(p) - vsHold0) < 1e-9, `${vsHold0.toFixed(4)} -> ${(v1 - holdUsd(p)).toFixed(4)}`)
+  const old = { ...pos(), hold: undefined, rebalances: 3 } as PosRec
+  addToPick(old, w(0.5), price)
+  check('pickAdd: an estimated holding baseline is written down before the deposit grows', Math.abs(old.hold!.eth - (0.3651 / 2 + 0.5)) < 1e-12 && Math.abs(old.hold!.tokens - 0.3651 / 2 / 0.0032) < 1e-9)
+  check('pickAdd: nothing to add is refused', throws(() => addToPick(pos(), 0n, price)))
+  check('pickAdd: the HYPE held for the owners is used by the addition', capitalLeft(w(0.845), w(0.84), price) === 0n && capitalLeft(w(1.9), w(0.84), price) === w(1.9) - w(0.84))
+}
+
+// ---------------------------------------------------------------- capital actions need the second step
+
+{
+  const on = { ADMIN_OWNER_ACTIONS: 'on' }
+  check('bridgeCapital and pickAdd are owner actions', OWNER_ACTIONS.has('bridgeCapital') && OWNER_ACTIONS.has('pickAdd') && !OWNER_ACTIONS.has('capitalIncoming'))
+  check('bridgeCapital and pickAdd plan with the token alone, and send only with the second step', adminRefusal('bridgeCapital', { usd: 50 }, false) === null && adminRefusal('pickAdd', { id: 'ely-p73', usd: 50 }, false) === null && /second step/.test(adminRefusal('bridgeCapital', { usd: 50, send: true }, false) ?? '') && /second step/.test(adminRefusal('pickAdd', { id: 'ely-p73', send: true }, false) ?? '') && adminRefusal('pickAdd', { send: true }, ownerActionsOn(on)) === null)
 }
 
 // ---------------------------------------------------------------- admin lockout, on a real server

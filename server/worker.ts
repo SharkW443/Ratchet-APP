@@ -1,6 +1,6 @@
 // One agent per chain, run as a child of the web server (server/hub.ts) with CHAIN set.
 // It sends its dashboard state after every tick and runs admin actions it is sent.
-import { adminAction, agent, heldBeside, owedToBurn, setBuybackSources, setOtherEquity, setOtherNfts, setPicks, setPropBooks, setReservedNative, startAgent, stopAgent } from './agent/agent.ts'
+import { adminAction, agent, heldBeside, owedToBurn, setBuybackSources, setNativeHeld, setOtherEquity, setOtherNfts, setPicks, setPropBooks, setReservedNative, setStableKept, startAgent, stopAgent } from './agent/agent.ts'
 import { DollarPicks, setReservedStable } from './agent/dollarPicks.ts'
 import type { PickFeed } from './agent/pickFeed.ts'
 import { profitDue, type PropBook } from './agent/propProfit.ts'
@@ -40,6 +40,9 @@ ownLp.setOthersReserved((token) => taker.reservedOf(token) + dollars.reservedOf(
 setOtherNfts(() => [...dollars.nftIds(), ...ratchetLp.nftIds(), ...ownLp.v4NftIds()])
 setReservedStable(() => taker.reservedStable() + ownLp.reservedStable())
 setReservedNative(() => ownLp.reservedNative())
+// capital the owners move (bridgeCapital) or add to a pick (pickAdd) never takes what another book keeps
+setStableKept(() => dollars.reservedOf(NET.addr.stable) + taker.reservedStable() + ownLp.reservedStable() + ratchetLp.reservedOf(NET.addr.stable))
+setNativeHeld(() => taker.reservedOf(ETH) + dollars.reservedOf(ETH) + ratchetLp.reservedOf(ETH))
 // the wallet's wrapped coin and dollars, read every 20 s below, and the dollar picks: new-pool
 // positions are sized on the whole treasury
 let wallet = { wrapped: 0, stable: 0 }

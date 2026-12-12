@@ -259,6 +259,7 @@ export async function adminAction(action: string, chain?: string, args: Record<s
   const targets = chain ? [workers.get(chain as ChainKey)].filter(Boolean) : [...workers.values()]
   if (!targets.length) throw new Error(`unknown chain ${chain}; running: ${CHAINS.join(', ')}`)
   if (['feesSent', 'feesArrived', 'bridgeFees', 'buybackNow'].includes(action) && !chain) throw new Error('name the chain for fee transfers and buybacks')
+  if (['bridgeCapital', 'capitalIncoming', 'pickAdd'].includes(action) && !chain) throw new Error('name the chain for capital moves (bridgeCapital: robinhood) and additions to a pick (pickAdd)')
   if (action.startsWith('propamm') && action !== 'propammStatus' && !chain) throw new Error('name the chain for prop AMM actions')
   if (action.startsWith('index') && !chain) throw new Error('name the chain for index launchpad actions')
   if (action.startsWith('taker') && action !== 'takerStatus' && !chain) throw new Error('name the chain for pool arbitrage actions')
@@ -272,6 +273,13 @@ export async function adminAction(action: string, chain?: string, args: Record<s
     if (p.executed) throw new Error(`proposal ${p.id} already ran: ${p.executed.tx}`)
     args = { ...args, proposal: p }
   }
+  // HYPE the owners move to Elysium for a pick is held there from before it leaves, so no book on Elysium
+  // spends it before pickAdd puts it in; nothing is sent if Elysium cannot hold it
+  const holdIn = action === 'bridgeCapital' && chain === 'robinhood' && args.send === true && String(args.to ?? 'hype') === 'hype'
+  if (holdIn) {
+    const h = ((await adminAction('capitalIncoming', 'elysium', { usd: args.usd })) as Obj).elysium as Obj | undefined
+    if (!h || h.error) throw new Error(`the Elysium agent could not hold the incoming HYPE (${String(h?.error ?? 'no answer')}); nothing was sent`)
+  }
   const out: Obj = {}
   for (const w of targets as Worker[]) {
     if (!w.proc) {
@@ -280,7 +288,7 @@ export async function adminAction(action: string, chain?: string, args: Record<s
     }
     const id = ++seq
     // exitAll may close several positions, one transaction each; prop AMM actions wait for a tick
-    const ms = action === 'exitAll' || action === 'exit' ? 15 * 60_000 : action === 'bridgeFees' || action === 'buybackNow' || action.startsWith('propamm') || action.startsWith('index') || action.startsWith('ownLp') || action === 'stopAll' ? 6 * 60_000 : 60_000
+    const ms = action === 'exitAll' || action === 'exit' || action === 'pickAdd' ? 15 * 60_000 : action === 'bridgeCapital' || action === 'bridgeFees' || action === 'buybackNow' || action.startsWith('propamm') || action.startsWith('index') || action.startsWith('ownLp') || action === 'stopAll' ? 6 * 60_000 : 60_000
     out[w.chain] = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         w.pending.delete(id)
@@ -290,6 +298,12 @@ export async function adminAction(action: string, chain?: string, args: Record<s
       w.proc!.send({ type: 'admin', id, action, args })
     }).catch((e: Error) => ({ error: e.message }))
     out[w.chain] = afterSafe(w.chain, action, args, out[w.chain] as Obj)
+  }
+  if (holdIn) {
+    // let the hold go only when Robinhood Chain surely sent nothing (refused before sending, or no deposit)
+    const r = out.robinhood as Obj | undefined
+    const unsure = !r || (typeof r.error === 'string' && /did not answer|agent restarted/.test(r.error)) || r.transfer || r.sent === true
+    if (!unsure) await adminAction('capitalIncoming', 'elysium', { usd: args.usd, cancel: true }).catch((e: Error) => console.error(`[hub] could not release the HYPE held on Elysium: ${e.message}`))
   }
   return out
 }

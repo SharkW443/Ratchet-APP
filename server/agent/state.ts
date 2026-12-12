@@ -201,9 +201,41 @@ export interface AgentState {
   reconcile?: string
   /** Live transactions sent whose receipt never came; nothing else is sent until each settles. */
   unsettled?: { hash: string; label: string; nonce: number; at: number }[]
+  /** Capital the owners moved from this treasury to the other chain's (bridgeCapital), newest last. */
+  capital?: CapitalTransfer[]
+  /** Native coin (wei) the owners are moving into this treasury for a pick (bridgeCapital to HYPE):
+   *  held from every book until pickAdd puts it in, or an owner lets it go (capitalIncoming release). */
+  capitalIn?: { wei: string; usd: number; at: number }
   seq: number
   cycle: number
   lastError?: string
+}
+
+/** A capital move through Relay: sent here, paid on the other chain. Amounts are raw strings. */
+export interface CapitalTransfer {
+  requestId: string
+  /** The deposit on this chain (the approval before it is approveTx). */
+  inTx: string
+  approveTx?: string
+  /** 'hype': the other treasury's native coin; 'usdc': its dollar. */
+  to: 'hype' | 'usdc'
+  amountIn: string
+  amountInUsd: number
+  expectedOut: string
+  minOut: string
+  outDecimals: number
+  expectedOutUsd: number
+  feeUsd: number
+  createdAt: number
+  status: 'pending' | 'arrived' | 'refunded'
+  /** Relay's last word on it, and when it was asked. */
+  relay?: string
+  checkedAt?: number
+  arrivedAt?: number
+  /** What really arrived (raw), the fill transaction and how it was measured. */
+  amountOut?: string
+  outTx?: string
+  measured?: string
 }
 
 export interface Leftover {

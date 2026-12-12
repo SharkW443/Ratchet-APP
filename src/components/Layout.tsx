@@ -1,5 +1,5 @@
 import { ArrowLeftRight, BookOpen, Bot, Compass, Flame, Layers, LayoutGrid, Search, Users } from 'lucide-react'
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type Ref } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { APP_NAME, CONTACTS, LAUNCH_URL, LAUNCH_VENUE, TOKEN, X_URL } from '../lib/config'
 import { CHAINS, getChain } from '../lib/chains'
@@ -37,35 +37,42 @@ export function Mark({ className = 'h-6 w-6' }: { className?: string }) {
   )
 }
 
+/** The brand name: never machine-translated (Chrome's translation turned it into a common noun). */
 export function Wordmark({ className = '' }: { className?: string }) {
-  return <span className={`font-slab leading-none text-accent ${className}`}>{APP_NAME}</span>
+  return (
+    <span translate="no" className={`notranslate font-slab leading-none text-accent ${className}`}>
+      {APP_NAME}
+    </span>
+  )
 }
 
 export function BuyButton({ big = false }: { big?: boolean }) {
   const cls = big ? 'btn btn-accent' : 'btn btn-glow !min-h-[38px] !px-3.5 !text-[12px]'
   return LAUNCH_URL ? (
-    <a href={LAUNCH_URL} target="_blank" rel="noreferrer" className={cls}>
+    <a href={LAUNCH_URL} target="_blank" rel="noreferrer" className={`notranslate ${cls}`} translate="no">
       Buy ${TOKEN} →
     </a>
   ) : (
-    <Link to="/burn" className={cls} title={`$${TOKEN} launches on ${LAUNCH_VENUE}`}>
+    <Link to="/burn" className={`notranslate ${cls}`} translate="no" title={`$${TOKEN} launches on ${LAUNCH_VENUE}`}>
       ${TOKEN} on {LAUNCH_VENUE} →
     </Link>
   )
 }
 
-function NavItems({ className = '' }: { className?: string }) {
+/** The main nav. Its labels are product names (Pools, Prop AMM, $RATCHET...): never machine-translated.
+ *  hidden: kept in the layout only to be measured (see useHeaderFit), out of reach of keyboards and readers. */
+function NavItems({ className = '', ref, hidden = false, icons = true }: { className?: string; ref?: Ref<HTMLElement>; hidden?: boolean; icons?: boolean }) {
   return (
-    <nav className={className} aria-label="Main">
+    <nav ref={ref} className={`notranslate ${className}`} translate="no" aria-label="Main" aria-hidden={hidden || undefined} inert={hidden || undefined}>
       {NAV.map((n) => (
         <NavLink
           key={n.to}
           to={n.to}
-          className={({ isActive }) => `relative inline-flex h-[40px] shrink-0 items-center gap-2 px-3 font-mono text-[12.5px] uppercase tracking-[0.12em] transition-colors ${isActive ? 'text-ink' : 'text-muted hover:text-ink'}`}
+          className={({ isActive }) => `relative inline-flex h-[40px] shrink-0 items-center gap-2 whitespace-nowrap px-3 font-mono text-[12.5px] uppercase tracking-[0.12em] transition-colors ${isActive ? 'text-ink' : 'text-muted hover:text-ink'}`}
         >
           {({ isActive }) => (
             <>
-              <n.icon size={14} strokeWidth={1.75} className="hidden min-[1500px]:block" />
+              {icons && <n.icon size={14} strokeWidth={1.75} className="hidden min-[1500px]:block" />}
               {n.label}
               {isActive && <span className="glow-line absolute inset-x-2 -bottom-[3px] h-[2px]" />}
             </>
@@ -84,14 +91,14 @@ function SearchBox() {
     nav(`/pools${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ''}`)
   }
   return (
-    <form onSubmit={submit} className="relative hidden max-w-[560px] flex-1 min-[1400px]:block" role="search">
+    <form onSubmit={submit} className="relative hidden min-w-0 max-w-[560px] flex-1 min-[1400px]:block" role="search">
       <label className="sr-only" htmlFor="site-search">
         Search pools
       </label>
       <Search size={15} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-dim" />
       <input
         id="site-search"
-        className="h-[38px] w-full rounded-[10px] border border-white/10 bg-white/[0.05] pl-10 pr-3 font-mono text-[12px] uppercase tracking-[0.12em] text-ink outline-none placeholder:text-dim focus:border-accent/60"
+        className="h-[38px] w-full min-w-0 rounded-[10px] border border-white/10 bg-white/[0.05] pl-10 pr-3 font-mono text-[12px] uppercase tracking-[0.12em] text-ink outline-none placeholder:text-dim focus:border-accent/60"
         placeholder="Search pools by $ticker…"
         value={q}
         onChange={(e) => setQ(e.target.value)}
@@ -110,7 +117,7 @@ function ModeBadge() {
   const waiting = status === 'reconnecting'
   const text = off ? 'Offline' : waiting ? 'Reconnecting' : !chains.length ? 'Connecting' : live ? 'Live' : 'Paper'
   return (
-    <Link to="/agent" className="hidden h-[38px] items-center gap-2 rounded-[10px] border border-white/10 bg-white/[0.04] px-3 font-mono text-[11.5px] uppercase tracking-[0.12em] text-ink lg:inline-flex" title="Agent status">
+    <Link to="/agent" translate="no" className="notranslate hidden h-[38px] shrink-0 items-center gap-2 whitespace-nowrap rounded-[10px] border border-white/10 bg-white/[0.04] px-3 font-mono text-[11.5px] uppercase tracking-[0.12em] text-ink lg:inline-flex" title="Agent status">
       <span className="relative flex h-2 w-2">
         {!off && !waiting && <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${live ? 'bg-up' : 'bg-accent'}`} />}
         <span className={`relative inline-flex h-2 w-2 rounded-full ${off ? 'bg-down' : waiting ? 'bg-accent' : live ? 'bg-up' : 'bg-accent'}`} />
@@ -120,9 +127,53 @@ function ModeBadge() {
   )
 }
 
+/** Whether the main nav fits on the header's one row between the logo and the controls on the right,
+ *  measured on the nav's real width, so a longer label (a forced translation, say) moves the nav to its
+ *  own row below instead of running under the controls. search: the search box where there is room, else a button to the pools search. */
+function useHeaderFit() {
+  const row = useRef<HTMLDivElement>(null)
+  const logo = useRef<HTMLAnchorElement>(null)
+  const nav = useRef<HTMLElement>(null)
+  const ctrl = useRef<HTMLDivElement>(null)
+  const [fit, setFit] = useState<{ inline: boolean; search: 'box' | 'icon' | 'none'; icons: boolean }>(() => ({ inline: typeof window === 'undefined' || window.innerWidth >= 1280, search: 'box', icons: false }))
+  useLayoutEffect(() => {
+    const els = [row.current, logo.current, nav.current, ctrl.current]
+    if (els.some((e) => !e)) return
+    const [r, l, n, c] = els as HTMLElement[]
+    const check = () => {
+      const cs = getComputedStyle(r)
+      const gap = parseFloat(cs.columnGap) || 0
+      const inner = r.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
+      // the logo (and its margin), the controls, the gaps between them and some air before the controls
+      const room = inner - l.offsetWidth - 4 - c.offsetWidth - 3 * gap - 24
+      // the nav's width without its icons (drawn from 1500 px, and only where the search box still has room)
+      let iconsW = 0
+      for (const e of n.querySelectorAll('svg')) iconsW += e.getBoundingClientRect().width ? e.getBoundingClientRect().width + 8 : 0
+      const need = n.scrollWidth - iconsW
+      const inline = need <= room
+      const left = room - need
+      const search = !inline || left >= 180 ? 'box' : left >= 40 ? 'icon' : 'none'
+      const icons = inline && left - NAV.length * 22 >= 180
+      setFit((f) => (f.inline === inline && f.search === search && f.icons === icons ? f : { inline, search, icons }))
+    }
+    check()
+    const ro = new ResizeObserver(check)
+    for (const e of els) ro.observe(e!)
+    // text swapped in place (a browser's translation) changes the nav's width
+    const mo = new MutationObserver(check)
+    mo.observe(n, { subtree: true, childList: true, characterData: true })
+    return () => {
+      ro.disconnect()
+      mo.disconnect()
+    }
+  }, [])
+  return { fit, row, logo, nav, ctrl }
+}
+
 export function Layout() {
   const { open } = useOpening()
   const { pathname } = useLocation()
+  const { fit, row, logo, nav, ctrl } = useHeaderFit()
   useEffect(() => {
     window.scrollTo(0, 0)
   }, [pathname])
@@ -132,25 +183,38 @@ export function Layout() {
         Skip to content
       </a>
       <StatusBar />
-      <header className="sticky top-0 z-40 border-b border-white/[0.05] bg-black/80 backdrop-blur-md">
-        <div className="mx-auto flex h-[64px] w-full max-w-[1440px] items-center gap-3 px-4 sm:px-6">
-          <Link to="/" aria-label={`${APP_NAME} home`} className="mr-1 flex shrink-0 items-center gap-2.5">
+      <header translate="no" className="notranslate sticky top-0 z-40 border-b border-white/[0.05] bg-black/80 backdrop-blur-md">
+        <div ref={row} className="relative mx-auto flex h-[64px] w-full max-w-[1440px] items-center gap-3 px-4 sm:px-6">
+          <Link ref={logo} to="/" aria-label={`${APP_NAME} home`} className="mr-1 flex shrink-0 items-center gap-2.5">
             <Mark className="h-7 w-7" />
             <Wordmark className="text-[18px] sm:text-[20px]" />
           </Link>
-          <NavItems className="hidden items-center xl:flex" />
-          <div className="flex flex-1 items-center justify-end gap-2 lg:gap-4 lg:pl-4">
-            {open && <SearchBox />}
-            <div className="flex shrink-0 items-center gap-2">
-              <ModeBadge />
-              {open && <WalletButton />}
-              <div className="hidden lg:block">
-                <BuyButton />
-              </div>
+          {/* On this row while it fits; otherwise only measured here and shown on its own row below.
+              overflow-hidden: even mid-resize it is clipped rather than drawn under the controls. */}
+          <NavItems
+            ref={nav}
+            hidden={!fit.inline}
+            icons={fit.icons}
+            className={fit.inline ? 'flex min-w-0 items-center overflow-hidden' : 'pointer-events-none invisible absolute left-0 top-0 flex max-w-0 items-center overflow-hidden'}
+          />
+          {/* Takes what is left (the search box, where there is room); the controls never shrink. */}
+          <div className="flex min-w-0 flex-1 items-center justify-end overflow-hidden">
+            {open && fit.search === 'box' && <SearchBox />}
+            {open && fit.search === 'icon' && (
+              <Link to="/pools" aria-label="Search pools" title="Search pools" className="hidden h-[38px] w-[38px] shrink-0 place-items-center rounded-[10px] border border-white/10 bg-white/[0.05] text-muted hover:text-ink min-[1400px]:grid">
+                <Search size={15} />
+              </Link>
+            )}
+          </div>
+          <div ref={ctrl} className="flex shrink-0 items-center gap-2">
+            <ModeBadge />
+            {open && <WalletButton />}
+            <div className="hidden lg:block">
+              <BuyButton />
             </div>
           </div>
         </div>
-        <NavItems className="scrollbar-none flex overflow-x-auto px-2 pb-1 xl:hidden" />
+        {!fit.inline && <NavItems className="scrollbar-none mx-auto flex w-full max-w-[1440px] overflow-x-auto px-2 pb-1 sm:px-4" />}
       </header>
       <main id="main" className="mx-auto w-full max-w-[1440px] flex-1 px-4 sm:px-6">
         <Outlet />
@@ -217,7 +281,7 @@ function Ticker() {
       ? [
           <Link key={`${dup ? 'b' : 'a'}ratchet`} to="/pool/ratchet" className="flex shrink-0 items-center gap-2 px-5 font-mono text-[11px] uppercase tracking-[0.08em] text-muted hover:text-ink" tabIndex={dup ? -1 : 0}>
             <TokenArt seed={7} ticker={TOKEN} className="h-4 w-4 rounded-full" />
-            <span className="text-accent">{TOKEN}</span>
+            <span translate="no" className="notranslate text-accent">{TOKEN}</span>
             <span>market making</span>
             <span>{fmtUsd(rlp.worthUsd - (rlp.owedUsd ?? 0))}</span>
             <span className={rlp.inRange ? 'text-up' : 'text-down'}>{rlp.inRange ? 'In range' : 'Out of range'}</span>
@@ -229,7 +293,7 @@ function Ticker() {
       <Link key={`${dup ? 'b' : 'a'}${t.id}`} to={t.positionId ? `/pool/${t.positionId}` : '/agent#log'} className="flex shrink-0 items-center gap-2 px-5 font-mono text-[11px] uppercase tracking-[0.08em] text-muted hover:text-ink" tabIndex={dup ? -1 : 0}>
         <span className="text-dim">{k + 1}</span>
         <TokenArt seed={t.artSeed} ticker={t.symbol} className="h-4 w-4 rounded-full" />
-        <span className="text-ink">{t.symbol.slice(0, 12)}</span>
+        <span translate="no" className="notranslate text-ink">{t.symbol.slice(0, 12)}</span>
         {t.signals.liquidityUsd >= 1 && <span>LIQ {fmtUsd(t.signals.liquidityUsd)}</span>}
         {t.signals.volume24h >= 1 && <span>VOL {fmtUsd(t.signals.volume24h)}</span>}
         <span className={t.verdict === 'entered' ? 'text-up' : t.rugged ? 'text-down' : 'text-dim'}>{t.verdict === 'entered' ? 'In' : t.rugged ? 'Rug' : 'Passed'}</span>

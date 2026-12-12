@@ -29,7 +29,7 @@
 // Robinhood Chain (PROPAMM_TAKER_CAPITAL_USD): a book of its own, made once from the treasury's
 // native coin (half wrapped, half changed into the stablecoin) and counted apart, so the agent's
 // coin and the dollar picks' stablecoin in the same wallet are never traded or counted as profit.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { decodeEventLog, encodeAbiParameters, encodeFunctionData, encodePacked, keccak256, maxUint256, parseAbi, toHex, type Address, type Hex } from 'viem'
 import { agent, otherNativeReserved, stopAlert } from '../agent/agent.ts'
@@ -39,10 +39,10 @@ import { slot0, type Tx } from '../agent/v4.ts'
 import { propammAdmin, run } from './admin.ts'
 import { PROP } from './config.ts'
 import { FairFeed, HyperliquidFeed } from './feed.ts'
-import { freshRecord, markWatched, settleDecisions, shadowStats, type ShadowLeg, type ShadowRecord } from './hlShadow.ts'
+import { freshRecord, markWatched, ownTradeLanded, poolPriceAfter, settleDecisions, shadowDecision, shadowStats, type ShadowGate, type ShadowLeg, type ShadowRecord } from './hlShadow.ts'
 import { hookAbi } from './hook.ts'
 import type { PropAmm } from './quoter.ts'
-import { SETTLE_TO_MS, bookFunding, lossHalt, openTradeValue, planTrade, settledFair, settledProfit, stopAlertDue, swapOut, watchVerdict, yardstick, type TradePlan } from './takerRules.ts'
+import { SETTLE_TO_MS, bookFunding, lossHalt, openTradeValue, planTrade, retireBookOnStart, settledFair, settledProfit, stopAlertDue, swapOut, watchVerdict, yardstick, type TradePlan } from './takerRules.ts'
 
 const factoryAbi = parseAbi(['function getPool(address, address, uint24) view returns (address)'])
 const poolAbi = parseAbi([
@@ -168,7 +168,7 @@ export function v3SwapTx(tokenIn: Address, tokenOut: Address, fee: number, amoun
 }
 
 export class Taker {
-  readonly enabled = PROP.taker && !!treasury && !!wallet
+  readonly enabled: boolean
   /** Its coins are a book of their own (see the top of this file). */
   readonly allocated = PROP.takerCapitalUsd > 0
   status: 'off' | 'starting' | 'setting up' | 'watching' | 'halted' = 'off'
@@ -184,7 +184,7 @@ export class Taker {
   private hlRatios: { t: number; r: number }[] = []
   private shadow: ShadowRecord
   private shadowFile = join(CONFIG.dataDir, 'hl-shadow.json')
-  private shadowKey = ''
+  private shadowGate: ShadowGate = { key: '' }
   private shadowAt = 0
   private timers: ReturnType<typeof setInterval>[] = []
   /** Set by stop(); a start() still awaiting its setup then never starts its loops. */
@@ -214,9 +214,13 @@ export class Taker {
 
   private amm: () => PropAmm
 
-  constructor(amm: () => PropAmm) {
+  /** `off`: as if its settings turned it off (the rehearsal's way to start it so). */
+  constructor(amm: () => PropAmm, opts: { off?: boolean } = {}) {
     this.amm = amm
+    const on = PROP.taker && !opts.off
+    this.enabled = on && !!treasury && !!wallet
     this.book = this.load()
+    if (retireBookOnStart({ on, agentLive: CONFIG.live, allocated: this.allocated, book: this.book })) this.retire()
     this.shadow = this.loadShadow()
     if (this.enabled) {
       this.mode = PROP.takerMode
@@ -655,6 +659,8 @@ export class Taker {
       }
       this.revertsInRow = 0
       this.errors.delete('trade')
+      // the pool state this trade made gets no shadow decision (hlShadow.ts shadowDecision)
+      if (this.hl) ownTradeLanded(this.shadowGate, poolPriceAfter(rc.logs, p.address))
       let dn: number
       let ds: number
       if (before) {
@@ -712,6 +718,25 @@ export class Taker {
     }
     // a book saved before the settled yardstick has no `settle`: beginSettle sets it on the first tick
     return { ...base, ...(JSON.parse(raw) as Book) }
+  }
+
+  /** Turned off in its settings with its own book still on record (retireBookOnStart): the book and the
+   *  mode it was in are kept in a file of their own and a fresh book starts, so its coins are the
+   *  treasury's and a later start with it turned on watches first and makes a new book from the treasury. */
+  private retire() {
+    const old = this.book
+    const file = join(CONFIG.dataDir, `taker-retired-${Date.now()}.json`)
+    try {
+      mkdirSync(CONFIG.dataDir, { recursive: true })
+      writeFileSync(file, JSON.stringify({ book: old, mode: this.loadMode() }))
+      rmSync(this.modeFile, { force: true })
+    } catch (e) {
+      this.errors.set('save', msg(e))
+    }
+    this.book = { version: 1, startedAt: Date.now(), trades: [], n: 0, profitUsd: 0, gasUsd: 0, volumeUsd: 0, reverts: 0, revertGasUsd: 0, settle: freshSettle() }
+    const own = old.own ?? old.start
+    console.log(`[taker] off in its settings: its book (${own ? `${own.native.toFixed(6)} wrapped ${NET.native} and ${usd(own.stable)}` : 'empty'}, ${old.n} trades) is retired to ${file}; those coins are the treasury's now`)
+    this.save()
   }
 
   private loadMode(): ModeFile | null {
@@ -808,23 +833,15 @@ export class Taker {
       this.shadowAt = x.now
       const hlFair = x.hlMid * hlBasis
       const hlDev = x.mid / hlFair - 1
-      const band = x.fee + x.edge
-      if (Math.abs(x.dev) <= band && Math.abs(hlDev) <= band) return
-      // one decision per pool state: a gap either source acts on is that source's to close once
-      if (x.s0Key === this.shadowKey) return
-      this.shadowKey = x.s0Key
       const inv = this.mode === 'watch' && this.book.watch?.inv ? { native: this.book.watch.inv.native * 1e18, stable: this.book.watch.inv.stable * 10 ** SD } : { native: Number(this.inv.native), stable: Number(this.inv.stable) }
-      const leg = (dev: number, fair: number): ShadowLeg | null => {
-        if (Math.abs(dev) <= band) return null
+      // one decision per pool state, and none on a state the taker's own trade made (shadowDecision)
+      const d = shadowDecision(this.shadowGate, { key: x.s0Key, bnDev: x.dev, hlDev, band: x.fee + x.edge }, (source, dev): ShadowLeg | null => {
         const side = dev > 0 ? 'sell' : 'buy'
-        const pl = this.plan(side, x.s, x.L, fair, x.fee, x.edge, inv)
+        const pl = this.plan(side, x.s, x.L, source === 'binance' ? x.fair : hlFair, x.fee, x.edge, inv)
         if (!pl) return null
         return side === 'sell' ? { side, native: pl.amountIn / 1e18, stable: pl.out / 10 ** SD } : { side, native: pl.out / 1e18, stable: pl.amountIn / 10 ** SD }
-      }
-      const binance = leg(x.dev, x.fair)
-      const hyperliquid = leg(hlDev, hlFair)
-      if (!binance && !hyperliquid) return
-      this.shadow.pending.push({ t: x.now, bn: x.fair0, gasUsd: this.gasUsd, binance, hyperliquid })
+      })
+      if (d) this.shadow.pending.push({ t: x.now, bn: x.fair0, gasUsd: this.gasUsd, ...d })
     } catch {}
   }
 

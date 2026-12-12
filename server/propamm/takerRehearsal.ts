@@ -7,7 +7,7 @@
 //   1. start a fork:  anvil --fork-url https://rpc.mainnet.chain.robinhood.com --port 8548
 //   2. FORK_URL=http://127.0.0.1:8548 npm run taker-rehearsal
 // eth_simulateV1 is served by a small proxy (snapshot, run, revert), as in dollarRehearsal.ts.
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -108,6 +108,8 @@ Object.assign(process.env, {
   // a short watch for the rehearsal: 20 seconds and one trade that would have filled
   PROPAMM_TAKER_WATCH_MIN: '0.33',
   PROPAMM_TAKER_WATCH_MIN_FILLS: '1',
+  // the Hyperliquid shadow beside it (on by default on Elysium only), to check which pool states it decides on
+  PROPAMM_HL_SHADOW: 'true',
   ANTHROPIC_API_KEY: '',
 })
 // a chain's own setting wins over the shared one: none may point at a real wallet here
@@ -229,6 +231,10 @@ await sleep(3_000)
 for (const t of tv().recent.slice(0, 6)) console.log(`       ${t.side === 'sell' ? 'sold' : 'bought'} ${t.native.toFixed(5)} WETH for ${usd(t.usd)} vs fair ${usd(t.fair)}: ${t.profitUsd >= 0 ? '+' : ''}$${t.profitUsd.toFixed(4)} after gas`)
 check(tv().recent.every((t: any) => t.usd <= PROP.takerMaxTradeUsd * 1.01), `each trade within the ${usd(PROP.takerMaxTradeUsd)} cap`)
 check(tv().recent.every((t: any) => t.profitUsd >= 0), 'every trade at or above fair after gas')
+const slot0Abi = parseAbi(['function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16, uint16, uint16, uint8, bool)'])
+const [sqrtNow] = await pub.readContract({ address: tv().pool.address as Address, abi: slot0Abi, functionName: 'slot0' })
+const gateKey = (taker as unknown as { shadowGate: { key: string } }).shadowGate.key
+check(!!taker.hl && gateKey === sqrtNow.toString(), `the pool state its own last trade made gets no Hyperliquid shadow decision (gate ${gateKey.slice(0, 12)}..., pool ${sqrtNow.toString().slice(0, 12)}...)`)
 const inv = tv().inventory
 const wallet2 = Number(await bal(ADDR.stable, treasury.address)) / 1e6
 check(Math.abs(wallet2 - otherUsd - inv.stable) < 0.01, `its book follows its trades, the other dollars untouched (book ${usd(inv.stable)}, wallet ${usd(wallet2)})`)
@@ -251,6 +257,19 @@ await taker.stop()
 taker = new Taker(() => ({}) as never)
 check(taker.mode === 'watch' && !taker.auto, 'after a restart it is still in watch, and stays there')
 check(Math.abs(Number(taker.reservedStable()) / 1e6 - inv.stable) < 0.5, 'and its book is remembered')
+
+section('5. Turned off in its settings: its book is retired, and turned on again it starts over')
+await taker.stop()
+const nOff = await nonce()
+const off = new Taker(() => ({}) as never, { off: true })
+check(!off.enabled && off.reservedStable() === 0n && off.reservedOf(ADDR.weth) === 0n && off.reservedOf(ADDR.stable) === 0n, 'off in its settings, it reserves nothing: its coins are the treasury\'s')
+const { CONFIG } = await import('../agent/config.ts')
+const retired = readdirSync(CONFIG.dataDir).filter((f) => f.startsWith('taker-retired-'))
+const rec = retired.length === 1 ? (JSON.parse(readFileSync(join(CONFIG.dataDir, retired[0]), 'utf8')) as { book: { own?: { native: number; stable: number }; n: number }; mode: { mode: string } | null }) : null
+check(!!rec && Math.abs((rec.book.own?.stable ?? -1) - inv.stable) < 0.5 && Math.abs((rec.book.own?.native ?? -1) - inv.native) < 1e-4 && rec.book.n === tv().trades && rec.mode?.mode === 'watch', `its old book (${rec?.book.own?.native.toFixed(6)} WETH and ${usd(rec?.book.own?.stable ?? 0)}, ${rec?.book.n} trades) and its mode are kept in ${retired[0]}`)
+check((await nonce()) === nOff, 'nothing was sent')
+taker = new Taker(() => ({}) as never)
+check(taker.enabled && taker.mode === 'watch' && taker.reservedStable() === 0n && !tv().start && tv().trades === 0, 'turned on again it watches first, with no old book to trust: going live makes a new one from the treasury')
 
 console.log(`\n${checks.filter((c) => c.ok).length} of ${checks.length} checks passed`)
 proxy.close()

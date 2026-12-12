@@ -305,7 +305,7 @@ if (TAKER) {
   section('T5. Loss limit')
   const keep = PROP.takerMaxLossUsd
   ;(PROP as any).takerMaxLossUsd = -1000
-  await until('halts past the loss limit', () => tv().status === 'halted' && /against holding/.test(tv().reason), 5_000)
+  await until('halts past the loss limit', () => tv().status === 'halted' && /against holding|valued where the pool settled/.test(tv().reason), 5_000)
   ;(PROP as any).takerMaxLossUsd = keep
   await until('and resumes under it', () => tv().status === 'watching', 5_000)
   await taker.stop()

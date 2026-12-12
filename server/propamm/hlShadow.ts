@@ -9,6 +9,7 @@
 // switch needs an owner's approval: nothing here changes the source or trades on Hyperliquid's price.
 //
 // Everything below is pure arithmetic on the shadow's record (npm run unit-test checks it).
+import { decodeEventLog, parseAbi, type Hex } from 'viem'
 import { settledFair, settledProfit } from './takerRules.ts'
 
 /** One side of a decision: the trade that source would send, in human units, or null for none. */
@@ -27,6 +28,52 @@ export interface ShadowDecision {
   gasUsd: number
   binance: ShadowLeg | null
   hyperliquid: ShadowLeg | null
+}
+
+/** Which pool states get a decision. `key` is the last pool state (its sqrt price) that either got one
+ *  or that the taker's own live trade produced. */
+export interface ShadowGate {
+  key: string
+}
+
+/** The decision at one pool state, or null for none. One decision per pool state: a gap either source
+ *  acts on is that source's to close once. A state the taker's own live trade produced (ownTradeLanded)
+ *  gets none: a Hyperliquid-priced taker would never have seen it, since it had already traded the gap
+ *  to its own edge at the state before, so a second Hyperliquid leg there would count that stretch twice
+ *  (and Binance would never get the mirror case). `leg` plans one source's trade for its deviation. */
+export function shadowDecision(
+  g: ShadowGate,
+  x: { key: string; bnDev: number; hlDev: number; band: number },
+  leg: (source: 'binance' | 'hyperliquid', dev: number) => ShadowLeg | null,
+): { binance: ShadowLeg | null; hyperliquid: ShadowLeg | null } | null {
+  if (Math.abs(x.bnDev) <= x.band && Math.abs(x.hlDev) <= x.band) return null
+  if (x.key === g.key) return null
+  g.key = x.key
+  const binance = Math.abs(x.bnDev) > x.band ? leg('binance', x.bnDev) : null
+  const hyperliquid = Math.abs(x.hlDev) > x.band ? leg('hyperliquid', x.hlDev) : null
+  return binance || hyperliquid ? { binance, hyperliquid } : null
+}
+
+/** The taker's own live trade left the pool at `key`: no decision there; the next pool state an outside
+ *  swap makes gets one again. */
+export function ownTradeLanded(g: ShadowGate, key: string | null) {
+  if (key) g.key = key
+}
+
+const swapEvent = parseAbi(['event Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick)'])
+
+/** The v3 pool's sqrt price after a trade, from the last Swap event the pool logged in its receipt, as
+ *  the decimal string the taker keys pool states by; null when the receipt holds none. */
+export function poolPriceAfter(logs: readonly { address: string; data: Hex; topics: readonly Hex[] }[], pool: string): string | null {
+  let key: string | null = null
+  for (const lg of logs) {
+    if (lg.address.toLowerCase() !== pool.toLowerCase()) continue
+    try {
+      const ev = decodeEventLog({ abi: swapEvent, data: lg.data, topics: lg.topics as [Hex, ...Hex[]] })
+      if (ev.eventName === 'Swap') key = ev.args.sqrtPriceX96.toString()
+    } catch {}
+  }
+  return key
 }
 
 /** One hour of the shadow running: seconds it watched, decisions settled, dollars each source made. */

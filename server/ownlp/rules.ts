@@ -393,6 +393,13 @@ export const entryCostBps = (amountIn: number, out: number, ownOutPerIn: number)
 /** The gap allowance of an entry, in basis points: its own maxEntryGapBps, never past the owners' 0.3%. */
 export const entryGapBps = (e: Entry) => Math.min(BOOK.maxEntryGapBps, Math.max(0, Number(e.maxEntryGapBps) || 0))
 
+/** The gap allowance an owner's new entry asks for, in basis points: none given (missing, empty or not a
+ *  number) is the owners' 0.3%; an explicit amount is kept, 0 included, within 0 and 0.3%. */
+export function askedEntryGapBps(v: unknown): number {
+  const g = v === undefined || v === null || (typeof v === 'string' && v.trim() === '') ? NaN : Number(v)
+  return Number.isFinite(g) ? Math.min(BOOK.maxEntryGapBps, Math.max(0, g)) : BOOK.maxEntryGapBps
+}
+
 /** The most an entry swap may cost: what swapping inside the pool itself costs (its fee) plus the gap
  *  allowance (at most 0.3%, the owners' rule). Past that there is no entry: it waits for the pools to line up. */
 export const maxEntryCostBps = (e: Entry) => e.pool.fee / 100 + entryGapBps(e)

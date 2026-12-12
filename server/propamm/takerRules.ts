@@ -80,6 +80,15 @@ export function bookFunding(capitalUsd: number, freeNativeUsd: number) {
   return use >= 10 ? use : null
 }
 
+/** A start with the pool arbitrage turned off in its settings while the chain's agent is live: an own
+ *  book it still holds (allocated mode) is retired. Its coins stay in the wallet and are the treasury's
+ *  from then on, free for the dollar picks and own liquidity, so a later start with it turned on again
+ *  must make a new book from the treasury rather than trust the old one, whose coins may be in use
+ *  elsewhere by then. Not in paper mode, where nothing signs and the coins stay where they are. */
+export function retireBookOnStart(x: { on: boolean; agentLive: boolean; allocated: boolean; book: { own?: unknown; start?: unknown } }) {
+  return !x.on && x.agentLive && x.allocated && !!(x.book.own || x.book.start)
+}
+
 /** The pool arbitrage's stop: its yardstick (below) more than `maxLossUsd` down halts its trading (and
  *  alerts the owners once). `by` names the figure that is down. Null while within the limit. */
 export function lossHalt(pnlUsd: number, maxLossUsd: number, by = 'against holding'): string | null {

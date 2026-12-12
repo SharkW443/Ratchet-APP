@@ -9,6 +9,7 @@ import type { IncomingMessage } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { encodeAbiParameters, encodeEventTopics, parseAbi, type Hex } from 'viem'
 import { checkGates, POLICY, scoreFactors, sizePct, totalScore, type Gates, type Signals } from '../src/lib/policy.ts'
 import { adminRefusal, OWNER_ACTIONS, ownerActionsOn } from './adminpolicy.ts'
 import { capacityFor, exitDecision, exitReason, pickStep, plannedSizeUsd, rangeStep, type ExitIn } from './agent/rules.ts'
@@ -22,13 +23,13 @@ import { assign, buildTrades, replayBook, verdictOf, type BookOpts, type PairVie
 import { DOLLAR, allowMatches, dollarExitReason, dollarStep, dollarWanted, funding, migrateClosed, ownerBlocked, recentreDue, tokenShare, tokenUsd } from './agent/dollarRules.ts'
 import { slimPick, toDollarFeed, toFeed, type DollarFeed } from './agent/pickFeed.ts'
 import { pickTicks } from './agent/trader.ts'
-import { bookFunding, lossHalt, openTradeValue, planTrade, SETTLE_TO_MS, settledFair, settledProfit, STOP_REALERT_MS, stopAlertDue, swapOut, watchVerdict, yardstick } from './propamm/takerRules.ts'
-import { freshRecord, HOUR_MS, legValue, markWatched, settleDecisions, shadowStats, type ShadowHour } from './propamm/hlShadow.ts'
+import { bookFunding, lossHalt, retireBookOnStart, openTradeValue, planTrade, SETTLE_TO_MS, settledFair, settledProfit, STOP_REALERT_MS, stopAlertDue, swapOut, watchVerdict, yardstick } from './propamm/takerRules.ts'
+import { freshRecord, HOUR_MS, legValue, markWatched, ownTradeLanded, poolPriceAfter, settleDecisions, shadowDecision, shadowStats, type ShadowGate, type ShadowHour, type ShadowLeg } from './propamm/hlShadow.ts'
 import { checkRelayQuote, TREASURIES } from './agent/relay.ts'
 import { RATCHET_POOL, reviewedPool } from '../src/lib/reviewedPools.ts'
 import { basePrice, priceChange, toCandles } from './pools/candles.ts'
 import { buyAmount, liquidityFor, liquidityInBand, minOutInBand, perUnit, rangeAbove, rangeAround, share1, sqrtAtTick, token1InBand } from '../src/lib/lpMath.ts'
-import { allowed, approvalKey, BOOK, brakeOf, breakdown, createPriceOk, entryCostBps, entryCostOk, entryFloorOut, entryGapBps, maxEntryCostBps, maxExitCostBps, centredTicks, collectDue, g2, gate, killReason, lpFeePips, net7d, oneSidedTicks, pauseDue, profitBook as ownProfitBook, realVolume, recentreCostOk, recentreDue as ownRecentreDue, reenterOk, sizeFor, stopReason, v4SwapFee, volumeFloorUsd, volumeOk, widthOf, type Approval, type Entry, type Marks, type SizeIn } from './ownlp/rules.ts'
+import { allowed, approvalKey, askedEntryGapBps, BOOK, brakeOf, breakdown, createPriceOk, entryCostBps, entryCostOk, entryFloorOut, entryGapBps, maxEntryCostBps, maxExitCostBps, centredTicks, collectDue, g2, gate, killReason, lpFeePips, net7d, oneSidedTicks, pauseDue, profitBook as ownProfitBook, realVolume, recentreCostOk, recentreDue as ownRecentreDue, reenterOk, sizeFor, stopReason, v4SwapFee, volumeFloorUsd, volumeOk, widthOf, type Approval, type Entry, type Marks, type SizeIn } from './ownlp/rules.ts'
 import { DEFAULT_ENTRIES, keepsOtherCoin } from './ownlp/entries.ts'
 import { sqrtPriceX96Of } from './ownlp/venues.ts'
 import { perDay, run as replayRun } from './pools/strategy.ts'
@@ -309,6 +310,11 @@ check('at the position count limit: nothing', capacityFor({ ...cap, openPosition
   check('yardstick: the smaller of the settled result and the profit vs holding', yardstick(0.3, 0.6) === 0.3 && yardstick(0.65, 0.45) === 0.45 && yardstick(-1.6, 0.4) === -1.6)
   check('yardstick: the loss limit halts on settled losses a price gain hides', lossHalt(yardstick(-1.6, 0.4), 1.5) !== null && lossHalt(yardstick(0.2, -1.4), 1.5) === null)
   check('settled yardstick: a trade waits 11 minutes', SETTLE_TO_MS === 660_000)
+  // turned off in its settings with its own book on record: retired, so the coins are the treasury's and
+  // a later start with it on makes a new book instead of trusting the old one
+  const held = { own: { native: 0.01, stable: 25 }, start: { native: 0.012, stable: 24 } }
+  check('pool arbitrage off in its settings on a live chain: its own book is retired', retireBookOnStart({ on: false, agentLive: true, allocated: true, book: held }) && retireBookOnStart({ on: false, agentLive: true, allocated: true, book: { start: held.start } }))
+  check('its book is kept while it is on, in paper mode, without a book of its own, or with none yet', !retireBookOnStart({ on: true, agentLive: true, allocated: true, book: held }) && !retireBookOnStart({ on: false, agentLive: false, allocated: true, book: held }) && !retireBookOnStart({ on: false, agentLive: true, allocated: false, book: held }) && !retireBookOnStart({ on: false, agentLive: true, allocated: true, book: {} }))
 }
 
 // ---------------------------------------------------------------- Hyperliquid shadow statistics (hlShadow.ts)
@@ -350,6 +356,32 @@ check('at the position count limit: nothing', capacityFor({ ...cap, openPosition
   r.pending.push({ t, bn: 40, gasUsd: 0.005, binance: null, hyperliquid: { side: 'sell', native: 0.5, stable: 20 } })
   settleDecisions(r, t + 700_000, 40, [], SETTLE_TO_MS)
   check('shadow: a decision without enough pool readings is dropped, not guessed', r.pending.length === 0 && r.dropped === 1 && r.hours[0].n === 1)
+  // one decision per pool state, and none on the state the taker's own live trade made
+  const band = 0.001 // fee 5 bp + edge 5 bp
+  const legOf = (source: 'binance' | 'hyperliquid', dev: number): ShadowLeg => ({ side: dev > 0 ? 'sell' : 'buy', native: Math.abs(dev) * 100, stable: source === 'binance' ? 1 : 2 })
+  const g: ShadowGate = { key: '' }
+  // S1: 25 bp under Binance's fair, Hyperliquid's fair 6 bp further: both legs, each to its own edge
+  const d1 = shadowDecision(g, { key: 'S1', bnDev: -0.0025, hlDev: -0.0031, band }, legOf)
+  check('shadow gate: a pool state past both bands records both legs', !!d1?.binance && !!d1?.hyperliquid && g.key === 'S1')
+  check('shadow gate: the same pool state is decided once', shadowDecision(g, { key: 'S1', bnDev: -0.0025, hlDev: -0.0031, band }, legOf) === null)
+  // the live Binance trade lands at Binance's edge (S2); Hyperliquid's fair is still 6 bp past it
+  ownTradeLanded(g, 'S2')
+  check('shadow gate: no second Hyperliquid leg on the state the taker\'s own trade made', shadowDecision(g, { key: 'S2', bnDev: -0.001, hlDev: -0.0016, band }, legOf) === null)
+  const d3 = shadowDecision(g, { key: 'S3', bnDev: -0.0012, hlDev: -0.0018, band }, legOf)
+  check('shadow gate: an outside swap to a new state is decided again', !!d3?.binance && !!d3?.hyperliquid && g.key === 'S3')
+  check('shadow gate: inside both bands, nothing; one side past its band, that leg only', shadowDecision({ key: '' }, { key: 'S4', bnDev: 0.0005, hlDev: -0.0009, band }, legOf) === null && (() => { const x = shadowDecision({ key: '' }, { key: 'S5', bnDev: 0.0005, hlDev: 0.0016, band }, legOf); return x?.binance === null && x?.hyperliquid?.side === 'sell' })())
+  ownTradeLanded(g, null)
+  check('shadow gate: a receipt without a Swap log leaves the gate as it was', g.key === 'S3')
+  // the post-trade sqrt price from the pool's Swap event in the receipt
+  const POOL = '0x1111111111111111111111111111111111111111'
+  const swapAbi = parseAbi(['event Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick)'])
+  const swapLog = (address: string, sqrtP: bigint) => ({
+    address,
+    topics: encodeEventTopics({ abi: swapAbi, eventName: 'Swap', args: { sender: POOL, recipient: POOL } }) as Hex[],
+    data: encodeAbiParameters([{ type: 'int256' }, { type: 'int256' }, { type: 'uint160' }, { type: 'uint128' }, { type: 'int24' }], [-(10n ** 18n), 40n * 10n ** 6n, sqrtP, 10n ** 20n, -200000]),
+  })
+  const transfer = { address: '0x2222222222222222222222222222222222222222', topics: ['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef' as Hex], data: '0x' as Hex }
+  check('shadow gate: the pool\'s price after a trade comes from its own Swap event', poolPriceAfter([transfer, swapLog(POOL, 123456789n)], POOL.toUpperCase().replace('0X', '0x')) === '123456789' && poolPriceAfter([swapLog('0x3333333333333333333333333333333333333333', 5n)], POOL) === null && poolPriceAfter([], POOL) === null)
 }
 
 // ---------------------------------------------------------------- $RATCHET market making: re-centre backoff (server/propamm/ratchetLpRules.ts)
@@ -681,6 +713,7 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
   // the owners' entry rule: an entry's cost (fee + impact of its opening swap against the pool's mid) at most the pool's fee + 0.3%
   check('entry rule: the allowance over the pool\'s fee is 0.3% at most', BOOK.maxEntryGapBps === 30 && DEFAULT_ENTRIES.every((e) => entryGapBps(e) <= 30 && e.maxEntryGapBps <= 30))
   check('entry rule: an entry asking for a 1% allowance is held to 0.3%; one asking for less keeps it', entryGapBps({ ...pltr, maxEntryGapBps: 100 }) === 30 && maxEntryCostBps({ ...pltr, maxEntryGapBps: 100 }) === 130 && entryGapBps({ ...pltr, maxEntryGapBps: 10 }) === 10 && entryGapBps({ ...pltr, maxEntryGapBps: -5 }) === 0)
+  check('entry rule: an owner\'s new entry asking for a 0 bp allowance keeps 0; none given is 0.3%; past 0.3% is 0.3%', askedEntryGapBps(0) === 0 && askedEntryGapBps('0') === 0 && askedEntryGapBps(10) === 10 && askedEntryGapBps(undefined) === 30 && askedEntryGapBps(null) === 30 && askedEntryGapBps('') === 30 && askedEntryGapBps('x') === 30 && askedEntryGapBps(100) === 30 && askedEntryGapBps(-5) === 0 && entryGapBps({ ...pltr, maxEntryGapBps: askedEntryGapBps(0) }) === 0)
   check('entry rule: the $RATCHET pools to create may pay at most their 1% fee + 0.3% to enter', DEFAULT_ENTRIES.filter((e) => e.category === 'ratchet').every((e) => maxEntryCostBps(e) === 130))
   check('entry rule: PLTR enters at 1.30%, not at 1.31%; an unpriced swap never enters', entryCostOk(pltr, 130).ok && !entryCostOk(pltr, 130.01).ok && !entryCostOk(pltr, Infinity).ok && /1\.30%/.test(entryCostOk(pltr, 131).why ?? ''))
   const quoted = 1_975_000n // 1e6 in at a mid of 2 out per in: a 1.25% cost

@@ -11,12 +11,14 @@ import { propammAdmin } from './propamm/admin.ts'
 import { indexAdmin } from './indexes/admin.ts'
 import { safeAdmin } from './safe/admin.ts'
 import { PropAmm } from './propamm/quoter.ts'
-import { ADDR, ETH, NET, erc20Abi, pub, treasury } from './agent/chain.ts'
+import { ADDR, ETH, NET, erc20Abi, keyProblem, pub, treasury } from './agent/chain.ts'
 import { SAFE_ADDRESS } from '../src/lib/safe.ts'
 import { Taker } from './propamm/taker.ts'
 import { PROP } from './propamm/config.ts'
 import { RatchetLp } from './propamm/ratchetLp.ts'
 import { OwnLp, type OwnLpContext } from './ownlp/manager.ts'
+import { isLive, liveBlocked } from './agent/trader.ts'
+import { stopsOffProblem, type HeldLive } from './alerts.ts'
 
 type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'picks'; picks: PickFeed[]; raw?: unknown[] } | { type: 'ownlpContext'; context: OwnLpContext } | { type: 'sources'; otherChains: number } | { type: 'bridgesPending'; list: Record<string, unknown>[] } | { type: 'bridgeSent'; bridge: Record<string, unknown> } | { type: 'bridgesCredited'; ids: string[] } | { type: 'shutdown' }
 
@@ -121,7 +123,7 @@ setInterval(() => {
     const r = ratchetLp.view()
     // toBurnUsd: its ETH fees set aside for the burn so far; ethFeesWaitingUsd: unwrapped and not yet
     const rlp = r ? { ...r, toBurnUsd: given('ratchetLp', r.startedAt), ethFeesWaitingUsd: Math.max(0, r.feesEthUsd - given('ratchetLp', r.startedAt)) } : r
-    process.send?.({ type: 'propamm', view: { ...v, toBurnUsd: given('quoter', v.startedAt), taker: t ? { ...t, toBurnUsd: given('taker', t.startedAt) } : t, ratchetLp: rlp, ownLp: o ? { ...o, toBurnUsd: given('ownLp', o.startedAt) } : null } })
+    process.send?.({ type: 'propamm', view: { ...v, toBurnUsd: given('quoter', v.startedAt), taker: t ? { ...t, toBurnUsd: given('taker', t.startedAt) } : t, ratchetLp: rlp, ownLp: o ? { ...o, toBurnUsd: given('ownLp', o.startedAt) } : null, shadow: taker.shadowView() } })
   } catch (e) {
     console.error('[worker] could not send prop AMM state:', (e as Error).message)
   }
@@ -164,6 +166,17 @@ setInterval(() => void readWallet().catch((e: Error) => console.error('[worker] 
 setTimeout(() => void readSafe().catch(() => {}), 5_000)
 setInterval(() => void readSafe().catch((e: Error) => console.error('[worker] could not read the multisig:', e.message)), 20_000)
 
+/** Every live position on this chain, in every book: the agent's own (its live books), the dollar picks,
+ *  the $RATCHET market making and live own liquidity. */
+function heldLive(): HeldLive[] {
+  const own = agent.s.mode === 'live' ? agent.s.positionOrder.map((id) => agent.s.positions[id]).filter((p) => p && p.status === 'active' && !p.paper) : []
+  return [...own.map((p) => ({ label: `${p.pick?.pair ?? p.symbol} (${p.id})`, usd: p.depositedUsd })), ...dollars.heldLive(), ...ratchetLp.heldLive(), ...ownLp.heldLive()]
+}
+
+/** A setting that leaves live positions with no stop running (only an agent that is not live can: every
+ *  book's own off switch stops new entries only), for /api/health. */
+const stopsOff = () => stopsOffProblem({ agentModeLive: CONFIG.live, liveBlocked: liveBlocked() ?? (agent.halted || keyProblem || null), isLive: isLive(), held: heldLive() })
+
 let sent = -1
 setInterval(() => {
   if (agent.lastTickAt === sent || !process.send) return
@@ -179,6 +192,7 @@ setInterval(() => {
     const burn = burnLive(burnSources)
     const toBurnNow = burn.toBurn
     Object.assign(world.live, burn)
+    world.live.stopsOff = stopsOff()
     // what the books made and have not set aside yet (the market making's unwrapped ETH fees, a closed
     // pick's last fees) sits in the treasury's coins and in what waits to be burned: count it once,
     // with the burn

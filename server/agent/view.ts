@@ -17,6 +17,7 @@ import { agent, pickStatus } from './agent.ts'
 import { actor, isLive, liveBlocked } from './trader.ts'
 import type { PoolRec, PosRec } from './state.ts'
 import { holdOf, splitBurns } from './feeBooks.ts'
+import { recentAlerts } from '../alerts.ts'
 
 const CH = CONFIG.chain
 // ids are prefixed by chain: the same pool id or token address can exist on both chains
@@ -60,6 +61,10 @@ export interface LiveInfo {
   leftovers?: { symbol: string; since: number; tries: number; lastError: string | null }[]
   unsettled?: { hash: string; label: string; at: number }[]
   reconcile?: string | null
+  /** Exits a stop rule took in the last 24 hours, newest first (server/alerts.ts); /api/health lists them. */
+  alerts?: { t: number; title: string; detail: string; tx: string | null }[]
+  /** Set by the worker: the live positions left with no stop running, and the setting that does it. */
+  stopsOff?: string | null
   cursor: string
   watching: number
   /** Ratchet Picks the agent received and the ones it provides to. */
@@ -241,6 +246,7 @@ export function buildWorld(): LiveWorld {
       leftovers: Object.entries(st.leftovers ?? {}).map(([id, l]) => ({ symbol: st.pools[id]?.symbol ?? id.slice(0, 10), since: l.since, tries: l.tries, lastError: l.lastError ?? null })),
       unsettled: (st.unsettled ?? []).map((u) => ({ hash: u.hash, label: u.label, at: u.at })),
       reconcile: st.reconcile ?? null,
+      alerts: recentAlerts(st.events, Date.now()).map((e) => ({ t: e.t, title: e.title, detail: e.detail, tx: e.tx ?? null })),
       cursor: st.cursor,
       watching: Object.values(st.pools).filter((p) => p.status === 'watch' && !p.verdict).length,
       picks: pickStatus(),

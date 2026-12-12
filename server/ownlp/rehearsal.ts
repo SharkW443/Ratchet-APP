@@ -6,7 +6,10 @@
 // Steps (each prints PASS or FAIL per check, then the step's result and the treasury's gas in dollars at
 // Robinhood Chain's 0.02 gwei):
 //    1. paper while nothing is approved; a live open is refused until the owners approve (ownLpApprove)
-//    2. USDG/PLTR opens live with $150, its entry swap through the PLTR v3 0.3% pool
+//    2. the owners' entry rule: the plan shows the entry swap's cost and its cap (the pool's fee + 0.3%);
+//       an entry swap pushed past the cap while in flight reverts and nothing enters, where a 1% slippage
+//       alone would have let it in; then USDG/PLTR opens live with $150, its entry swap through the PLTR
+//       v3 0.3% pool
 //    3. a trader's swaps: the position's marks and fees, checked against the pool's own numbers
 //    4. fees past $2 are collected, changed into ETH and booked for the burn (propProfit, source ownLp)
 //    5. pushed out of range; 13 h later (time warp) the G2 guard refuses a re-centre that would not pay
@@ -18,9 +21,12 @@
 //       withdraws the approval
 //   11. approved again: opened and closed by an owner; then the -5% against holding stop
 //   12. a pool someone created first at another price is refused, nothing sent
-//   13. a NEW hookless v4 pool at a missing tier (USDG/PLTR 0.5%, added by the owners): created with
-//       initializePool + mint, swapped through with the Universal Router; its close finds the v3 route
-//       pushed off the market and waits with the coins (no sale), then sells once the pools line up
+//   13. a NEW hookless v4 pool at a missing tier (USDG/PLTR 0.5%, added by the owners): an owner entry
+//       asking for a 1% entry allowance is held to 0.3%; refused while its reference and the v3 pool
+//       disagree by more than 3%; created with initializePool + mint, swapped through with the Universal
+//       Router; its close finds the v3 route pushed off the market and waits with the coins (no sale),
+//       then sells once the pools line up. A pool whose reference moves more than 3% while its creation
+//       is in flight (USDG/PLTR 0.25%) has its range taken out at once
 //   14. the $RATCHET pools the owners asked for: ETH/RATCHET created one-sided, swapped, fees burned,
 //       closed with no $RATCHET sold; RATCHET/USDG created two-sided; a restart keeps the book
 //   15. OWNLP_MODE paper and off refuse live opens
@@ -29,8 +35,9 @@
 //       closes the cut-short open back to dollars
 //   17. a paused live position (an owner's pause) as PLTR falls: with the agent not live it is only
 //       marked (nothing sent, one alert); with OWNLP_MODE=paper its stop still closes it to USDG
-//   18. PROPAMM_MODE_ROBINHOOD=off: the Robinhood quoter posts nothing, the hook's coins stay counted,
-//       and the Elysium prop AMM and pool arbitrage settings are unchanged
+//   18. Robinhood Chain's quoter and pool arbitrage are off with no setting at all (a lost setting): the
+//       quoter posts nothing, the hook's coins stay counted, a shared setting cannot turn them on, only
+//       the chain's own can; the Elysium prop AMM and pool arbitrage settings are unchanged
 //   19. propammWithdraw with pauseFirst: one Safe proposal, run on the fork through the Safe by two of its
 //       owners; the hook ends paused and empty, its coins at the treasury
 //
@@ -109,7 +116,18 @@ let lock: Promise<unknown> = Promise.resolve()
 // receipt wait at the first refusal, so the send gives up at once (the test then moves the fork's clock too).
 const lost = { armed: false, on: false, hash: '', jumped: false }
 const APPROVALS = new Set(['0x095ea7b3', '0x87517c45']) // ERC-20 approve, Permit2 approve
+// A trade that lands just before ours: once set, the next transaction that is not an approval waits
+// while `front.run` moves a pool (a trader's swaps, sent through this proxy), then goes out.
+const front: { run: null | (() => Promise<unknown>) } = { run: null }
 async function handle(req: { id: unknown; method: string; params?: unknown[] }) {
+  if (req.method === 'eth_sendRawTransaction' && front.run) {
+    const tx = parseTransaction(String(req.params?.[0]) as Hex)
+    if (!APPROVALS.has(String(tx.data ?? '0x').slice(0, 10))) {
+      const run = front.run
+      front.run = null
+      await run()
+    }
+  }
   if (req.method === 'eth_sendRawTransaction' && lost.armed) {
     const tx = parseTransaction(String(req.params?.[0]) as Hex)
     if (!APPROVALS.has(String(tx.data ?? '0x').slice(0, 10))) {
@@ -190,14 +208,14 @@ Object.assign(process.env, {
   DATA_DIR: dataDir,
   AGENT_MODE: 'live',
   OWNLP_MODE: 'live',
-  // Phase 1: the Robinhood quoter is off; the hook stays deployed with its coins parked in it
-  PROPAMM_MODE_ROBINHOOD: 'off',
+  // Phase 1: the Robinhood quoter is off (the code's default there, no setting needed); the hook stays
+  // deployed with its coins parked in it
   PROPAMM_HOOK: HOOK,
   PROPAMM_TAKER: 'off',
   DOLLAR_PICKS: 'off',
   ANTHROPIC_API_KEY: '',
 })
-for (const k of ['TREASURY_PRIVATE_KEY_ROBINHOOD', 'TREASURY_ADDRESS_ROBINHOOD', 'AGENT_MODE_ROBINHOOD', 'OWNLP_MODE_ROBINHOOD', 'RPC_URL_ROBINHOOD_BACKUP', 'OWNLP_MAX_TOTAL_PCT', 'PROPAMM_MODE', 'PROPAMM_HOOK_ROBINHOOD', 'PROPAMM_OPERATOR_KEY', 'PROPAMM_OPERATOR_KEY_ROBINHOOD', 'PROPAMM_TAKER_ROBINHOOD']) delete process.env[k]
+for (const k of ['TREASURY_PRIVATE_KEY_ROBINHOOD', 'TREASURY_ADDRESS_ROBINHOOD', 'AGENT_MODE_ROBINHOOD', 'OWNLP_MODE_ROBINHOOD', 'RPC_URL_ROBINHOOD_BACKUP', 'OWNLP_MAX_TOTAL_PCT', 'PROPAMM_MODE', 'PROPAMM_MODE_ROBINHOOD', 'PROPAMM_HOOK_ROBINHOOD', 'PROPAMM_OPERATOR_KEY', 'PROPAMM_OPERATOR_KEY_ROBINHOOD', 'PROPAMM_TAKER_ROBINHOOD']) delete process.env[k]
 const { ADDR, DEAD, ETH, chainDef, erc20Abi, positionManagerAbi, pub } = await import('../agent/chain.ts')
 const { swapTx, approvalTxs, poolId } = await import('../agent/v4.ts')
 const { agent, maybeBookPropProfit, reconcile, setOtherNfts, setPropBooks } = await import('../agent/agent.ts')
@@ -206,8 +224,8 @@ const { amountsFor } = await import('../agent/math.ts')
 const { OwnLp } = await import('./manager.ts')
 const { blockLive } = await import('../agent/trader.ts')
 const { g2 } = await import('./rules.ts')
-const { v3SwapTx } = await import('./route.ts')
-const { hopPrice, poolOf, readPool, sqrtPriceX96Of, v3PoolAddress } = await import('./venues.ts')
+const { quoteLeg, v3SwapTx, venuesOf } = await import('./route.ts')
+const { hopPrice, poolOf, rawPrice, readPool, sqrtPriceX96Of, v3PoolAddress } = await import('./venues.ts')
 const { RATCHET_TOKEN } = await import('./entries.ts')
 const { PROP } = await import('../propamm/config.ts')
 const { PropAmm } = await import('../propamm/quoter.ts')
@@ -419,10 +437,51 @@ check(openPlan.sent === false && (await nonce()) === 0, `an open without "send" 
 console.log(`  caps: ${Object.entries(openPlan.plan.size.caps).map(([k, x]) => `${k} $${x.toFixed(0)}`).join(', ')}`)
 
 // ------------------------------------------------------------------ 2. the live open, its entry swap through the v3 0.3% pool
-await step('open USDG/PLTR $150 live, the entry swap through the PLTR v3 0.3% pool')
+await step("the owners' entry rule (an entry swap pushed past the pool's fee + 0.3% reverts, nothing enters); then USDG/PLTR $150 live through the PLTR v3 0.3% pool")
 const gapV4 = (await readPool(pltrPool)).tick
 const gapV3 = await v3Tick()
 console.log(`  v4 1% pool tick ${gapV4}, v3 0.3% pool tick ${gapV3}: a ${((1.0001 ** Math.abs(gapV4 - gapV3) - 1) * 100).toFixed(2)}% gap`)
+type EntrySwapPlan = { venue: string; feePct: number; inUsd: number; costPct: number; maxCostPct: number } & { refused?: string }
+const entryPlan = async () => ((await lp.admin('ownLpOpen', { id: PLTR_ID })) as { plan: { entrySwap: EntrySwapPlan | null } }).plan.entrySwap
+const es0 = await entryPlan()
+check(!!es0 && !es0.refused && es0.maxCostPct === 1.3 && es0.costPct >= 0 && es0.costPct <= 1.3, `the plan shows the entry swap's cost against the v4 pool's price and the owners' cap: ${es0?.costPct?.toFixed(2)}% through ${es0?.venue} ${es0?.feePct}%, at most ${es0?.maxCostPct?.toFixed(2)}% (the pool's 1% fee + 0.3%)`)
+// the v3 route about 0.9% under the v4 pool: the cheapest entry now costs close to the cap
+await v3To(gapV4 - 90, 15)
+const es1 = await entryPlan()
+check(!!es1 && !es1.refused && es1.costPct > 0.9 && es1.costPct <= 1.3, `with the v3 route 0.9% under the v4 pool the cheapest entry costs ${es1?.costPct?.toFixed(2)}% (${es1?.venue} ${es1?.feePct}%): still inside the cap`)
+const midPre = rawPrice((await readPool(pltrPool)).sqrtP) // PLTR (raw) per USDG (raw) in the position's pool
+const [n2, pltr2, usdg2] = [await nonce(), await tok(PLTR, me), await tok(USDG, me)]
+const b2 = BigInt(await fork('eth_blockNumber'))
+// a trader's buys land just before the entry swap: both PLTR pools 0.5% dearer
+front.run = async () => {
+  await pushTo(tick, (a) => swapTx(pltrPool.key!, true, a, 0n), false, (await tick()) - 50, 300n * 10n ** 6n, 10)
+  await pushTo(v3Tick, (a) => v3SwapTx(USDG, PLTR, 3000, a, 0n, trader.address), false, (await v3Tick()) - 50, 300n * 10n ** 6n, 10)
+}
+let cutErr = ''
+try {
+  const r = (await lp.admin('ownLpOpen', { id: PLTR_ID, send: true })) as { ok: boolean; error?: string }
+  cutErr = r.ok ? '' : (r.error ?? 'failed')
+} catch (e) {
+  cutErr = (e as Error).message
+}
+front.run = null
+check(!!cutErr && !posOf(PLTR_ID), `the open did not go through: ${cutErr || 'it opened'}`)
+const sent2: { hash: string; status: string }[] = []
+for (let b = b2 + 1n; b <= BigInt(await fork('eth_blockNumber')); b++) {
+  for (const tx of (await fork('eth_getBlockByNumber', [toHex(b), true]))?.transactions ?? []) if (String(tx.from).toLowerCase() === me.toLowerCase()) sent2.push({ hash: tx.hash, status: (await fork('eth_getTransactionReceipt', [tx.hash])).status })
+}
+check(sent2.length === (await nonce()) - n2 && sent2.at(-1)?.status === '0x0' && sent2.slice(0, -1).every((t) => t.status === '0x1'), `its entry swap reverted on chain (${sent2.length} sent: ${sent2.map((t) => (t.status === '0x1' ? 'ok' : 'reverted')).join(', ')})`)
+check((await tok(PLTR, me)) === pltr2 && (await tok(USDG, me)) === usdg2 && !book().positions.some((p) => p.entryId === PLTR_ID && !p.paper), 'nothing entered: no PLTR bought, every dollar still in the wallet, no live position on the books')
+// what it would have got at that moment, against the price it was planned on
+const amt2 = BigInt(Math.floor((es1?.inUsd ?? 0) * 1e6))
+const q2 = (await Promise.all((await venuesOf(pltr, true)).map((pl) => quoteLeg(pl, USDG, amt2)))).filter((x) => !!x)
+const best2 = q2.reduce((a, b) => (b!.out > a!.out ? b : a), q2[0])
+const costNow = best2 ? (1 - Number(best2.out) / (Number(amt2) * midPre)) * 100 : NaN
+check(costNow > 1.3 && costNow < (es1?.costPct ?? 0) + 1, `it would have cost ${costNow.toFixed(2)}% (past the 1.30% cap): the 1% slippage alone allowed up to ${((es1?.costPct ?? 0) + 1).toFixed(2)}%, the owners' rule held it to 1.30%`)
+// the pools back where they were
+await pushTo(tick, (a) => swapTx(pltrPool.key!, false, a, 0n), true, gapV4, 2n * 10n ** 18n, 10)
+await v3To(gapV3, 10)
+console.log(`  the pools back: v4 tick ${await tick()} (was ${gapV4}), v3 tick ${await v3Tick()} (was ${gapV3})`)
 const usdg0 = await tok(USDG, me)
 const opened = (await lp.admin('ownLpOpen', { id: PLTR_ID, send: true })) as { ok: boolean; depositUsd: number; tokenId: string | null; error?: string }
 check(opened.ok === true, `ownLpOpen opened USDG/PLTR live${opened.ok ? '' : `: ${opened.error}`}`)
@@ -656,7 +715,7 @@ check((await nonce()) === n0, 'nothing was sent into it')
 await fork('evm_revert', [snap])
 
 // ------------------------------------------------------------------ 13. a NEW hookless v4 pool at a missing tier: create, swap through it, close
-await step('a new hookless v4 pool at a missing tier (USDG/PLTR 0.5%): created, swapped through with the Universal Router, closed')
+await step(`a new hookless v4 pool at a missing tier (USDG/PLTR 0.5%): created, swapped through with the Universal Router, closed; the owners' 3% rule on a new pool's starting price`)
 treasuryUsd = await treasuryNow()
 // the -5% stop above moved only the v4 1% pool: line the v3 0.3% pool up with it again
 console.log(`  the v3 0.3% pool lined up with the v4 1% pool: tick ${await v3To(await tick())} against ${await tick()}`)
@@ -670,6 +729,8 @@ const newEntry = {
   pool: { venue: 'v4', id: NEW_ID, token0: USDG, token1: PLTR, fee: 5_000, tickSpacing: 100 },
   create: { ref: [{ venue: 'v4', pool: pltr.pool.id, from: USDG, to: PLTR, key: { fee: 10_000, tickSpacing: 200, hooks: ZERO } }], maxDeviationBps: 50, reason: 'rehearsal: a tier no one has opened yet' },
   routes: [{ venue: 'v3', fee: 3000 }],
+  // asks for a 1% entry allowance: the owners' rule holds every entry to 0.3%
+  maxEntryGapBps: 100,
 }
 await refused(() => lp.admin('ownLpApprove', { entry: { ...newEntry, pool: { ...newEntry.pool, d0: 18 } }, send: true }), /6 decimals on chain/, 'an entry that names the wrong decimals is refused')
 await refused(() => lp.admin('ownLpApprove', { entry: { ...newEntry, id: 'rh-hooked', pool: { ...newEntry.pool, hooks: HOOK } }, send: true }), /no hook/, 'an entry with a hook is refused (Phase 1 is hookless)')
@@ -678,8 +739,17 @@ await refused(() => lp.admin('ownLpApprove', { entry: { ...newEntry, id: 'rh-wro
 await lp.admin('ownLpApprove', { entry: newEntry, send: true })
 const ne = lp.entry(NE)!
 check(!!ne && ne.pool.d0 === 6 && ne.pool.d1 === 18 && !!book().approvals[NE], `the owners' entry is approved, with USDG's 6 and PLTR's 18 decimals read from the chain`)
-const nplan = (await lp.admin('ownLpCreatePool', { id: NE })) as { sent: boolean; plan: { simulated: string; plan: { depositUsd: number; referencePrice: number } } }
+check(ne.maxEntryGapBps === 30, `it asked for a 1% entry allowance and is held to the owners' 0.3% (${ne.maxEntryGapBps} bp)`)
+// the owners' creation rule: its reference (the v4 1% pool) and a second source (the v3 0.3% pool) 4% apart
+const lined13 = await tick()
+await v3To(lined13 - 400, 20)
+const n13 = await nonce()
+await refused(() => lp.admin('ownLpCreatePool', { id: NE, send: true }), /from the v3 0\.3% pool's \(at most 3\.00%\)/, 'with its reference 4% from the v3 pool of the same pair, no pool is created')
+check((await nonce()) === n13 && !(await readPool(poolOf(ne.pool))).exists, 'nothing was sent and the pool does not exist')
+console.log(`  the v3 0.3% pool back in line: tick ${await v3To(lined13, 20)} against ${lined13}`)
+const nplan = (await lp.admin('ownLpCreatePool', { id: NE })) as { sent: boolean; plan: { simulated: string; plan: { depositUsd: number; referencePrice: number; referenceCheck: string; startVsReferencePct: number; maxStartVsReferencePct: number } } }
 check(nplan.sent === false && /^ok/.test(nplan.plan?.simulated ?? ''), `the creation plan simulates (${nplan.plan?.simulated}; $${nplan.plan?.plan?.depositUsd?.toFixed(2)})`)
+check(nplan.plan?.plan?.maxStartVsReferencePct === 3 && nplan.plan.plan.startVsReferencePct < 0.01 && /within/.test(nplan.plan.plan.referenceCheck), `it would start ${nplan.plan?.plan?.startVsReferencePct?.toFixed(4)}% from the reference price (at most ${nplan.plan?.plan?.maxStartVsReferencePct}%), the reference ${nplan.plan?.plan?.referenceCheck}`)
 const made0 = (await lp.admin('ownLpCreatePool', { id: NE, send: true })) as { sent: boolean; plan: { referencePrice: number; oneSided: boolean; depositUsd: number }; error?: string }
 const nSt = await readPool(poolOf(ne.pool))
 const nRef = (await readPool(pltrPool)).sqrtP
@@ -719,6 +789,35 @@ const nClosed = lastOf(NE)!
 check(nClosed.status === 'closed' && nClosed.exit?.amount1 === 0 && nClosed.exitWait === undefined, `once the pools lined up the close went through: the PLTR it took in was sold back, $${nClosed.exit?.usd.toFixed(2)} back of $${nClosed.depositUsd.toFixed(2)} (fees $${nClosed.feesCollectedUsd.toFixed(3)})`)
 check((await swapsIn(nClosed.txs.slice(nTx0))).some((x) => x.venue === 'v3' && x.pool === pltrV3) && book().alerts.some((a) => /waiting close went through/.test(a.text)), 'it sold through the v3 route once it was fair, and said so')
 check((await readPool(poolOf(ne.pool))).liquidity === 0n && lp.v4NftIds().length === 0, 'the pool is left with no liquidity and no NFT on the books')
+// the owners' creation rule once created: its reference moves more than 3% while the creation is in flight
+let tier: { fee: number; tickSpacing: number } | undefined
+for (const [fee, tickSpacing] of [[2_500, 50], [3_000, 60], [2_000, 40], [7_500, 150]]) {
+  const spec = { venue: 'v4' as const, id: poolId({ currency0: USDG, currency1: PLTR, fee, tickSpacing, hooks: ZERO }), token0: USDG, token1: PLTR, fee, tickSpacing, hooks: ZERO, d0: 6, d1: 18 }
+  if (!(await readPool(poolOf(spec))).exists) {
+    tier = { fee, tickSpacing }
+    break
+  }
+}
+const MV = 'rh-usdg-pltr-moved-new'
+const mvEntry = { ...newEntry, id: MV, pair: `USDG/PLTR ${tier!.fee / 1e4}%`, capUsd: 30, halfTicks: tier!.tickSpacing * 12, pool: { ...newEntry.pool, id: poolId({ currency0: USDG, currency1: PLTR, fee: tier!.fee, tickSpacing: tier!.tickSpacing, hooks: ZERO }), fee: tier!.fee, tickSpacing: tier!.tickSpacing } }
+await lp.admin('ownLpApprove', { entry: mvEntry, send: true })
+const mv = lp.entry(MV)!
+const ref13 = await tick()
+const usdgMv = await tok(USDG, me)
+// a trader sells PLTR into the reference pool (the v4 1% pool) right before the creation lands: 4% apart
+front.run = () => pushTo(tick, (a) => swapTx(pltrPool.key!, false, a, 0n), true, ref13 + 420, 20n * 10n ** 18n, 30)
+const moved = (await lp.admin('ownLpCreatePool', { id: MV, send: true })) as { sent: boolean; error?: string; plan: { startVsReferencePct: number } }
+front.run = null
+const mvSt = await readPool(poolOf(mv.pool))
+const mvPos = lastOf(MV)
+console.log(`  the reference moved to tick ${await tick()} (from ${ref13}) while the ${mv.pair} pool was created at tick ${mvSt.tick}`)
+check(moved.sent === true && /3% from the reference/.test(moved.error ?? '') && mvSt.exists, `the pool was created, then found ${(Math.abs(1.0001 ** (mvSt.tick - (await tick())) - 1) * 100).toFixed(2)}% from the reference read right after: ${moved.error}`)
+check(mvPos?.status === 'closed' && /away from the reference price/.test(mvPos.closeReason ?? '') && mvSt.liquidity === 0n, `its range was taken out at once: ${mvPos?.closeReason}`)
+check(book().alerts.some((a) => /started [\d.]+% away from the reference price/.test(a.text)) && !book().approvals[MV], 'the owners were alerted and the approval withdrawn')
+check(Math.abs(Number((await tok(USDG, me)) - usdgMv) / 1e6) < 0.05, `its dollars came back ($${(Number((await tok(USDG, me)) - usdgMv) / 1e6).toFixed(4)} net)`)
+// the reference pool back where it was, the v3 route in line with it
+await pushTo(tick, (a) => swapTx(pltrPool.key!, true, a, 0n), false, ref13, 3_000n * 10n ** 6n, 10)
+console.log(`  the v4 1% pool back at tick ${await tick()} (was ${ref13}), the v3 route at ${await v3To(await tick())}`)
 
 // ------------------------------------------------------------------ 14. the $RATCHET pools the owners asked for
 await step('ETH/RATCHET created one-sided, swapped through, its $RATCHET fees burned, closed with no $RATCHET sold; RATCHET/USDG two-sided; a restart')
@@ -867,12 +966,12 @@ check(st17.exit?.amount1 === 0 && (await tok(PLTR, me)) <= pltr16 + 10n ** 15n, 
 check(!book().approvals[PLTR_ID], 'the stop withdrew the approval')
 await lp.stop()
 
-// ------------------------------------------------------------------ 18. PROPAMM_MODE_ROBINHOOD=off
-await step('PROPAMM_MODE_ROBINHOOD=off: the Robinhood quoter posts nothing; the Elysium settings are unchanged')
+// ------------------------------------------------------------------ 18. Robinhood Chain: quoting and the pool arbitrage off by default
+await step('Robinhood Chain with no setting: the quoter posts nothing and the pool arbitrage is off; only the chain\'s own setting turns them on; Elysium unchanged')
 const inv0 = (await pub.readContract({ address: HOOK, abi: hookAbi, functionName: 'inventory' })) as [bigint, bigint]
 const hookPaused0 = (await pub.readContract({ address: HOOK, abi: hookAbi, functionName: 'paused' })) as boolean
 const quote0 = JSON.stringify(await pub.readContract({ address: HOOK, abi: hookAbi, functionName: 'quote' }), (_, x) => (typeof x === 'bigint' ? x.toString() : x))
-check(PROP.mode === 'off', `the Robinhood quoter's mode is ${PROP.mode}`)
+check(PROP.mode === 'off' && PROP.takerMode === 'off' && !PROP.taker, `with no PROPAMM setting at all the Robinhood quoter is ${PROP.mode} and its pool arbitrage ${PROP.takerMode}`)
 const amm = new PropAmm()
 const b0 = BigInt(await fork('eth_blockNumber'))
 await amm.start()
@@ -885,22 +984,28 @@ check(JSON.stringify(await pub.readContract({ address: HOOK, abi: hookAbi, funct
 const parkedUsd = (Number(inv0[0]) / 1e18) * ethUsd + Number(inv0[1]) / 1e6
 check(!!amm.parked && Math.abs(amm.parked.native - Number(inv0[0]) / 1e18) < 1e-12 && Math.abs(amm.parked.stable - Number(inv0[1]) / 1e6) < 1e-9 && Math.abs((av.parked?.totalUsd ?? 0) - parkedUsd) < 0.01, `the hook's coins stay parked and counted: ${(Number(inv0[0]) / 1e18).toFixed(6)} ETH and $${(Number(inv0[1]) / 1e6).toFixed(2)} ($${parkedUsd.toFixed(2)}), hook paused: ${hookPaused0}`)
 check(Math.abs(av.inventory.totalUsd - parkedUsd) < 0.01, `the prop AMM's inventory figure is the parked coins ($${av.inventory.totalUsd.toFixed(2)})`)
-// the same settings read by an Elysium and a Robinhood Chain server, with and without the switch
-const propOf = (chain: string, off: boolean) => {
+// the same settings read by an Elysium and a Robinhood Chain server, with and without each setting
+const propOf = (chain: string, extra: Record<string, string> = {}) => {
   const out = execFileSync(process.execPath, ['--experimental-strip-types', '--disable-warning=ExperimentalWarning', '--input-type=module', '-e', "const { PROP } = await import('./server/propamm/config.ts'); process.stdout.write('\\n@@' + JSON.stringify(PROP))"], {
     cwd: ROOT,
     encoding: 'utf8',
-    env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', CHAIN: chain, AGENT_MODE: 'live', TREASURY_PRIVATE_KEY: generatePrivateKey(), DATA_DIR: dataDir, ...(off ? { PROPAMM_MODE_ROBINHOOD: 'off' } : {}) },
+    env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', CHAIN: chain, AGENT_MODE: 'live', TREASURY_PRIVATE_KEY: generatePrivateKey(), DATA_DIR: dataDir, ...extra },
   })
   return JSON.parse(out.slice(out.lastIndexOf('@@') + 2)) as Record<string, unknown>
 }
-const elyOn = propOf('elysium', false)
-const elyOff = propOf('elysium', true)
-check(JSON.stringify(elyOn) === JSON.stringify(elyOff) && elyOff.mode === 'live' && elyOff.takerMode === 'live' && elyOff.taker === true, `Elysium with PROPAMM_MODE_ROBINHOOD=off: identical settings, the quoter ${elyOff.mode}, the pool arbitrage ${elyOff.takerMode} (${String(elyOff.symbol)}, ${elyOff.takerPoolFee} pool, edge ${elyOff.takerEdgeBps} bp)`)
-const rhOn = propOf('robinhood', false)
-const rhOff = propOf('robinhood', true)
-const diff = Object.keys(rhOn).filter((k) => JSON.stringify(rhOn[k]) !== JSON.stringify(rhOff[k]))
-check(diff.length === 1 && diff[0] === 'mode' && rhOff.mode === 'off', `on Robinhood Chain the switch changes only the quoter's mode (${diff.join(', ')}: ${String(rhOn.mode)} -> ${String(rhOff.mode)})`)
+const differ = (a: Record<string, unknown>, b: Record<string, unknown>) => Object.keys({ ...a, ...b }).filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]))
+const elyOn = propOf('elysium')
+const elyOff = propOf('elysium', { PROPAMM_MODE_ROBINHOOD: 'off', PROPAMM_TAKER_ROBINHOOD: 'off' })
+check(differ(elyOn, elyOff).length === 0 && elyOff.mode === 'live' && elyOff.takerMode === 'live' && elyOff.taker === true, `Elysium keeps its defaults, whatever Robinhood Chain's settings: the quoter ${elyOff.mode}, the pool arbitrage ${elyOff.takerMode} (${String(elyOff.symbol)}, ${elyOff.takerPoolFee} pool, edge ${elyOff.takerEdgeBps} bp)`)
+const rhNone = propOf('robinhood')
+check(rhNone.mode === 'off' && rhNone.takerMode === 'off' && rhNone.taker === false, `Robinhood Chain with no setting at all (a lost setting): the quoter ${String(rhNone.mode)}, the pool arbitrage ${String(rhNone.takerMode)}`)
+const rhShared = propOf('robinhood', { PROPAMM_MODE: 'live', PROPAMM_TAKER: 'live' })
+check(differ(rhNone, rhShared).length === 0, `the shared PROPAMM_MODE=live and PROPAMM_TAKER=live do not turn them on there (${differ(rhNone, rhShared).join(', ') || 'nothing changes'})`)
+const rhOn = propOf('robinhood', { PROPAMM_MODE_ROBINHOOD: 'live' })
+const diff = differ(rhNone, rhOn)
+check(diff.length === 1 && diff[0] === 'mode' && rhOn.mode === 'live', `only the chain's own PROPAMM_MODE_ROBINHOOD=live turns the quoter on, and changes nothing else (${diff.join(', ')}: ${String(rhNone.mode)} -> ${String(rhOn.mode)})`)
+const rhWatch = propOf('robinhood', { PROPAMM_TAKER_ROBINHOOD: 'watch' })
+check(rhWatch.takerMode === 'watch' && rhWatch.taker === true && rhWatch.mode === 'off', `and only PROPAMM_TAKER_ROBINHOOD turns the pool arbitrage on (${String(rhWatch.takerMode)}), the quoter staying ${String(rhWatch.mode)}`)
 
 // ------------------------------------------------------------------ 19. propammWithdraw pauseFirst through the Safe
 const owners = (await pub.readContract({ address: SAFE_ADDRESS, abi: safeAbi, functionName: 'getOwners' })) as Address[]

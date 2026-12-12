@@ -9,9 +9,10 @@ import type { IncomingMessage } from 'node:http'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { encodeAbiParameters, encodeEventTopics, encodeFunctionData, parseAbi, type Hex } from 'viem'
 import { checkGates, POLICY, scoreFactors, sizePct, totalScore, type Gates, type Signals } from '../src/lib/policy.ts'
 import { adminRefusal, OWNER_ACTIONS, ownerActionsOn } from './adminpolicy.ts'
-import { capacityFor, exitReason, plannedSizeUsd, type ExitIn } from './agent/rules.ts'
+import { capacityFor, exitDecision, exitReason, pickStep, plannedSizeUsd, rangeStep, type ExitIn } from './agent/rules.ts'
 import { sizeForImpact } from './agent/trader.ts'
 import { clientIp } from './clientip.ts'
 import { parseIndexKey } from '../src/lib/indexKey.ts'
@@ -21,23 +22,27 @@ import { burnAllHub, burnAllUsdFrom, countedLives } from './burnAllHub.ts'
 import { DEC11_FILL } from './agent/state.ts'
 import { mintTook } from './agent/trader.ts'
 import { assign, buildTrades, replayBook, verdictOf, type BookOpts, type PairView, type PoolTape, type Ref, type SpreadResult, type Trade } from './pools/propscout.ts'
-import { DOLLAR, dollarExitReason, dollarWanted, funding, recentreDue, tokenShare, tokenUsd } from './agent/dollarRules.ts'
+import { DOLLAR, allowMatches, dollarExitReason, dollarStep, dollarWanted, funding, migrateClosed, ownerBlocked, recentreDue, tokenShare, tokenUsd } from './agent/dollarRules.ts'
 import { slimPick, toDollarFeed, toFeed, type DollarFeed } from './agent/pickFeed.ts'
 import { pickTicks } from './agent/trader.ts'
-import { bookFunding, planTrade, swapOut, watchVerdict } from './propamm/takerRules.ts'
+import { bookFunding, lossHalt, retireBookOnStart, openTradeValue, planTrade, SETTLE_TO_MS, settledFair, settledProfit, STOP_REALERT_MS, stopAlertDue, swapOut, watchVerdict, yardstick } from './propamm/takerRules.ts'
+import { freshRecord, HOUR_MS, legValue, markWatched, ownTradeLanded, poolPriceAfter, settleDecisions, shadowDecision, shadowStats, type ShadowGate, type ShadowHour, type ShadowLeg } from './propamm/hlShadow.ts'
 import { arrivedOf, capitalStage, checkRelayCapitalQuote, checkRelayQuote, RELAY_STABLE, statusHashes, TREASURIES } from './agent/relay.ts'
 import { addAmountWei, addToPick, arrivalFlag, CAPITAL_RESEND_MS, capitalSendRefusal, depositOutcome, freeNative, holdsWei, holdVerdict, pickAddRefusal, useHolds } from './agent/capital.ts'
 import type { CapitalHold, PosRec } from './agent/state.ts'
-import { encodeFunctionData, parseAbi } from 'viem'
 import { RATCHET_POOL, reviewedPool } from '../src/lib/reviewedPools.ts'
 import { basePrice, priceChange, toCandles } from './pools/candles.ts'
 import { buyAmount, liquidityFor, liquidityInBand, minOutInBand, perUnit, rangeAbove, rangeAround, share1, sqrtAtTick, token1InBand } from '../src/lib/lpMath.ts'
-import { allowed, approvalKey, BOOK, brakeOf, breakdown, entryCostBps, maxEntryCostBps, maxExitCostBps, centredTicks, collectDue, g2, gate, killReason, lpFeePips, net7d, oneSidedTicks, pauseDue, profitBook as ownProfitBook, realVolume, recentreCostOk, recentreDue as ownRecentreDue, reenterOk, sizeFor, stopReason, v4SwapFee, volumeFloorUsd, volumeOk, widthOf, type Approval, type Entry, type Marks, type SizeIn } from './ownlp/rules.ts'
+import { allowed, approvalKey, askedEntryGapBps, BOOK, brakeOf, breakdown, createPriceOk, entryCostBps, entryCostOk, entryFloorOut, entryGapBps, maxEntryCostBps, maxExitCostBps, centredTicks, collectDue, g2, gate, killReason, lpFeePips, net7d, oneSidedTicks, pauseDue, profitBook as ownProfitBook, realVolume, recentreCostOk, recentreDue as ownRecentreDue, reenterOk, sizeFor, stopReason, v4SwapFee, volumeFloorUsd, volumeOk, widthOf, type Approval, type Entry, type Marks, type SizeIn } from './ownlp/rules.ts'
 import { DEFAULT_ENTRIES, keepsOtherCoin } from './ownlp/entries.ts'
 import { sqrtPriceX96Of } from './ownlp/venues.ts'
 import { perDay, run as replayRun } from './pools/strategy.ts'
 import { outOfRangeSince } from './pools/fleet.ts'
 import { burnedSince, burnSplit, pickPrincipal, rlpPrincipal, rlpVsHold, toBurnOnChain, yearlyFeeRate } from '../src/lib/figures.ts'
+import { postWebhook, recentAlerts, sendStopAlert, stopAlertBody, stopsOffProblem, STOP_ALERT_TIMEOUT_MS } from './alerts.ts'
+import { minOut, type Leg } from './ownlp/route.ts'
+import { afterRecentre, freshRun, holdsPrice, RECENTRE, recentreDecision, recentresInDay, recentreWaitMs, trackHold, type RecentreRun } from './propamm/ratchetLpRules.ts'
+import { propModeOf, takerModeFor } from './propamm/config.ts'
 
 let passed = 0
 let failed = 0
@@ -141,6 +146,32 @@ function check(label: string, ok: boolean, detail = '') {
   check('a dollar pick qualifies like the agent\'s picks: provide, high confidence, a range, a positive score', dollarWanted(feed({})) && !dollarWanted(feed({ confidence: 'medium' })) && !dollarWanted(feed({ spec: { ...spec(null), width: null } })) && !dollarWanted(feed({ score: 0 })) && !dollarWanted(feed({ verdict: 'thin' })))
   check('exit: the pick turns to avoid', /no longer beats holding/.test(dollarExitReason({ worthUsd: 100, depositUsd: 100, feed: feed({ verdict: 'avoid' }) }) ?? ''))
   check('exit: 10% under the dollars put in, and not before', /Stop loss/.test(dollarExitReason({ worthUsd: 89, depositUsd: 100 }) ?? '') && dollarExitReason({ worthUsd: 91, depositUsd: 100, feed: feed({}) }) === null)
+
+  // a round's order: the exits before a re-centre, so a re-centre that keeps failing never hides the stop
+  const step = (o: Partial<Parameters<typeof dollarStep>[0]>) => dollarStep({ worthUsd: 100, depositUsd: 100, recentreDue: false, paused: false, ...o })
+  const st1 = step({ worthUsd: 89, recentreDue: true })
+  check('dollar round: past the stop loss and due a re-centre, it exits (a stop) and does not re-centre', st1?.act === 'exit' && st1.stop && /Stop loss/.test(st1.why))
+  const st2 = step({ exitAsked: 'An owner closed it.', worthUsd: 50, recentreDue: true })
+  check('dollar round: an owner\'s close comes first, and is not a stop', st2?.act === 'exit' && st2.owner && !st2.stop)
+  const st3 = step({ feed: feed({ verdict: 'avoid' }), recentreDue: true })
+  check('dollar round: the pick turning to avoid exits without a stop alert', st3?.act === 'exit' && !st3.stop)
+  check('dollar round: within the stop, a re-centre that is due runs (not while paused)', step({ recentreDue: true })?.act === 'recentre' && step({ recentreDue: true, paused: true }) === null && step({}) === null)
+  check('dollar round: paused, the stop still exits', step({ worthUsd: 80, recentreDue: true, paused: true })?.act === 'exit')
+
+  // an owner's close shuts the pair, in every pool of it
+  const SPY = '0x117cc2133c37b721f49de2a7a74833232b3b4c0c'
+  const POOL_A = '0x' + 'aa'.repeat(32)
+  const POOL_B = '0xe592' + '00'.repeat(28) + 'f907'
+  const QQQ = '0x' + '22'.repeat(20)
+  const closed = { [SPY]: { pair: 'SPY/USDG', at: 1 } }
+  check('owner close: every pool of the closed pair stays shut', ownerBlocked({ poolId: POOL_A, token: SPY }, closed) && ownerBlocked({ poolId: POOL_B, token: SPY.toUpperCase().replace('0X', '0x') }, closed))
+  check('owner close: other pairs still open', !ownerBlocked({ poolId: '0x' + 'cc'.repeat(32), token: QQQ }, closed) && !ownerBlocked({ poolId: POOL_B, token: SPY }, {}))
+  const known = [{ poolId: POOL_A, token: SPY, pair: 'SPY/USDG' }]
+  const mg = migrateClosed({ [POOL_A]: 5 }, undefined, known)
+  check('an old book\'s closed pool id becomes its pair\'s block: the other SPY/USDG pool is shut too', !!mg.pairs[SPY] && mg.pairs[SPY].pair === 'SPY/USDG' && !Object.keys(mg.legacy).length && ownerBlocked({ poolId: POOL_B, token: SPY }, mg.pairs, mg.legacy))
+  const mg2 = migrateClosed({ [POOL_B.toUpperCase().replace('0X', '0x')]: 7 }, undefined, known)
+  check('...an old pool id whose pair is not known yet still shuts its own pool', !Object.keys(mg2.pairs).length && ownerBlocked({ poolId: POOL_B, token: QQQ }, mg2.pairs, mg2.legacy) && !ownerBlocked({ poolId: POOL_A, token: QQQ }, mg2.pairs, mg2.legacy))
+  check('dollarAllow opens the pair again by its name (any case), its token or any pool of it', allowMatches('spy/usdg', closed, known)[0] === SPY && allowMatches(SPY, closed, known)[0] === SPY && allowMatches(POOL_A, closed, known)[0] === SPY && allowMatches('QQQ/USDG', closed, known).length === 0 && allowMatches('', closed, known).length === 0)
 
   // the pool finder's pick, as the site serves it
   const tokenInfo = (address: string, symbol: string, decimals: number) => ({ address, symbol, name: symbol, decimals, usd: 1 })
@@ -255,6 +286,159 @@ check('at the position count limit: nothing', capacityFor({ ...cap, openPosition
   check('taker watch: more reverts than fills stay in watch', !watchVerdict(rec({ reverts: 9 }), at(120), 60, 5).live)
   check('taker watch: no profit after gas stays in watch', !watchVerdict(rec({ netUsd: -0.01 }), at(120), 60, 5).live)
   check('taker book: its capital, within the free coin, at least $10', bookFunding(60, 97) === 60 && bookFunding(60, 40) === 40 && bookFunding(60, 9) === null)
+  check('taker stop: halts past its loss limit, not at it', lossHalt(-1.51, 1.5) === 'down $1.51 against holding, over the $1.50 limit' && lossHalt(-1.5, 1.5) === null && lossHalt(2, 1.5) === null)
+  const tH = 36_000_000
+  check('taker stop: alerts once a halt, and a new halt within the hour stays quiet', stopAlertDue({ stopped: true, alerted: false, lastAlertAt: 0 }, tH) && !stopAlertDue({ stopped: true, alerted: true, lastAlertAt: 0 }, tH) && !stopAlertDue({ stopped: true, alerted: false, lastAlertAt: tH - STOP_REALERT_MS + 1 }, tH) && !stopAlertDue({ stopped: false, alerted: false, lastAlertAt: 0 }, tH))
+  check('taker stop: names the figure that is down', lossHalt(-1.6, 1.5, 'on its trades valued where the pool settled') === 'down $1.60 on its trades valued where the pool settled, over the $1.50 limit')
+}
+
+// ---------------------------------------------------------------- pool arbitrage: the settled yardstick (takerRules.ts)
+{
+  const t = 50_000_000
+  // the pool sat 20 bp under Binance before the trade (own fair) and 30 bp under from 1 to 11 minutes after
+  const ratios = [
+    ...Array.from({ length: 60 }, (_, k) => ({ t: t - 600_000 + k * 10_000, r: 0.998 })),
+    ...Array.from({ length: 61 }, (_, k) => ({ t: t + 60_000 + k * 10_000, r: 0.997 })),
+    { t: t + 30_000, r: 0.9 }, // inside the first minute: not part of the settled price
+    { t: t + 700_000, r: 1.1 }, // after 11 minutes: neither
+  ]
+  const f = settledFair(t, 40, ratios)
+  check('settled fair: Binance 2 s later times the median ratio of the 1–11 minutes after the trade', f !== null && Math.abs(f - 40 * 0.997) < 1e-9, String(f))
+  check('settled fair: none with fewer than 30 readings in that window, or without a price', settledFair(t, 40, ratios.slice(0, 60)) === null && settledFair(t, 0, ratios) === null && settledFair(t, 40, ratios.filter((x) => x.t < t + 60_000 + 29 * 10_000)) === null)
+  // bought 0.5 coin for $19.9 at an own fair of 40 x 0.998 = $39.92: +$0.06 at its own fair, gas $0.005
+  const own = settledProfit('buy', 0.5, 19.9, 40 * 0.998, 0.005)
+  const settled = settledProfit('buy', 0.5, 19.9, f!, 0.005)
+  check('settled profit: the same trade made less where the pool settled than at its own fair', Math.abs(own - 0.055) < 1e-9 && Math.abs(settled - (0.5 * 39.88 - 19.9 - 0.005)) < 1e-9 && settled < own, `own ${own.toFixed(4)}, settled ${settled.toFixed(4)}`)
+  check('settled profit: a sale gains when the pool settles lower', settledProfit('sell', 0.5, 20.1, 39.9, 0.005) > 0 && settledProfit('sell', 0.5, 20.1, 40.3, 0.005) < 0)
+  check('an open trade counts its gas and any loss, never a gain', openTradeValue(0.08, 0.005) === -0.005 && openTradeValue(-0.02, 0.005) === -0.02)
+  check('yardstick: the smaller of the settled result and the profit vs holding', yardstick(0.3, 0.6) === 0.3 && yardstick(0.65, 0.45) === 0.45 && yardstick(-1.6, 0.4) === -1.6)
+  check('yardstick: the loss limit halts on settled losses a price gain hides', lossHalt(yardstick(-1.6, 0.4), 1.5) !== null && lossHalt(yardstick(0.2, -1.4), 1.5) === null)
+  check('settled yardstick: a trade waits 11 minutes', SETTLE_TO_MS === 660_000)
+  // turned off in its settings with its own book on record: retired, so the coins are the treasury's and
+  // a later start with it on makes a new book instead of trusting the old one
+  const held = { own: { native: 0.01, stable: 25 }, start: { native: 0.012, stable: 24 } }
+  check('pool arbitrage off in its settings on a live chain: its own book is retired', retireBookOnStart({ on: false, agentLive: true, allocated: true, book: held }) && retireBookOnStart({ on: false, agentLive: true, allocated: true, book: { start: held.start } }))
+  check('its book is kept while it is on, in paper mode, without a book of its own, or with none yet', !retireBookOnStart({ on: true, agentLive: true, allocated: true, book: held }) && !retireBookOnStart({ on: false, agentLive: false, allocated: true, book: held }) && !retireBookOnStart({ on: false, agentLive: true, allocated: false, book: held }) && !retireBookOnStart({ on: false, agentLive: true, allocated: true, book: {} }))
+}
+
+// ---------------------------------------------------------------- Hyperliquid shadow statistics (hlShadow.ts)
+{
+  const h0 = 490_008 // a UTC midnight
+  const hour = (k: number, diff: number, sec = 3600, n = 10): ShadowHour => ({ h: h0 + k, sec, n, bnUsd: 0.01, hlUsd: 0.01 + diff })
+  const empty = shadowStats([])
+  check('shadow stats: nothing yet, and no spread without two hours watched', empty.decisions === 0 && empty.perDayUsd === 0 && !empty.significant && empty.verdict === 'no settled decisions yet' && empty.seUsd === null && empty.sdDayUsd === null)
+  // 6 days, Hyperliquid +$0.01 an hour with a small spread: +$0.24 a day, clearly over $0.10 at 2 standard errors
+  const six = Array.from({ length: 144 }, (_, k) => hour(k, 0.01 + (k % 2 ? 0.002 : -0.002)))
+  const a = shadowStats(six)
+  check('shadow stats: dollars a day from the hours watched', Math.abs(a.days - 6) < 1e-9 && Math.abs(a.perDayUsd - 0.24) < 1e-9 && Math.abs(a.diffUsd - 1.44) < 1e-9, `${a.perDayUsd}`)
+  const sdH = Math.sqrt((144 * 0.002 ** 2) / 143)
+  check('shadow stats: spread of a day and standard error from the hourly blocks', Math.abs(a.sdDayUsd! - sdH * Math.sqrt(24)) < 1e-12 && Math.abs(a.seUsd! - (24 * sdH) / 12) < 1e-12 && a.blocks === 144)
+  check('shadow stats: significant once 5 days show a win of $0.10/day at 2 standard errors', a.significant && /owner's approval/.test(a.verdict))
+  check('shadow stats: the same edge over 2 days is not yet significant', !shadowStats(six.slice(0, 48)).significant && /not yet significant \(2\.0 of 5 days\)/.test(shadowStats(six.slice(0, 48)).verdict))
+  // a noisy record: +$0.24 a day on average but an hourly spread of $0.05: the error swamps it
+  const noisy = Array.from({ length: 144 }, (_, k) => hour(k, 0.01 + (k % 2 ? 0.05 : -0.05)))
+  const b = shadowStats(noisy)
+  check('shadow stats: a win inside 2 standard errors is not significant, Binance stays', !b.significant && b.perDayUsd > 0.1 && /Binance stays/.test(b.verdict), `se ${b.seUsd?.toFixed(3)}`)
+  check('shadow stats: a small win, even if steady, stays under the $0.10 bar', !shadowStats(Array.from({ length: 144 }, (_, k) => hour(k, 0.003))).significant)
+  const partial = shadowStats([hour(0, 0.02, 600), hour(1, 0.01)])
+  check('shadow stats: an hour watched less than half way counts in the totals, not the spread', partial.blocks === 1 && Math.abs(partial.diffUsd - 0.03) < 1e-12 && Math.abs(partial.days - 4200 / 86400) < 1e-12)
+  check('shadow stats: totals per UTC day', a.daily.length === 6 && a.daily.every((d) => d.hours === 24 && d.decisions === 240) && Math.abs(a.daily[0].diffUsd - 0.24) < 1e-9)
+  // a decision settles 11 minutes later at the settled fair; both legs at the same price
+  const r = freshRecord(0)
+  const t = h0 * HOUR_MS + 60_000
+  markWatched(r, t, 1)
+  markWatched(r, t + 1000, 30)
+  r.pending.push({ t, bn: 40, gasUsd: 0.005, binance: { side: 'buy', native: 0.5, stable: 19.9 }, hyperliquid: null })
+  const ratios = Array.from({ length: 61 }, (_, k) => ({ t: t + 60_000 + k * 10_000, r: 0.997 }))
+  settleDecisions(r, t + 2_500, 40.1, ratios, SETTLE_TO_MS)
+  check('shadow: notes Binance 2 s after a decision', r.pending[0].bnLater === 40.1 && r.hours[0].sec === 6)
+  settleDecisions(r, t + 659_000, 40.2, ratios, SETTLE_TO_MS)
+  check('shadow: waits 11 minutes', r.pending.length === 1 && r.hours[0].n === 0)
+  settleDecisions(r, t + 661_000, 40.2, ratios, SETTLE_TO_MS)
+  const want = legValue({ side: 'buy', native: 0.5, stable: 19.9 }, 40.1 * 0.997, 0.005)
+  check('shadow: settles both legs at the same settled fair, nothing for no trade', r.pending.length === 0 && r.hours[0].n === 1 && Math.abs(r.hours[0].bnUsd - want) < 1e-12 && r.hours[0].hlUsd === 0 && legValue(null, 40, 0.005) === 0)
+  r.pending.push({ t, bn: 40, gasUsd: 0.005, binance: null, hyperliquid: { side: 'sell', native: 0.5, stable: 20 } })
+  settleDecisions(r, t + 700_000, 40, [], SETTLE_TO_MS)
+  check('shadow: a decision without enough pool readings is dropped, not guessed', r.pending.length === 0 && r.dropped === 1 && r.hours[0].n === 1)
+  // one decision per pool state, and none on the state the taker's own live trade made
+  const band = 0.001 // fee 5 bp + edge 5 bp
+  const legOf = (source: 'binance' | 'hyperliquid', dev: number): ShadowLeg => ({ side: dev > 0 ? 'sell' : 'buy', native: Math.abs(dev) * 100, stable: source === 'binance' ? 1 : 2 })
+  const g: ShadowGate = { key: '' }
+  // S1: 25 bp under Binance's fair, Hyperliquid's fair 6 bp further: both legs, each to its own edge
+  const d1 = shadowDecision(g, { key: 'S1', bnDev: -0.0025, hlDev: -0.0031, band }, legOf)
+  check('shadow gate: a pool state past both bands records both legs', !!d1?.binance && !!d1?.hyperliquid && g.key === 'S1')
+  check('shadow gate: the same pool state is decided once', shadowDecision(g, { key: 'S1', bnDev: -0.0025, hlDev: -0.0031, band }, legOf) === null)
+  // the live Binance trade lands at Binance's edge (S2); Hyperliquid's fair is still 6 bp past it
+  ownTradeLanded(g, 'S2')
+  check('shadow gate: no second Hyperliquid leg on the state the taker\'s own trade made', shadowDecision(g, { key: 'S2', bnDev: -0.001, hlDev: -0.0016, band }, legOf) === null)
+  const d3 = shadowDecision(g, { key: 'S3', bnDev: -0.0012, hlDev: -0.0018, band }, legOf)
+  check('shadow gate: an outside swap to a new state is decided again', !!d3?.binance && !!d3?.hyperliquid && g.key === 'S3')
+  check('shadow gate: inside both bands, nothing; one side past its band, that leg only', shadowDecision({ key: '' }, { key: 'S4', bnDev: 0.0005, hlDev: -0.0009, band }, legOf) === null && (() => { const x = shadowDecision({ key: '' }, { key: 'S5', bnDev: 0.0005, hlDev: 0.0016, band }, legOf); return x?.binance === null && x?.hyperliquid?.side === 'sell' })())
+  ownTradeLanded(g, null)
+  check('shadow gate: a receipt without a Swap log leaves the gate as it was', g.key === 'S3')
+  // the post-trade sqrt price from the pool's Swap event in the receipt
+  const POOL = '0x1111111111111111111111111111111111111111'
+  const swapAbi = parseAbi(['event Swap(address indexed sender, address indexed recipient, int256 amount0, int256 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick)'])
+  const swapLog = (address: string, sqrtP: bigint) => ({
+    address,
+    topics: encodeEventTopics({ abi: swapAbi, eventName: 'Swap', args: { sender: POOL, recipient: POOL } }) as Hex[],
+    data: encodeAbiParameters([{ type: 'int256' }, { type: 'int256' }, { type: 'uint160' }, { type: 'uint128' }, { type: 'int24' }], [-(10n ** 18n), 40n * 10n ** 6n, sqrtP, 10n ** 20n, -200000]),
+  })
+  const transfer = { address: '0x2222222222222222222222222222222222222222', topics: ['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef' as Hex], data: '0x' as Hex }
+  check('shadow gate: the pool\'s price after a trade comes from its own Swap event', poolPriceAfter([transfer, swapLog(POOL, 123456789n)], POOL.toUpperCase().replace('0X', '0x')) === '123456789' && poolPriceAfter([swapLog('0x3333333333333333333333333333333333333333', 5n)], POOL) === null && poolPriceAfter([], POOL) === null)
+}
+
+// ---------------------------------------------------------------- $RATCHET market making: re-centre backoff (server/propamm/ratchetLpRules.ts)
+{
+  const M = 60_000
+  const HR = 60 * M
+  const t0 = Date.UTC(2026, 11, 12)
+  check('re-centre: 30 min, then 2 h, then 6 h (and 6 h after that)', recentreWaitMs(0, 30) === 30 * M && recentreWaitMs(1, 30) === 2 * HR && recentreWaitMs(2, 30) === 6 * HR && recentreWaitMs(7, 30) === 6 * HR)
+  const d = (run: RecentreRun, awayMin: number | undefined, now = t0) => recentreDecision({ now, awaySince: awayMin === undefined ? undefined : now - awayMin * M, run, baseMin: 30, perDay: RECENTRE.perDay })
+  check('re-centre: none while the range holds the price', !d(freshRun(), undefined).due)
+  check('re-centre: the first one after 30 min away, not before', !d(freshRun(), 29).due && d(freshRun(), 30).due)
+  const one = afterRecentre(freshRun(), t0 - 3 * HR)
+  check('re-centre: while the price keeps running, the next waits 2 h', !d(one, 119).due && d(one, 120).due && /waits 2 h/.test(d(one, 60).why))
+  const two = afterRecentre(one, t0 - 2 * HR)
+  check('re-centre: and the one after that 6 h', !d(two, 359).due && d(two, 360).due)
+  check('re-centre: a range beside the price where a re-centre would set it holds it; one that would move does not; an empty one never does', holdsPrice({ inRange: false, range: [600, 1_800], wouldSet: [600, 1_800] }) && holdsPrice({ inRange: true, range: [0, 10], wouldSet: [20, 30] }) && !holdsPrice({ inRange: false, range: [600, 1_800], wouldSet: [800, 2_000] }))
+  const held = trackHold(two, true, t0, 30)
+  check('re-centre: a range that holds the price for 6 h resets the wait to 30 min', trackHold(held, true, t0 + 6 * HR - 1, 30).streak === 2 && trackHold(held, true, t0 + 6 * HR, 30).streak === 0)
+  check('re-centre: a break before 6 h starts the count again', trackHold(trackHold(held, false, t0 + 5 * HR, 30), true, t0 + 5 * HR + M, 30).heldSince === t0 + 5 * HR + M && trackHold(held, false, t0 + HR, 30).heldSince === undefined)
+  const four: RecentreRun = { streak: 0, times: [t0 - 20 * HR, t0 - 10 * HR, t0 - 5 * HR, t0 - HR] }
+  const capped = d(four, 600)
+  check('re-centre: never more than 4 in 24 hours, and it says when the next is possible', RECENTRE.perDay === 4 && !capped.due && capped.capped && capped.at === t0 + 4 * HR && /4 re-centres in the last 24 hours/.test(capped.why))
+  check('re-centre: a slot frees once the oldest of the day is 24 hours old', d(four, 600, t0 + 4 * HR).due && recentresInDay(four.times, t0) === 4 && recentresInDay(four.times, t0 + 4 * HR) === 3)
+  check('re-centre: afterRecentre counts it and forgets re-centres older than a day', afterRecentre({ streak: 1, times: [t0 - 25 * HR, t0 - HR] }, t0).times.length === 2 && afterRecentre({ streak: 1, times: [] }, t0).streak === 2)
+  // a week of a price that never stops running out: the old rule re-centred every 30 min
+  let run = freshRun()
+  let away: number | undefined = t0
+  const done: number[] = []
+  for (let t = t0; t < t0 + 7 * 24 * HR; t += M) {
+    if (d(run, away === undefined ? undefined : (t - away) / M, t).due) {
+      run = afterRecentre(run, t)
+      done.push(t)
+      away = t + M // the price runs out of the new range at once
+    }
+  }
+  const worstDay = Math.max(...done.map((t) => done.filter((x) => x <= t && t - x < 24 * HR).length))
+  check('re-centre: a week of a runaway price, at most 4 in any 24 hours (the old rule: 48 a day)', worstDay <= 4 && done.length >= 7 * 3 && done.length <= 7 * 4 + 1, `${done.length} in 7 days, at most ${worstDay} in a day: about $${(worstDay * 0.013).toFixed(3)} of gas a day at $0.013 each`)
+  // a week beside the price with no move: nothing to do
+  let flat = freshRun()
+  for (let t = t0; t < t0 + 7 * 24 * HR; t += 30 * M) flat = trackHold(flat, holdsPrice({ inRange: false, range: [600, 1_800], wouldSet: [600, 1_800] }), t, 30)
+  check('re-centre: a week beside an unmoving price spends nothing', !d(flat, undefined).due && flat.times.length === 0)
+}
+
+// ---------------------------------------------------------------- Robinhood Chain: quoting and the pool arbitrage off unless its own setting turns them on (server/propamm/config.ts)
+{
+  check('Robinhood Chain quoter: off with no setting at all (a lost setting)', propModeOf('robinhood', {}, true) === 'off')
+  check('Robinhood Chain quoter: a shared PROPAMM_MODE=live cannot turn it on', propModeOf('robinhood', { PROPAMM_MODE: 'live' }, true) === 'off' && propModeOf('robinhood', { PROPAMM_MODE: 'shadow' }, true) === 'off')
+  check('Robinhood Chain quoter: only PROPAMM_MODE_ROBINHOOD does (shadow without the agent live)', propModeOf('robinhood', { PROPAMM_MODE_ROBINHOOD: 'live' }, true) === 'live' && propModeOf('robinhood', { PROPAMM_MODE_ROBINHOOD: 'live' }, false) === 'shadow' && propModeOf('robinhood', { PROPAMM_MODE_ROBINHOOD: 'shadow', PROPAMM_MODE: 'off' }, true) === 'shadow')
+  check('Robinhood Chain quoter: a setting it does not know is off', propModeOf('robinhood', { PROPAMM_MODE_ROBINHOOD: 'on' }, true) === 'off' && propModeOf('robinhood', { PROPAMM_MODE_ROBINHOOD: ' ' }, true) === 'off')
+  check('Elysium quoter: live by default, the shared or its own setting still apply', propModeOf('elysium', {}, true) === 'live' && propModeOf('elysium', { PROPAMM_MODE_ROBINHOOD: 'off' }, true) === 'live' && propModeOf('elysium', { PROPAMM_MODE: 'off' }, true) === 'off' && propModeOf('elysium', { PROPAMM_MODE: 'off', PROPAMM_MODE_ELYSIUM: 'shadow' }, true) === 'shadow' && propModeOf('elysium', {}, false) === 'shadow')
+  check('Robinhood Chain pool arbitrage: off with no setting, a shared PROPAMM_TAKER cannot turn it on', takerModeFor('robinhood', {}, true) === 'off' && takerModeFor('robinhood', { PROPAMM_TAKER: 'live' }, true) === 'off' && takerModeFor('robinhood', { PROPAMM_TAKER: 'watch' }, true) === 'off')
+  check('Robinhood Chain pool arbitrage: only PROPAMM_TAKER_ROBINHOOD does, and never without the agent live', takerModeFor('robinhood', { PROPAMM_TAKER_ROBINHOOD: 'watch' }, true) === 'watch' && takerModeFor('robinhood', { PROPAMM_TAKER_ROBINHOOD: 'live' }, true) === 'live' && takerModeFor('robinhood', { PROPAMM_TAKER_ROBINHOOD: 'live' }, false) === 'off')
+  check('Elysium pool arbitrage: live by default, its settings unchanged', takerModeFor('elysium', {}, true) === 'live' && takerModeFor('elysium', { PROPAMM_TAKER_ROBINHOOD: 'off' }, true) === 'live' && takerModeFor('elysium', { PROPAMM_TAKER: 'watch' }, true) === 'watch' && takerModeFor('elysium', {}, false) === 'off')
 }
 
 // ---------------------------------------------------------------- exits
@@ -272,6 +456,27 @@ check('a low score in the first 6h does not close it', exitReason({ ...healthy, 
 check('24h volume under the floor after a day: out', /24h volume/.test(exitReason({ ...healthy, volume24hUsd: POLICY.minVolume24h - 1 }, T) ?? ''))
 check('fee yield under the floor after two days: out', /Fee yield/.test(exitReason({ ...healthy, openedAt: T - 3 * 24 * H, feesUsd: 0.1 }, T) ?? ''))
 check('fee yield is not judged in the first two days', exitReason({ ...healthy, feesUsd: 0 }, T) === null)
+check('stop rules are marked as stops (they alert the owners): rug signals and the stop loss', !!exitDecision({ ...healthy, rugged: true }, T)?.stop && !!exitDecision({ ...healthy, priceEth: 1 - POLICY.rugDropPct / 100 }, T)?.stop && !!exitDecision({ ...healthy, worthUsd: 1 }, T)?.stop)
+check('...the score, volume and fee-yield exits are not', exitDecision({ ...healthy, score: POLICY.exitScore - 1 }, T)?.stop === false && exitDecision({ ...healthy, volume24hUsd: 0 }, T)?.stop === false && exitDecision({ ...healthy, openedAt: T - 3 * 24 * H, feesUsd: 0.1 }, T)?.stop === false)
+{
+  // the HYPE/KNTQ pick: out when worth under half of what went in, even with a re-centre due every tick
+  const pick = (o: Partial<Parameters<typeof pickStep>[0]>) => pickStep({ avoid: false, worthUsd: 100, depositedUsd: 100, outForMs: null, rebalanceAfterSec: 900, paused: false, ...o })
+  const due = { outForMs: 3 * H }
+  const p1 = pick({ ...due, worthUsd: 100 * (1 - POLICY.stopLossPct / 100) - 1 })
+  check(`pick: worth under ${100 - POLICY.stopLossPct}% of the deposit with a re-centre due: it exits (a stop), the re-centre never runs`, p1?.act === 'exit' && p1.stop && /Stop loss/.test(p1.why))
+  check('pick: just above the stop, out of range past its rule: it re-centres', pick({ ...due, worthUsd: 100 * (1 - POLICY.stopLossPct / 100) + 1 })?.act === 'recentre')
+  check('pick: a re-centre that failed is due again next tick, and the stop is still checked first', pick({ ...due, outForMs: 30 * H, worthUsd: 40 })?.act === 'exit' && pick({ ...due, outForMs: 30 * H })?.act === 'recentre')
+  check('pick: the replay turning to avoid exits, not as a stop', pick({ avoid: true, ...due })?.act === 'exit' && pick({ avoid: true })!.act === 'exit' && (pick({ avoid: true }) as { stop: boolean }).stop === false)
+  check('pick: paused, no re-centre, but the stop still runs', pick({ ...due, paused: true }) === null && pick({ ...due, paused: true, worthUsd: 10 })?.act === 'exit')
+  check('pick: in range or no rule: nothing', pick({}) === null && pick({ ...due, rebalanceAfterSec: null }) === null && pick({ outForMs: 60_000 }) === null)
+  // a two-sided range in a new pool: the rules' exits first, then its moves
+  const stopEx = exitDecision({ ...healthy, worthUsd: 1 }, T)
+  const r1 = rangeStep({ exit: stopEx, above: true, below: false, outForMs: 10 * H, paused: false })
+  check('range: past the stop and above the range long enough to re-centre: it exits', r1?.act === 'exit' && r1.stop)
+  check('range: above the range past the wait, no exit due: re-centre (not while paused)', rangeStep({ exit: null, above: true, below: false, outForMs: POLICY.rebalanceAfterMinutes * 60_000, paused: false })?.act === 'recentre' && rangeStep({ exit: null, above: true, below: false, outForMs: 10 * H * 24, paused: true }) === null)
+  const below = rangeStep({ exit: null, above: false, below: true, outForMs: POLICY.belowRangeExitHours * H, paused: true })
+  check('range: below it for the full wait: exits as a stop, paused or not', below?.act === 'exit' && below.stop && rangeStep({ exit: null, above: false, below: true, outForMs: POLICY.belowRangeExitHours * H - 1, paused: false }) === null)
+}
 
 // ---------------------------------------------------------------- buyback size
 
@@ -508,6 +713,26 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
   check('own liquidity: a swap that gives more than the pool price costs nothing', entryCostBps(1e6, 2.1e6, 2) === 0 && entryCostBps(0, 1, 2) === Infinity)
   check('own liquidity: PLTR may pay up to 1.3% to enter (1% pool fee + 0.3%), ANT up to 0.55%', maxEntryCostBps(pltr) === 130 && maxEntryCostBps(ant) === 55)
   check('own liquidity: an exit sale may pay 5% more than an entry (PLTR 6.3%, ANT 5.55%); past it the venue is off the market', maxExitCostBps(pltr) === 630 && maxExitCostBps(ant) === 555 && BOOK.exitSlackBps === 500)
+
+  // the owners' entry rule: an entry's cost (fee + impact of its opening swap against the pool's mid) at most the pool's fee + 0.3%
+  check('entry rule: the allowance over the pool\'s fee is 0.3% at most', BOOK.maxEntryGapBps === 30 && DEFAULT_ENTRIES.every((e) => entryGapBps(e) <= 30 && e.maxEntryGapBps <= 30))
+  check('entry rule: an entry asking for a 1% allowance is held to 0.3%; one asking for less keeps it', entryGapBps({ ...pltr, maxEntryGapBps: 100 }) === 30 && maxEntryCostBps({ ...pltr, maxEntryGapBps: 100 }) === 130 && entryGapBps({ ...pltr, maxEntryGapBps: 10 }) === 10 && entryGapBps({ ...pltr, maxEntryGapBps: -5 }) === 0)
+  check('entry rule: an owner\'s new entry asking for a 0 bp allowance keeps 0; none given is 0.3%; past 0.3% is 0.3%', askedEntryGapBps(0) === 0 && askedEntryGapBps('0') === 0 && askedEntryGapBps(10) === 10 && askedEntryGapBps(undefined) === 30 && askedEntryGapBps(null) === 30 && askedEntryGapBps('') === 30 && askedEntryGapBps('x') === 30 && askedEntryGapBps(100) === 30 && askedEntryGapBps(-5) === 0 && entryGapBps({ ...pltr, maxEntryGapBps: askedEntryGapBps(0) }) === 0)
+  check('entry rule: the $RATCHET pools to create may pay at most their 1% fee + 0.3% to enter', DEFAULT_ENTRIES.filter((e) => e.category === 'ratchet').every((e) => maxEntryCostBps(e) === 130))
+  check('entry rule: PLTR enters at 1.30%, not at 1.31%; an unpriced swap never enters', entryCostOk(pltr, 130).ok && !entryCostOk(pltr, 130.01).ok && !entryCostOk(pltr, Infinity).ok && /1\.30%/.test(entryCostOk(pltr, 131).why ?? ''))
+  const quoted = 1_975_000n // 1e6 in at a mid of 2 out per in: a 1.25% cost
+  const floor = entryFloorOut(1_000_000n, 2, 130, quoted)
+  const costAt = (out: bigint) => entryCostBps(1e6, Number(out), 2)
+  check('entry rule: the swap\'s minimum output is where its cost reaches the cap', floor <= quoted && costAt(floor) <= 130 + 1e-9 && costAt(floor) > 129.99 && costAt(floor - 200n) > 130, `${floor}, ${costAt(floor).toFixed(4)} bp`)
+  check('entry rule: the minimum never asks more than the quote', entryFloorOut(1_000_000n, 2, 130, 1_900_000n) === 1_900_000n && entryFloorOut(0n, 2, 130, 5n) === 0n && entryFloorOut(1_000_000n, 0, 130, 5n) === 0n)
+  const leg = (out: bigint, f?: bigint): Leg => ({ venue: 'v3', pool: '0x', fee: 3000, zeroForOne: true, tokenIn: '0x', tokenOut: '0x', amountIn: 1_000_000n, out, quotedBy: 'pool curve', midRaw: 2, floor: f })
+  check('entry rule: a swap landing past the cap reverts where 1% slippage alone would let it in', minOut(leg(quoted, floor)) === floor && minOut(leg(quoted)) === (quoted * 9_900n) / 10_000n && costAt(minOut(leg(quoted))) > 130 && minOut(leg(quoted, 1_000n)) === (quoted * 9_900n) / 10_000n)
+
+  // the owners' creation rule: a pool the engine creates starts within 3% of the reference price
+  check('creation rule: within 3% of the reference starts, past it no pool', BOOK.createMaxDevBps === 300 && createPriceOk(103, 100).ok && createPriceOk(97, 100).ok && !createPriceOk(103.01, 100).ok && !createPriceOk(96.9, 100).ok)
+  check('creation rule: no price or a broken one is no pool', !createPriceOk(0, 100).ok && !createPriceOk(100, 0).ok && !createPriceOk(Number.NaN, 100).ok && !createPriceOk(Infinity, 100).ok)
+  check('creation rule: it says how far, against what', /4\.00% away from the reference price, more than 3%/.test(createPriceOk(104, 100).why ?? '') && Math.abs(createPriceOk(101, 100).devBps - 100) < 1e-9)
+  check('creation rule: a cheap token\'s exact sqrt price starts on its reference', [2e-11, 3_000].every((ref) => createPriceOk(back(sqrtPriceX96Of(ref, 18, 6), 18, 6), ref).devBps < 0.01))
 
   // the protocol fee is not LP income
   check('protocol fee: v4 USDG/PLTR swaps pay 1.099%, LPs keep 0.999%', v4SwapFee(10_000, 1_000) === 10_990 && lpFeePips('v4', 10_990, 0x3e83e8, true) === 9_990 && lpFeePips('v4', 10_990, 0x3e83e8, false) === 9_990)
@@ -1259,6 +1484,46 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
   const on = { ADMIN_OWNER_ACTIONS: 'on' }
   check('bridgeCapital and pickAdd are owner actions', OWNER_ACTIONS.has('bridgeCapital') && OWNER_ACTIONS.has('pickAdd') && !OWNER_ACTIONS.has('capitalIncoming'))
   check('bridgeCapital and pickAdd plan with the token alone, and send only with the second step', adminRefusal('bridgeCapital', { usd: 50 }, false) === null && adminRefusal('pickAdd', { id: 'ely-p73', usd: 50 }, false) === null && /second step/.test(adminRefusal('bridgeCapital', { usd: 50, send: true }, false) ?? '') && /second step/.test(adminRefusal('pickAdd', { id: 'ely-p73', send: true }, false) ?? '') && adminRefusal('pickAdd', { send: true }, ownerActionsOn(on)) === null)
+}
+
+// ---------------------------------------------------------------- alerts (server/alerts.ts)
+{
+  const body = stopAlertBody({ title: 'Stop loss closed the SPY/USDG dollar pick', detail: 'Stop loss: worth $80.00 against $100.00 put in.', chain: 'robinhood', tx: '0xabc', explorer: 'https://explorer.example' })
+  check('stop alert: the webhook gets {title, detail, chain, tx}, and the one line Slack and Discord show', body.title.startsWith('Stop loss') && body.detail.startsWith('Stop loss: worth') && body.chain === 'robinhood' && body.tx === '0xabc' && body.text === body.content && body.text.includes('robinhood') && body.text.includes('https://explorer.example/tx/0xabc'))
+  check('stop alert: no transaction is null, not missing', stopAlertBody({ title: 'a', detail: 'b', chain: 'elysium' }).tx === null)
+  const now = Date.UTC(2026, 11, 12)
+  const evs = [{ t: now - 25 * H, kind: 'alert' }, { t: now - 2 * H, kind: 'alert' }, { t: now - H, kind: 'exit' }, { t: now - 60_000, kind: 'alert' }]
+  const recent = recentAlerts(evs, now)
+  check('health lists the stop alerts of the last 24 hours, newest first', recent.length === 2 && recent[0].t === now - 60_000 && recent.every((e) => e.kind === 'alert'))
+  const held = [{ label: 'HYPE/KNTQ (p12)', usd: 120 }, { label: 'SPY/USDG dollar pick (d3)', usd: 150.5 }]
+  const off = stopsOffProblem({ agentModeLive: false, liveBlocked: null, isLive: false, held })
+  check('stops off: AGENT_MODE not live with live positions is a problem naming the setting and every position', !!off && off.includes('AGENT_MODE') && off.includes('HYPE/KNTQ (p12), $120.00') && off.includes('SPY/USDG dollar pick (d3), $150.50') && off.includes('2 live positions'), off ?? '')
+  const refused = stopsOffProblem({ agentModeLive: true, liveBlocked: 'the RPC is on chain 1', isLive: false, held: held.slice(0, 1) })
+  check('stops off: live mode refused names the reason', !!refused && refused.includes('live mode is refused (the RPC is on chain 1)') && refused.includes('1 live position has'))
+  check('stops off: nothing to report while live, or with no live position', stopsOffProblem({ agentModeLive: true, liveBlocked: null, isLive: true, held }) === null && stopsOffProblem({ agentModeLive: false, liveBlocked: null, isLive: false, held: [] }) === null)
+
+  // the webhook: fire and forget, never throws, gives up after its timeout
+  let posted: { url: string; body: Record<string, unknown> } | null = null
+  const okFetch = (async (url: string, init: RequestInit) => {
+    posted = { url, body: JSON.parse(String(init.body)) }
+    return new Response('ok')
+  }) as unknown as typeof fetch
+  const t0 = Date.now()
+  sendStopAlert({ title: 'Stop: exited KNTQ', detail: 'Stop loss: worth $40 against $100 put in.', chain: 'elysium', tx: '0x1' }, 'https://hooks.example/x', okFetch)
+  const returnedIn = Date.now() - t0
+  await new Promise((r) => setTimeout(r, 20))
+  const got = posted as { url: string; body: Record<string, unknown> } | null
+  check('stop alert: posted to ALERT_WEBHOOK_URL with title, detail, chain and tx, without the caller waiting', returnedIn < 20 && !!got && got.url === 'https://hooks.example/x' && got.body.title === 'Stop: exited KNTQ' && got.body.chain === 'elysium' && got.body.tx === '0x1' && typeof got.body.detail === 'string')
+  const hang = ((_: string, init: RequestInit) => new Promise((_r, reject) => init.signal?.addEventListener('abort', () => reject(new Error('aborted'))))) as unknown as typeof fetch
+  const t1 = Date.now()
+  // AbortSignal.timeout's timer does not hold the process open (a real request's socket does)
+  const keep = setTimeout(() => {}, 5_000)
+  const slow = await postWebhook({ x: 1 }, 50, 'https://hooks.example/slow', hang)
+  clearTimeout(keep)
+  check('a webhook that never answers is given up on at the timeout, without throwing', slow === false && Date.now() - t1 < 1_000 && STOP_ALERT_TIMEOUT_MS === 5_000)
+  const down = await postWebhook({ x: 1 }, 50, 'https://hooks.example/down', (async () => { throw new Error('ECONNREFUSED') }) as unknown as typeof fetch)
+  check('a webhook that is down is logged, never thrown', down === false)
+  check('no webhook set: nothing is sent', (await postWebhook({ x: 1 }, 50, '')) === false)
 }
 
 // ---------------------------------------------------------------- admin lockout, on a real server

@@ -67,12 +67,27 @@ interface View {
   recent: Fill[]
   series: { t: number; fair: number; bid: number; ask: number }[]
   taker?: TakerView | null
+  /** Hyperliquid as a shadow price source beside Binance (Elysium): recorded only, never traded on. */
+  shadow?: ShadowView | null
   /** Quoting off (Phase 1): the coins kept in the hook for Phase 2, still counted in the treasury. */
   parked?: { hook: string; native: number; stable: number; totalUsd: number; paused: boolean; at: number } | null
   /** Phase 1, agent-managed own liquidity on this chain. */
   ownLp?: OwnLpView | null
   /** The treasury's market making in $RATCHET's own pool, on $RATCHET's chain. */
   ratchetLp?: RatchetLpView | null
+}
+interface ShadowView {
+  source: string
+  live: string
+  startedAt: number
+  days: number
+  decisions: number
+  diffUsd: number
+  perDayUsd: number
+  sdDayUsd: number | null
+  seUsd: number | null
+  significant: boolean
+  verdict: string
 }
 interface TakerTrade {
   t: number
@@ -135,6 +150,9 @@ interface TakerView {
   toBurnUsd?: number
   startedAt: number
   perDay: { pnlUsd: number }
+  /** Its trades valued where the pool settled, 11 minutes after each; yardstickUsd is the smaller of that
+   *  and the profit vs holding, the figure its loss limit and the burn go by. */
+  settled?: { realizedUsd: number; yardstickUsd: number; settled: number; open: number; unsettled: number; legacyUsd: number } | null
   recent: TakerTrade[]
 }
 
@@ -292,7 +310,7 @@ function ChainPanel({ v, now, ops }: { v: View; now: number; ops: boolean }) {
           </div>
         )}
         {ops && v.error && <p className="px-5 pb-4 text-[12px] text-dim">Last error: {v.error}</p>}
-        {v.taker && <TakerPanel t={v.taker} chain={v.chain} native={v.native} now={now} ops={ops} />}
+        {v.taker && <TakerPanel t={v.taker} shadow={v.shadow} chain={v.chain} native={v.native} now={now} ops={ops} />}
       </section>
     )
   }
@@ -304,7 +322,7 @@ function ChainPanel({ v, now, ops }: { v: View; now: number; ops: boolean }) {
           <ChainBadge chain={v.chain} />
           <Tag tone={v.mode === 'live' ? 'accent' : 'plain'}>{v.mode}</Tag>
         </header>
-        <TakerPanel t={v.taker} chain={v.chain} native={v.native} now={now} ops={ops} />
+        <TakerPanel t={v.taker} shadow={v.shadow} chain={v.chain} native={v.native} now={now} ops={ops} />
       </section>
     )
   }
@@ -383,7 +401,7 @@ function ChainPanel({ v, now, ops }: { v: View; now: number; ops: boolean }) {
 
       {ops && <Readiness items={v.readiness} live={v.mode === 'live'} />}
       <FillsTable v={v} now={now} />
-      {v.taker && <TakerPanel t={v.taker} chain={v.chain} native={v.native} now={now} ops={ops} />}
+      {v.taker && <TakerPanel t={v.taker} shadow={v.shadow} chain={v.chain} native={v.native} now={now} ops={ops} />}
     </section>
   )
 }
@@ -553,7 +571,7 @@ function Readiness({ items, live }: { items?: View['readiness']; live: boolean }
 }
 
 /** Pool arbitrage: the treasury trades the chain's v3 pool back toward fair when a swap leaves it too far. */
-function TakerPanel({ t, chain, native, now, ops }: { t: TakerView; chain: ChainId; native: string; now: number; ops: boolean }) {
+function TakerPanel({ t, shadow, chain, native, now, ops }: { t: TakerView; shadow?: ShadowView | null; chain: ChainId; native: string; now: number; ops: boolean }) {
   const watchOnly = t.mode === 'watch'
   const tone = watchOnly ? 'accent' : t.status === 'watching' ? 'up' : t.status === 'halted' ? 'down' : 'plain'
   const band = (t.pool?.feeBps ?? 0) + t.edgeBps
@@ -566,7 +584,7 @@ function TakerPanel({ t, chain, native, now, ops }: { t: TakerView; chain: Chain
         {t.reason && <span className={`text-[13px] ${t.status === 'halted' ? 'text-down' : 'text-muted'}`}>{t.reason}</span>}
       </div>
       <p className="px-5 pb-4 text-[13px] leading-relaxed text-muted">
-        The treasury trades the {t.pool ? `${(t.pool.feeBps / 100).toFixed(2)}%` : ''} {native} pool back toward fair whenever a swap leaves it more than {band} bp away (the pool's fee plus {t.edgeBps} bp), at most {fmtUsd(t.maxTradeUsd)} a trade. Each trade carries a minimum output that keeps it above fair after gas, so a gap that closed first only reverts. It stops {fmtUsd(t.maxLossUsd)} down against holding.
+        The treasury trades the {t.pool ? `${(t.pool.feeBps / 100).toFixed(2)}%` : ''} {native} pool back toward fair whenever a swap leaves it more than {band} bp away (the pool's fee plus {t.edgeBps} bp), at most {fmtUsd(t.maxTradeUsd)} a trade. Each trade carries a minimum output that keeps it above fair after gas, so a gap that closed first only reverts. Each trade is valued again 11 minutes later, where the pool settled. It stops {fmtUsd(t.maxLossUsd)} down on the lower of that result and its profit against holding, and the burn gets only what both show.
         {(t.capitalUsd ?? 0) > 0 && ` Here it trades a book of its own of up to ${fmtUsd(t.capitalUsd!)}, made once from the treasury's ${native} (half wrapped, half in dollars) and counted apart from the agent's coins and the dollar picks.`}
       </p>
       {w && (
@@ -602,10 +620,13 @@ function TakerPanel({ t, chain, native, now, ops }: { t: TakerView; chain: Chain
         <Row k="Worth now" v={fmtUsd(t.inventory.totalUsd, { compact: false })} />
         {t.start && <Row k="At the start" v={`${fmtAmount(t.start.native, `W${native}`)} + ${fmtUsd(t.start.stable, { compact: false })}`} />}
         <Row k="Gas" v={fine(t.gasUsd)} />
+        {t.settled && <Row k="Trades where the pool settled" v={<span title={`${t.settled.settled} trades settled, ${t.settled.open} waiting 11 minutes${t.settled.unsettled ? `, ${t.settled.unsettled} without enough readings counted at their gas` : ''}. Trades from before this measure count ${signedFine(t.settled.legacyUsd)}.`}>{signedFine(t.settled.realizedUsd)}</span>} />}
+        {t.settled && t.start && <Row k="Counted for the limit and the burn" v={signedFine(t.settled.yardstickUsd)} />}
         <Row k="Profit given to the burn" v={fine(t.toBurnUsd ?? 0)} />
         {t.pool && <Row k="Pool" v={<a className="underline underline-offset-2" href={`${explorer(chain)}/address/${t.pool.address}`} target="_blank" rel="noreferrer">{shortAddr(t.pool.address)}</a>} />}
         {ops && t.error && <p className="text-[12px] text-dim md:col-span-2">Last error: {t.error}</p>}
       </div>
+      {shadow && <p className="px-5 pb-4 text-[12.5px] text-muted" title={`Hyperliquid's price is recorded beside Binance's and never traded on. Both decisions are valued where the pool settled. ${shadow.decisions} decisions${shadow.seUsd !== null && shadow.sdDayUsd !== null ? `; spread of a day ±${fine(shadow.sdDayUsd)}, standard error ±${fine(shadow.seUsd)}` : ''}. The source changes only if Hyperliquid wins by $0.10/day or more at 2 standard errors over 5 days or more, and an owner approves.`}>{shadowLine(shadow)}</p>}
       {t.recent.length > 0 && (
         <div className="overflow-x-auto px-5 pb-5">
           <p className="label mb-2">Latest trades</p>
@@ -648,6 +669,14 @@ function TakerPanel({ t, chain, native, now, ops }: { t: TakerView; chain: Chain
       )}
     </div>
   )
+}
+
+/** One line: "Hyperliquid shadow: +$0.12/day vs Binance over 1.3 days, not yet significant". */
+function shadowLine(s: ShadowView) {
+  if (!s.decisions) return `${s.source} shadow: watching beside ${s.live}, no settled decisions yet`
+  const d = `${s.perDayUsd >= 0 ? '+' : '−'}$${Math.abs(s.perDayUsd).toFixed(2)}/day`
+  const tail = s.significant ? "significant; switching needs an owner's approval" : s.days < 5 ? 'not yet significant' : 'not significant, Binance stays'
+  return `${s.source} shadow: ${d} vs ${s.live} over ${s.days.toFixed(1)} days, ${tail}`
 }
 
 const explorer = (c: ChainId) => (c === 'robinhood' ? 'https://robinhoodchain.blockscout.com' : 'https://elyscan.live')

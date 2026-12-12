@@ -1,6 +1,8 @@
 // $RATCHET market-making rehearsal on a local fork of Robinhood Chain: the real module, live, with a
 // fresh treasury holding the real one's ETH. It opens by itself with up to $94, collects and burns
-// fees from a trader's swaps, follows a big move without swapping, closes on an owner's request,
+// fees from a trader's swaps, follows a big move without swapping, leaves a range beside an unmoving
+// price alone, waits longer before each re-centre while the price keeps running (back to the first wait
+// once a range holds the price), stops at 4 re-centres in 24 hours, closes on an owner's request,
 // stays closed after a restart, and opens again when an owner asks. Its ETH fees go to the burn from
 // the ETH they came in as, with the wallet just over its gas reserve as on 11 December, exactly once and
 // never below the hard floor; its steps reach the decision log and its fees the hourly fee totals.
@@ -110,11 +112,13 @@ Object.assign(process.env, {
   PROPAMM_TAKER: 'off',
   DOLLAR_PICKS: 'off',
   PROPAMM_RATCHET_LP_USD: '94',
+  // 1.2 s before the first re-centre, so the backoff runs in seconds: 1.2 s, 4.8 s, then 14.4 s (30 min,
+  // 2 h and 6 h at the default 30), back to 1.2 s once a range holds the price for 14.4 s (6 h)
   PROPAMM_RATCHET_LP_RECENTRE_MIN: '0.02',
   PROPAMM_RATCHET_LP_COLLECT_HOURS: '0',
   ANTHROPIC_API_KEY: '',
 })
-for (const k of ['TREASURY_PRIVATE_KEY_ROBINHOOD', 'TREASURY_ADDRESS_ROBINHOOD', 'PROPAMM_RATCHET_LP_USD_ROBINHOOD', 'PROPAMM_RATCHET_LP_RECENTRE_MIN_ROBINHOOD', 'PROPAMM_RATCHET_LP_COLLECT_HOURS_ROBINHOOD']) delete process.env[k]
+for (const k of ['TREASURY_PRIVATE_KEY_ROBINHOOD', 'TREASURY_ADDRESS_ROBINHOOD', 'PROPAMM_RATCHET_LP_USD_ROBINHOOD', 'PROPAMM_RATCHET_LP_RECENTRE_MIN_ROBINHOOD', 'PROPAMM_RATCHET_LP_COLLECT_HOURS_ROBINHOOD', 'PROPAMM_RATCHET_LP_RECENTRES_PER_DAY', 'PROPAMM_RATCHET_LP_RECENTRES_PER_DAY_ROBINHOOD']) delete process.env[k]
 const { ADDR, DEAD, chainDef, erc20Abi, pub } = await import('../agent/chain.ts')
 const { swapTx, approvalTxs, slot0 } = await import('../agent/v4.ts')
 const { agent, feeFloorWei, maybeBookPropProfit, reconcile, setOtherNfts, setPropBooks } = await import('../agent/agent.ts')
@@ -306,6 +310,76 @@ check((await tok(ratchet, treasury.address)) <= r0, 'nothing was bought to re-ce
 check(Math.abs(p3.worthUsd - before) < 1, `worth the same before and after ($${before.toFixed(2)} → $${p3.worthUsd.toFixed(2)})`)
 void sl
 
+// 3b. the re-centre backoff: nothing to do beside an unmoving price; longer waits while the price keeps
+// running out (1.2 s, 4.8 s, 14.4 s here; 30 min, 2 h, 6 h at the default); back to the first wait once a
+// range holds the price; never more than 4 re-centres in 24 hours
+const nonceOf = () => pub.getTransactionCount({ address: treasury.address })
+const rv = () => v().recentre
+const gasBackoff0 = pos().gasUsd
+await fork('anvil_setBalance', [trader.address, toHex(100n * 10n ** 18n)])
+/** Buys $RATCHET until the price has moved far enough that a re-centre would set the bids elsewhere. */
+const runAway = async () => {
+  for (let i = 0; i < 20; i++) {
+    await send(swapTx(pool.key, buyZ, 3n * 10n ** 17n, 0n, { wrapFirst: true }))
+    await lp.loop()
+    if (pos().awaySince) return true
+  }
+  return false
+}
+/** Gas the treasury's transactions used in the blocks after `from`, and its cost at Robinhood Chain's 0.02 gwei. */
+const gasSince = async (from: bigint) => {
+  let gas = 0n
+  let n = 0
+  for (let b = from + 1n; b <= BigInt(await fork('eth_blockNumber')); b++) {
+    for (const tx of (await fork('eth_getBlockByNumber', [toHex(b), true]))?.transactions ?? []) {
+      if (String(tx.from).toLowerCase() !== treasury.address.toLowerCase()) continue
+      gas += BigInt((await fork('eth_getTransactionReceipt', [tx.hash])).gasUsed)
+      n++
+    }
+  }
+  return { gas, n, usd: (Number(gas * BigInt(RH_GAS)) / 1e18) * ethUsd }
+}
+const n3a = await nonceOf()
+for (let i = 0; i < 4; i++) {
+  await sleep(1_500)
+  await lp.loop()
+}
+check(pos().rebalances === 1 && (await nonceOf()) === n3a && pos().awaySince === null && pos().inRange === false, `bids beside an unmoving price for 6 s (5 first waits) are left alone: nothing sent, still ${pos().rebalances} re-centre (they used to be set again after every wait)`)
+check(await runAway(), `a further rise leaves the bids behind ($${pos().pricePerM?.toFixed(2)} per million, bids up to $${pos().hiPerM?.toFixed(2)})`)
+await sleep(2_000)
+await lp.loop()
+check(pos().rebalances === 1 && /waits 5 s/.test(rv().why ?? ''), `the second re-centre in a row waits 4 times as long: none after 2 s (${rv().why})`)
+const b3 = BigInt(await fork('eth_blockNumber'))
+await sleep(3_200)
+await lp.loop()
+const g3 = await gasSince(b3)
+check(pos().rebalances === 2 && rv().streak === 2, `after 4.8 s it re-centres (${pos().rebalances} so far; ${g3.n} transactions, ${g3.gas} gas: $${g3.usd.toFixed(4)} at 0.02 gwei)`)
+console.log(`  ${pos().log.find((l) => /Set it again/.test(l.text))?.text}`)
+// the new bids hold beside the price for 14.4 s (6 h at the default): the run starts again
+for (let i = 0; i < 9; i++) {
+  await sleep(2_000)
+  await lp.loop()
+}
+check(rv().streak === 0 && pos().rebalances === 2, `bids that held beside the price for the reset time bring the wait back to the first one (run ${rv().streak}, ${rv().why})`)
+check(await runAway(), 'the price runs out again')
+await sleep(1_500)
+await lp.loop()
+check(pos().rebalances === 3, `and the next re-centre follows after the first wait again (${pos().rebalances} so far)`)
+check(await runAway(), 'and again')
+await sleep(5_200)
+await lp.loop()
+check(pos().rebalances === 4 && rv().last24h === 4, `4.8 s later the fourth re-centre (${rv().last24h} of ${rv().perDay} in 24 hours)`)
+check(await runAway(), 'and again')
+const n3b = await nonceOf()
+await sleep(15_500)
+await lp.loop()
+await lp.loop()
+const heldNotes = pos().log.filter((l) => /Re-centre held back/.test(l.text))
+const nextIn = ((rv().nextAt ?? 0) - Date.now()) / 3_600_000
+check(pos().rebalances === 4 && (await nonceOf()) === n3b && nextIn > 23, `past its wait, a fifth is held back by the day's limit: nothing sent, the next possible in ${nextIn.toFixed(1)} h`)
+check(heldNotes.length === 1, `it says so once: "${heldNotes[0]?.text}"`)
+const gasBackoffEth = (pos().gasUsd - gasBackoff0) / ethUsd
+
 // 4. an owner closes it: every coin back to the treasury
 lp.askClose()
 await new Promise((r) => setTimeout(r, 300))
@@ -319,7 +393,7 @@ check((await nfts()) === 0n, 'no position NFT left')
 check((await tok(ADDR.weth as Address, treasury.address)) === 0n, 'the WETH was unwrapped')
 const endEth = Number(await eth(treasury.address)) / 1e18
 const endR = Number(await tok(ratchet, treasury.address)) / 1e18
-check(Math.abs(endEth - (p4.exit?.eth ?? 0) - left - v().feesEthUsd / ethUsd) < 0.003, `the ETH came back (${endEth.toFixed(5)} ETH in the wallet, ${endR.toFixed(0)} RATCHET kept)`)
+check(Math.abs(endEth - (p4.exit?.eth ?? 0) - (left - gasBackoffEth) - v().feesEthUsd / ethUsd) < 0.003, `the ETH came back (${endEth.toFixed(5)} ETH in the wallet, ${endR.toFixed(0)} RATCHET kept)`)
 check(lp.treasuryUsd() === 0, 'nothing left outside the wallet')
 
 // 5. a restart keeps the book and does not open again by itself; an owner can open it again

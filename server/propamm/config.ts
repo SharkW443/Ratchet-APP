@@ -1,6 +1,10 @@
 // Prop AMM settings, from environment variables like the agent's (Railway → Variables).
 // A name with the chain's suffix (PROPAMM_MODE_ELYSIUM) wins over the bare name.
+// On Robinhood Chain the quoter (PROPAMM_MODE) and the pool arbitrage (PROPAMM_TAKER) are off unless the
+// chain's own setting (PROPAMM_MODE_ROBINHOOD, PROPAMM_TAKER_ROBINHOOD) turns them on: a lost setting, or
+// a shared one meant for Elysium, cannot turn them back on there. Elysium keeps its defaults (live).
 import { CONFIG } from '../agent/config.ts'
+import { RECENTRE } from './ratchetLpRules.ts'
 
 const env = process.env
 const suffix = '_' + CONFIG.chain.toUpperCase()
@@ -14,24 +18,53 @@ const addr = (v: string | undefined) => (v && /^0x[0-9a-fA-F]{40}$/.test(v.trim(
 const rh = CONFIG.chain === 'robinhood'
 
 export type PropMode = 'off' | 'shadow' | 'live'
-/** The prop AMM and the pool arbitrage send transactions only when the chain's agent is live
- *  (AGENT_MODE=live): in paper mode nothing on the chain signs anything. */
-const asked = (pick('PROPAMM_MODE') || 'live').toLowerCase()
-const mode = !CONFIG.live && asked === 'live' ? 'shadow' : asked
+export type TakerMode = 'off' | 'watch' | 'live'
+type Env = Record<string, string | undefined>
+
+/** The setting a chain reads for `name`: its own (NAME_ROBINHOOD) first. On Robinhood Chain the quoter
+ *  and the pool arbitrage read only their own setting, so the shared name cannot turn them on there. */
+function chainSetting(name: 'PROPAMM_MODE' | 'PROPAMM_TAKER', chain: string, e: Env) {
+  const own = e[`${name}_${chain.toUpperCase()}`]
+  if (own !== undefined && own.trim() !== '') return own.trim().toLowerCase()
+  if (chain === 'robinhood') return ''
+  return (e[name] ?? '').trim().toLowerCase()
+}
+
+/** The quoter's mode on a chain. Robinhood Chain: off unless PROPAMM_MODE_ROBINHOOD says shadow or live
+ *  (Phase 1: the routers send no swaps to its hook). Elysium: its own setting, else the shared one, else
+ *  live. It sends transactions only when the chain's agent is live (AGENT_MODE=live): otherwise a live
+ *  setting runs in shadow, and nothing on the chain signs anything. */
+export function propModeOf(chain: string, e: Env, agentLive: boolean): PropMode {
+  const v = chainSetting('PROPAMM_MODE', chain, e) || (chain === 'robinhood' ? 'off' : 'live')
+  const m: PropMode = v === 'off' || v === 'shadow' || v === 'live' ? v : chain === 'robinhood' ? 'off' : 'live'
+  return !agentLive && m === 'live' ? 'shadow' : m
+}
+
+/** The pool arbitrage's mode on a chain. Robinhood Chain: off unless PROPAMM_TAKER_ROBINHOOD says watch
+ *  or live (in watch, more than half its trades would have reverted for about -$0.04 a day). Elysium: its
+ *  own setting, else the shared one, else live. Off whenever the chain's agent is not live. */
+export function takerModeFor(chain: string, e: Env, agentLive: boolean): TakerMode {
+  if (!agentLive) return 'off'
+  const v = chainSetting('PROPAMM_TAKER', chain, e) || (chain === 'robinhood' ? 'off' : 'live')
+  return v === 'live' ? 'live' : v === 'watch' ? 'watch' : 'off'
+}
+
+/** The setting that turns the quoter on for this chain: on Robinhood Chain only its own counts. */
+export const MODE_SETTING = rh ? 'PROPAMM_MODE_ROBINHOOD' : 'PROPAMM_MODE'
+
+const mode = propModeOf(CONFIG.chain, env, CONFIG.live)
+const takerMode = takerModeFor(CONFIG.chain, env, CONFIG.live)
 const flag = (name: string, d: boolean) => {
   const v = (pick(name) || '').trim().toLowerCase()
   return v === '' ? d : ['1', 'true', 'yes', 'on'].includes(v)
-}
-function takerModeOf(v: string) {
-  const x = v.trim().toLowerCase()
-  return x === 'live' ? 'live' : x === 'watch' ? 'watch' : 'off'
 }
 
 export const PROP = {
   /** off: nothing runs. shadow: quotes are computed and fills simulated against the chain's real
    *  swaps; nothing is sent. live: quotes are posted to the hook and fill for real; until a hook
-   *  is deployed and funded the quoter runs in shadow. */
-  mode: (['off', 'shadow', 'live'].includes(mode) ? mode : 'live') as PropMode,
+   *  is deployed and funded the quoter runs in shadow. Off on Robinhood Chain unless its own setting
+   *  says otherwise (propModeOf). */
+  mode,
   /** Live with no hook yet: deploy one and fund it, once, as soon as the treasury holds enough.
    *  An existing hook is never funded automatically. */
   autoDeploy: flag('PROPAMM_AUTO_DEPLOY', true),
@@ -42,11 +75,12 @@ export const PROP = {
    *  Uniswap's Universal Router, to prove the path a trader takes. 0 turns it off; at most $5. */
   testTradeUsd: Math.min(5, num('PROPAMM_TEST_TRADE_USD', 1)),
   /** Pool arbitrage (taker.ts): trades the public v3 pool back toward fair after swaps push it away.
-   *  live on Elysium, where gaps last seconds. On Robinhood Chain it starts in watch: it reads the
-   *  pool and Binance as it would live and only records what it would have traded, then goes live by
-   *  itself once that record passes (takerWatchMin, takerWatchMinFills). Runs only when the agent is live. */
-  takerMode: (CONFIG.live ? takerModeOf(pick('PROPAMM_TAKER') || (rh ? 'watch' : 'live')) : 'off') as 'off' | 'watch' | 'live',
-  taker: CONFIG.live && takerModeOf(pick('PROPAMM_TAKER') || (rh ? 'watch' : 'live')) !== 'off',
+   *  live on Elysium, where gaps last seconds. Off on Robinhood Chain unless PROPAMM_TAKER_ROBINHOOD
+   *  turns it on (takerModeFor); in watch it reads the pool and Binance as it would live and only
+   *  records what it would have traded, then goes live by itself once that record passes
+   *  (takerWatchMin, takerWatchMinFills). Runs only when the agent is live. */
+  takerMode,
+  taker: takerMode !== 'off',
   /** Minutes of watching before it may go live, and trades that would have filled by then. */
   takerWatchMin: num('PROPAMM_TAKER_WATCH_MIN', 60),
   takerWatchMinFills: num('PROPAMM_TAKER_WATCH_MIN_FILLS', 5),
@@ -68,8 +102,11 @@ export const PROP = {
   ratchetLpUsd: CONFIG.live && CONFIG.ratchetAddress ? num('PROPAMM_RATCHET_LP_USD', 94) : 0,
   /** Half width of its range around the price, percent. */
   ratchetLpWidthPct: num('PROPAMM_RATCHET_LP_WIDTH_PCT', 30),
-  /** Minutes the price stays outside the range before it is set again next to the price. */
+  /** Minutes the price stays away from the range before it is first set again next to the price. While
+   *  the price keeps running out of each new range the wait grows to 4, then 12 times this (2 h, 6 h). */
   ratchetLpRecentreMin: num('PROPAMM_RATCHET_LP_RECENTRE_MIN', 30),
+  /** Most re-centres in any 24 hours (each about $0.013 of gas). */
+  ratchetLpRecentresPerDay: Math.max(0, Math.floor(num('PROPAMM_RATCHET_LP_RECENTRES_PER_DAY', RECENTRE.perDay))),
   /** Hours between fee collections (each collection burns the $RATCHET fees). */
   ratchetLpCollectHours: num('PROPAMM_RATCHET_LP_COLLECT_HOURS', 4),
   takerPoolFee: num('PROPAMM_TAKER_POOL_FEE', 500),
@@ -80,6 +117,12 @@ export const PROP = {
   takerMaxLossUsd: num('PROPAMM_TAKER_MAX_LOSS_USD', 1.5),
   /** Move the prop AMM hook's coins to the taker (the hook gets no outside trades). */
   takerUseHook: flag('PROPAMM_TAKER_USE_HOOK', true),
+  /** Hyperliquid as a shadow price source (hlShadow.ts): beside Binance, the pool arbitrage works out what
+   *  it would have done with Hyperliquid's mid and records the dollar difference. It never trades on it.
+   *  On by default on Elysium only, where the 2026 study proposed it (5–7 days, then an owner decides). */
+  hlShadow: flag('PROPAMM_HL_SHADOW', CONFIG.chain === 'elysium'),
+  /** Hyperliquid coin read for the shadow (its perpetual's best bid and ask). */
+  hlCoin: pick('PROPAMM_HL_COIN') || (rh ? 'ETH' : 'HYPE'),
   /** Quote lifetime written to an automatically deployed hook. Longer than the default so a small
    *  book does not spend its edge on gas re-posting the same price. */
   autoMaxAgeSec: num('PROPAMM_AUTO_MAX_AGE', 60),

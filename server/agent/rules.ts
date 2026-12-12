@@ -65,16 +65,52 @@ export interface ExitIn {
 
 /** Why a position must close now, from its numbers alone, or null. Range moves are handled apart. */
 export function exitReason(x: ExitIn, t: number): string | null {
-  if (x.rugged) return 'Rug signal: launch liquidity was pulled.'
+  return exitDecision(x, t)?.why ?? null
+}
+
+/** An exit and whether a stop rule took it: the rug signals and the stop loss cap a loss (and alert the
+ *  owners); the score, volume and fee-yield exits leave a pool that stopped paying. */
+export interface Exit { why: string; stop: boolean }
+
+/** Why a position must close now, from its numbers alone, and whether a stop rule says so, or null. */
+export function exitDecision(x: ExitIn, t: number): Exit | null {
+  if (x.rugged) return { why: 'Rug signal: launch liquidity was pulled.', stop: true }
   const dropPct = (1 - x.priceEth / x.entryPriceEth) * 100
-  if (dropPct >= POLICY.rugDropPct) return `Rug signal: price ${Math.round(dropPct)}% under entry.`
-  if (x.worthUsd < x.depositedUsd * (1 - POLICY.stopLossPct / 100)) return `Stop loss: worth $${x.worthUsd.toFixed(0)} against $${x.depositedUsd.toFixed(0)} put in.`
-  if (x.poolAgeH > 6 && x.score < POLICY.exitScore) return `Score fell to ${x.score}, under the exit line of ${POLICY.exitScore}.`
-  if (x.poolAgeH > 24 && x.volume24hUsd < POLICY.minVolume24h) return `24h volume under $${POLICY.minVolume24h.toLocaleString('en-US')}.`
+  if (dropPct >= POLICY.rugDropPct) return { why: `Rug signal: price ${Math.round(dropPct)}% under entry.`, stop: true }
+  if (x.worthUsd < x.depositedUsd * (1 - POLICY.stopLossPct / 100)) return { why: stopLossText(x.worthUsd, x.depositedUsd), stop: true }
+  if (x.poolAgeH > 6 && x.score < POLICY.exitScore) return { why: `Score fell to ${x.score}, under the exit line of ${POLICY.exitScore}.`, stop: false }
+  if (x.poolAgeH > 24 && x.volume24hUsd < POLICY.minVolume24h) return { why: `24h volume under $${POLICY.minVolume24h.toLocaleString('en-US')}.`, stop: false }
   if (t - x.openedAt > 2 * DAY) {
     const days = (t - x.openedAt) / DAY
     const apr = ((x.feesUsd / Math.max(1, x.depositedUsd)) * 365 * 100) / days
-    if (apr < POLICY.minFeeAprPct) return `Fee yield ${Math.round(apr)}% APR is under the ${POLICY.minFeeAprPct}% floor.`
+    if (apr < POLICY.minFeeAprPct) return { why: `Fee yield ${Math.round(apr)}% APR is under the ${POLICY.minFeeAprPct}% floor.`, stop: false }
   }
+  return null
+}
+
+const stopLossText = (worthUsd: number, depositedUsd: number) => `Stop loss: worth $${worthUsd.toFixed(0)} against $${depositedUsd.toFixed(0)} put in.`
+
+/** What a tick does with a position: exit (and whether a stop rule says so), re-centre, or nothing. */
+export type Step = ({ act: 'exit' } & Exit) | { act: 'recentre' } | null
+
+/** A two-sided range in a new pool. The rules' exits come first (exitDecision: the stop loss and the
+ *  rug signals among them), then the range's own moves: above it a re-centre (not while the agent is
+ *  paused), below it an exit once belowRangeExitHours have passed (a stop: the price fell through the
+ *  range). So a re-centre that keeps failing is never in the way of a stop. */
+export function rangeStep(x: { exit: Exit | null; above: boolean; below: boolean; outForMs: number; paused: boolean }): Step {
+  if (x.exit) return { act: 'exit', ...x.exit }
+  if (x.above && !x.paused && x.outForMs >= POLICY.rebalanceAfterMinutes * 60_000) return { act: 'recentre' }
+  if (x.below && x.outForMs >= POLICY.belowRangeExitHours * HOUR) return { act: 'exit', why: `Below the range for ${POLICY.belowRangeExitHours}h: exited instead of chasing it down.`, stop: true }
+  return null
+}
+
+/** A Ratchet Pick (HYPE/KNTQ): the pick turning to avoid, then the stop loss (worth under half of what
+ *  went in, fees included), then a re-centre once out of range for the pick's rule (not while paused).
+ *  The stop is checked every tick before the re-centre, so a re-centre that keeps failing never keeps
+ *  the position past its stop. */
+export function pickStep(x: { avoid: boolean; worthUsd: number; depositedUsd: number; outForMs: number | null; rebalanceAfterSec: number | null; paused: boolean }): Step {
+  if (x.avoid) return { act: 'exit', why: 'The replay of the latest swaps no longer beats holding: left the pick.', stop: false }
+  if (x.worthUsd < x.depositedUsd * (1 - POLICY.stopLossPct / 100)) return { act: 'exit', why: stopLossText(x.worthUsd, x.depositedUsd), stop: true }
+  if (x.outForMs !== null && x.rebalanceAfterSec !== null && !x.paused && x.outForMs >= x.rebalanceAfterSec * 1000) return { act: 'recentre' }
   return null
 }

@@ -12,6 +12,10 @@
 // The range: the replay judges each range over day-long windows, so a range with no re-centre rule
 // is set again once it is a day old and has left the price; a pick with a rule follows its rule.
 // Exits: the pick turns to avoid, the position falls 10% under the dollars put in, or an owner asks.
+// Exits come before a re-centre every round (dollarRules.ts dollarStep), so a re-centre that keeps
+// failing never keeps a position past its stop loss; a stop loss also alerts the owners (stopAlert).
+// An owner's close shuts the pair, in every pool of it, until an owner allows it again (dollarAllow).
+// DOLLAR_PICKS=off and AGENT_PICKS=off stop new picks only: open ones keep their exits and stop loss.
 // Fees go to the burn as the agent's do: each hour the treasury sets the same amount of the native
 // coin aside for the buyback (propProfit.ts), and the position keeps its coins.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -19,13 +23,14 @@ import { join } from 'node:path'
 import { decodeEventLog, parseEther, toHex, type Address, type Hex } from 'viem'
 import { publicPool } from '../propamm/admin.ts'
 import { PROP } from '../propamm/config.ts'
-import { addOtherFees, agent, otherFeesCounted, otherNativeReserved } from './agent.ts'
+import { addOtherFees, agent, otherFeesCounted, otherNativeReserved, stopAlert } from './agent.ts'
 import { ADDR, NET, erc20Abi, positionManagerAbi, pub, stateViewAbi, treasury } from './chain.ts'
 import { CONFIG } from './config.ts'
-import { DOLLAR, dollarExitReason, dollarWanted, funding, recentreDue, tokenShare, tokenUsd, toCurrencies, toSides } from './dollarRules.ts'
+import { DOLLAR, allowMatches, dollarStep, dollarWanted, funding, migrateClosed, ownerBlocked, recentreDue, tokenShare, tokenUsd, toCurrencies, toSides, type ClosedPairs } from './dollarRules.ts'
 import { amountsFor, feesOwed, liquidityForAmounts, sqrtAtTick, toRaw, units } from './math.ts'
 import { toDollarFeed, type DollarFeed, type PickSpec } from './pickFeed.ts'
 import { Exec, errText, isLive, pickTicks, settleUnsettled } from './trader.ts'
+import type { HeldLive } from '../alerts.ts'
 import { approvalTxs, burnTx, mintTx, quoteExactIn, slot0, swapTx, type PoolKey, type SimCall, type Tx } from './v4.ts'
 
 // ------------------------------------------------------------------ the book
@@ -96,8 +101,12 @@ interface Book {
   positions: DollarPos[]
   pending?: Pending
   traded: Record<string, Traded>
-  /** Pools an owner took the book out of (pool id, lower case -> when): never opened again until an
-   *  owner allows them back with dollarAllow, so a close frees the dollars instead of re-buying. */
+  /** Pairs an owner took the book out of, by the token beside the dollars (dollarRules.ts): no pool of
+   *  the pair is opened again until an owner allows it back with dollarAllow, so a close frees the
+   *  dollars instead of re-buying the same pair in another pool. */
+  closedPairs?: ClosedPairs
+  /** Books written before a close shut the whole pair kept the closed pool ids (lower case -> when).
+   *  Each becomes its pair's block once its pair is known (migrateClosed); until then it shuts its pool. */
   ownerClosed?: Record<string, number>
 }
 
@@ -161,10 +170,11 @@ export function setReservedStable(read: () => bigint) {
 }
 
 export class DollarPicks {
-  /** On wherever the agent provides to picks, except a chain whose pool arbitrage trades the same dollars. */
-  /** Off beside a pool arbitrage that trades the whole wallet's stablecoin (Elysium); on beside one
-   *  with a book of its own, whose dollars it leaves alone (setReservedStable). */
-  readonly enabled = CONFIG.dollarPicks && CONFIG.picks && !(PROP.taker && !PROP.takerCapitalUsd)
+  /** New dollar picks: on wherever the agent provides to picks, except beside a pool arbitrage that
+   *  trades the whole wallet's stablecoin (Elysium); on beside one with a book of its own, whose
+   *  dollars it leaves alone (setReservedStable). DOLLAR_PICKS=off and AGENT_PICKS=off stop new picks
+   *  only: open ones keep their exits, stop loss and re-centres, and leftovers are still sold. */
+  readonly enabled: boolean
   status: 'off' | 'watching' | 'working' = 'off'
   reason = ''
   error: string | null = null
@@ -175,9 +185,24 @@ export class DollarPicks {
   private running = false
   private stopped = false
   private retry = new Map<string, number>()
+  /** Positions whose pool could not be read this round: nothing is decided on an old reading. */
+  private unread = new Set<string>()
 
-  constructor() {
+  /** `entries` overrides the settings, for the rehearsals. */
+  constructor(opts: { entries?: boolean } = {}) {
+    this.enabled = opts.entries ?? (CONFIG.dollarPicks && CONFIG.picks && !(PROP.taker && !PROP.takerCapitalUsd))
     this.book = this.load()
+  }
+
+  /** Why no new dollar pick opens here, by the setting that says so. */
+  private offWhy() {
+    return !CONFIG.dollarPicks ? 'off (DOLLAR_PICKS=off)' : !CONFIG.picks ? 'off with the agent\'s picks (AGENT_PICKS=off)' : PROP.taker && !PROP.takerCapitalUsd ? 'off on a chain whose pool arbitrage trades the same dollars' : 'off'
+  }
+
+  /** Something to look after even with new picks off: an open position, a mint waiting to settle, or a
+   *  token left to sell back into dollars. */
+  private looksAfter() {
+    return this.active().length > 0 || !!this.book.pending || Object.values(this.book.traded).some((t) => !!t.leftover)
   }
 
   /** The pick list as the hub sends it: every ready pick, sorted here into dollar picks. */
@@ -192,8 +217,8 @@ export class DollarPicks {
   }
 
   start(firstAfterMs = 90_000) {
-    if (!this.enabled) {
-      this.reason = !CONFIG.dollarPicks ? 'off (DOLLAR_PICKS=off)' : !CONFIG.picks ? 'off with the agent\'s picks (AGENT_PICKS=off)' : 'off on a chain whose pool arbitrage trades the same dollars'
+    if (!this.enabled && !this.looksAfter()) {
+      this.reason = this.offWhy()
       return
     }
     this.status = 'watching'
@@ -210,14 +235,22 @@ export class DollarPicks {
     this.save()
   }
 
-  /** One round: value the positions, take out or re-centre what must be, then maybe open one. */
+  /** One round: value the positions, take out or re-centre what must be, then maybe open one. With new
+   *  picks off, the open positions are still looked after. */
   async loop() {
-    if (this.running || this.stopped || !this.enabled) return
+    if (this.running || this.stopped) return
+    if (!this.enabled && !this.looksAfter()) {
+      this.status = 'off'
+      this.reason = this.offWhy()
+      return
+    }
     this.running = true
     try {
       if (!isLive()) {
+        // nothing can be sent: the worker reports any open position as having no stop (/api/health)
         this.status = 'off'
-        this.reason = 'dollar picks trade real funds only, and the agent is not live'
+        const n = this.active().length
+        this.reason = `dollar picks trade real funds only, and the agent is not live${n ? `: ${n} open position${n > 1 ? 's have' : ' has'} no stop until it is` : ''}`
         return
       }
       if (this.book.pending) await this.locked(() => this.findPending())
@@ -268,20 +301,31 @@ export class DollarPicks {
   // ------------------------------------------------------------------ reading
 
   private async value() {
+    this.unread.clear()
     for (const p of this.active()) {
-      const sl = await slot0(p.poolId)
-      const px = tokenUsd(sl.sqrtP, p)
-      const L = BigInt(p.liquidity)
-      const [tok, st] = toSides(amountsFor(sl.sqrtP, p.tickLower, p.tickUpper, L), p.tokenIs0)
-      const [g0, g1] = await pub.readContract({ address: ADDR.stateView, abi: stateViewAbi, functionName: 'getFeeGrowthInside', args: [p.poolId, p.tickLower, p.tickUpper] })
-      const [ft, fs] = toSides([feesOwed(L, g0, BigInt(p.fg0)), feesOwed(L, g1, BigInt(p.fg1))], p.tokenIs0)
-      const owedUsd = units(ft, p.decimals) * px + units(fs, p.stableDecimals)
-      const valueUsd = units(tok + BigInt(p.spareToken), p.decimals) * px + units(st + BigInt(p.spareStable), p.stableDecimals)
-      const inRange = p.tickLower <= sl.tick && sl.tick < p.tickUpper
-      if (inRange) p.outSince = undefined
-      else if (p.outSince === undefined) p.outSince = Date.now()
-      p.last = { at: Date.now(), tick: sl.tick, tokenUsd: px, valueUsd, owedUsd, inRange }
+      try {
+        await this.valueOne(p)
+      } catch (e) {
+        // one pool that cannot be read never holds back the other positions' exits and stops
+        this.unread.add(p.id)
+        console.error(`[dollar picks] ${p.pair}: could not read its pool this round: ${errText(e)}`)
+      }
     }
+  }
+
+  private async valueOne(p: DollarPos) {
+    const sl = await slot0(p.poolId)
+    const px = tokenUsd(sl.sqrtP, p)
+    const L = BigInt(p.liquidity)
+    const [tok, st] = toSides(amountsFor(sl.sqrtP, p.tickLower, p.tickUpper, L), p.tokenIs0)
+    const [g0, g1] = await pub.readContract({ address: ADDR.stateView, abi: stateViewAbi, functionName: 'getFeeGrowthInside', args: [p.poolId, p.tickLower, p.tickUpper] })
+    const [ft, fs] = toSides([feesOwed(L, g0, BigInt(p.fg0)), feesOwed(L, g1, BigInt(p.fg1))], p.tokenIs0)
+    const owedUsd = units(ft, p.decimals) * px + units(fs, p.stableDecimals)
+    const valueUsd = units(tok + BigInt(p.spareToken), p.decimals) * px + units(st + BigInt(p.spareStable), p.stableDecimals)
+    const inRange = p.tickLower <= sl.tick && sl.tick < p.tickUpper
+    if (inRange) p.outSince = undefined
+    else if (p.outSince === undefined) p.outSince = Date.now()
+    p.last = { at: Date.now(), tick: sl.tick, tokenUsd: px, valueUsd, owedUsd, inRange }
   }
 
   /** Each position's fees in the agent's hourly fee totals (the site's 24-hour and all-time fees and its
@@ -323,6 +367,11 @@ export class DollarPicks {
   treasuryUsd() {
     const spare = this.active().reduce((s, p) => s + units(BigInt(p.spareStable), p.stableDecimals), 0)
     return Math.max(0, this.valueUsd() - spare)
+  }
+
+  /** Open positions, for the worker's report of positions with no stop running (server/alerts.ts). */
+  heldLive(): HeldLive[] {
+    return this.active().map((p) => ({ label: `${p.pair} dollar pick (${p.id})`, usd: p.depositUsd }))
   }
 
   /** The position NFTs this book holds, so the agent's check of the treasury's NFTs counts them. */
@@ -369,23 +418,31 @@ export class DollarPicks {
 
   // ------------------------------------------------------------------ decisions
 
+  /** Exits first (an owner's, the pick turning to avoid, the stop loss), then a re-centre: a re-centre
+   *  that keeps failing never keeps a position past its stop. A position whose pool could not be read
+   *  this round waits for the next; one that fails does not stop the others. */
   private async manage() {
     const t = Date.now()
     const fresh = t - this.feeds.at < DOLLAR.feedFreshMs
     for (const p of this.active()) {
-      if (!p.last) continue
-      const f = fresh ? this.feeds.list.find((x) => x.poolId.toLowerCase() === p.poolId.toLowerCase()) : undefined
-      const why = p.exitAsked ?? dollarExitReason({ worthUsd: this.worth(p), depositUsd: p.depositUsd, feed: f })
-      if (why) {
-        await this.locked(() => this.exit(p, why))
-        continue
+      if (!p.last || this.unread.has(p.id)) continue
+      try {
+        const f = fresh ? this.feeds.list.find((x) => x.poolId.toLowerCase() === p.poolId.toLowerCase()) : undefined
+        const step = dollarStep({ exitAsked: p.exitAsked, worthUsd: this.worth(p), depositUsd: p.depositUsd, feed: f, recentreDue: recentreDue(p, t), paused: agent.s.paused })
+        if (step?.act === 'exit') await this.locked(() => this.exit(p, step.why, step.stop))
+        else if (step?.act === 'recentre') await this.locked(() => this.recentre(p, f))
+      } catch (e) {
+        this.note(p, `This round failed, tried again next round: ${errText(e)}`)
       }
-      if (!agent.s.paused && recentreDue(p, t)) await this.locked(() => this.recentre(p, f))
     }
   }
 
   private async maybeEnter() {
     const t = Date.now()
+    if (!this.enabled) {
+      const n = this.active().length
+      return void (this.reason = `${this.offWhy()}: no new dollar picks${n ? `; the ${n} open keep${n > 1 ? '' : 's'} its exits and stop loss` : ''}`)
+    }
     if (agent.s.paused) return void (this.reason = 'the agent is paused: no new positions')
     if (agent.s.reconcile) return void (this.reason = 'the treasury\'s position NFTs and the books disagree: no new positions')
     if (this.book.pending) return void (this.reason = 'waiting for an earlier mint to settle')
@@ -395,11 +452,11 @@ export class DollarPicks {
     const f = this.feeds.list
       .filter(dollarWanted)
       .filter((x) => !held.has(x.poolId.toLowerCase()) && (this.retry.get(x.poolId.toLowerCase()) ?? 0) <= t)
-      .filter((x) => !this.book.ownerClosed?.[x.poolId.toLowerCase()])
+      .filter((x) => !this.blocked(x))
       .sort((a, b) => (b.score ?? 0) - (a.score ?? 0))[0]
     if (!f) {
-      const shut = this.feeds.list.filter((x) => this.book.ownerClosed?.[x.poolId.toLowerCase()]).map((x) => x.pair)
-      if (shut.length && !held.size) return void (this.reason = `closed by an owner, not reopened until allowed (dollarAllow): ${shut.join(', ')}`)
+      const shut = [...new Set(this.feeds.list.filter((x) => this.blocked(x)).map((x) => x.pair))]
+      if (shut.length && !held.size) return void (this.reason = `closed by an owner, not reopened in any of its pools until an owner allows it (dollarAllow): ${shut.join(', ')}`)
       const seen = this.feeds.list.map((x) => `${x.pair} ${x.verdict} (${x.confidence})`).join(', ')
       return void (this.reason = held.size ? 'holding; no other dollar pick qualifies' : `no dollar pick qualifies${seen ? `: ${seen}` : ''}`)
     }
@@ -627,7 +684,7 @@ export class DollarPicks {
     this.note(p, `Re-centred around ${usd(o.price)} (${p.spec.label}) after ${outMin} min out of range; ${usd(c.feesUsd)} of fees folded in.`, o.hashes.at(-1))
   }
 
-  private async exit(p: DollarPos, why: string) {
+  private async exit(p: DollarPos, why: string, stop = false) {
     const ex = new Exec(0n)
     if (p.tokenId) {
       const c = await this.takeOut(p, ex)
@@ -644,6 +701,10 @@ export class DollarPicks {
       p.liquidity = '0'
     }
     await this.close(p, why, ex)
+    if (stop && p.status === 'exited') {
+      const pnl = (p.exitUsd ?? 0) - p.depositUsd - p.gasUsd
+      stopAlert({ title: `Stop loss closed the ${p.pair} dollar pick`, detail: `${why} ${usd(p.exitUsd ?? 0)} back of ${usd(p.depositUsd)} put in (${pnl >= 0 ? '+' : '−'}${usd(Math.abs(pnl))} after gas); the dollars stay in the treasury.`, tx: p.txs.at(-1) })
+    }
   }
 
   /** The range is out: sell the position's token for dollars and book what came back. */
@@ -744,41 +805,74 @@ export class DollarPicks {
     this.note(p, `Opened ${p.spec.label} with ${usd(p.depositUsd)} (its mint landed late; NFT #${found}).`)
   }
 
-  /** An owner's request: take a dollar pick out at the next round. */
+  /** Pools and pairs the book knows (positions it held, picks listed now), to read an owner's block. */
+  private known() {
+    return [...this.book.positions, ...this.feeds.list].map((x) => ({ poolId: x.poolId, token: x.token, pair: x.pair }))
+  }
+
+  /** Turns the closed pool ids of a book written before pairs were blocked into their pairs' blocks. */
+  private migrateClosed() {
+    if (!this.book.ownerClosed || !Object.keys(this.book.ownerClosed).length) return
+    const m = migrateClosed(this.book.ownerClosed, this.book.closedPairs, this.known())
+    this.book.closedPairs = m.pairs
+    this.book.ownerClosed = Object.keys(m.legacy).length ? m.legacy : undefined
+  }
+
+  /** Whether an owner's close keeps this pick shut (its pair, in any pool). */
+  private blocked(f: { poolId: string; token: string }) {
+    this.migrateClosed()
+    return ownerBlocked(f, this.book.closedPairs, this.book.ownerClosed)
+  }
+
+  /** An owner's request: take a dollar pick out at the next round. The close is of the pair: every open
+   *  position of it is taken out, and no pool of it is opened again until an owner allows it. */
   askExit(id: string, why = 'An owner closed it.') {
-    const p = this.active().find((x) => x.id === id || x.pair.toLowerCase() === id.toLowerCase())
-    if (!p) throw new Error(`no open dollar pick ${id}; open: ${this.active().map((x) => `${x.id} ${x.pair}`).join(', ') || 'none'}`)
-    p.exitAsked = why
-    this.book.ownerClosed = { ...this.book.ownerClosed, [p.poolId.toLowerCase()]: Date.now() }
+    const want = id.trim().toLowerCase()
+    const hit = this.active().find((x) => x.id === id.trim() || x.pair.toLowerCase() === want)
+    if (!hit) throw new Error(`no open dollar pick ${id}; open: ${this.active().map((x) => `${x.id} ${x.pair}`).join(', ') || 'none'}`)
+    const tok = hit.token.toLowerCase()
+    const all = this.active().filter((x) => x.token.toLowerCase() === tok)
+    for (const p of all) p.exitAsked = why
+    this.migrateClosed()
+    this.book.closedPairs = { ...this.book.closedPairs, [tok]: { pair: hit.pair, at: Date.now() } }
     this.save()
     setTimeout(() => void this.loop(), 0)
-    return { asked: p.id, pair: p.pair, note: 'It is taken out at the next round, within a minute. Its dollars stay in the treasury: this pool is not opened again until an owner allows it (dollarAllow).' }
+    const ids = all.map((p) => p.id)
+    return { asked: ids.join(', '), pair: hit.pair, note: `${ids.length > 1 ? `Every open position of ${hit.pair} (${ids.join(', ')}) is` : 'It is'} taken out at the next round, within a minute. Its dollars stay in the treasury: ${hit.pair} is not opened again, in any of its pools, until an owner allows it (dollarAllow ${hit.pair}).` }
   }
 
-  /** Lets the book open a pool an owner closed (its pool id or its pair). */
+  /** Lets the book open a pair an owner closed: its pair ("SPY/USDG"), its token, or any pool id of it. */
   allow(id: string) {
-    const want = id.toLowerCase()
-    const closed = Object.keys(this.book.ownerClosed ?? {})
-    const pair = (pid: string) => this.book.positions.find((p) => p.poolId.toLowerCase() === pid)?.pair ?? pid
-    const hit = closed.find((pid) => pid === want || pair(pid).toLowerCase() === want)
-    if (!hit) throw new Error(`no pool closed by an owner matches ${id}; closed: ${closed.map(pair).join(', ') || 'none'}`)
+    this.migrateClosed()
+    const want = id.trim().toLowerCase()
+    const known = this.known()
+    const toks = allowMatches(id, this.book.closedPairs, known)
+    // pool ids of a book written before pairs were blocked whose pair is not known yet
+    const legacy = Object.keys(this.book.ownerClosed ?? {}).filter((pid) => pid === want || toks.some((t) => known.some((k) => k.token.toLowerCase() === t && k.poolId.toLowerCase() === pid)))
+    if (!toks.length && !legacy.length) throw new Error(`no pair closed by an owner matches ${id}; closed: ${this.ownerClosedPairs().join(', ') || 'none'}`)
+    const pairs = { ...this.book.closedPairs }
+    const names = toks.map((t) => pairs[t].pair)
+    for (const t of toks) delete pairs[t]
+    this.book.closedPairs = pairs
     const rest = { ...this.book.ownerClosed }
-    delete rest[hit]
-    this.book.ownerClosed = rest
+    for (const pid of legacy) delete rest[pid]
+    this.book.ownerClosed = Object.keys(rest).length ? rest : undefined
     this.save()
-    return { allowed: pair(hit), note: 'The book may open it again when it is a pick.' }
+    return { allowed: (names.length ? names : legacy).join(', '), note: 'The book may open it again, in any of its pools, when it is a pick.' }
   }
 
-  /** Pools an owner closed, by pair. */
+  /** Pairs an owner closed (a pool id for a block whose pair is not known yet). */
   ownerClosedPairs() {
-    return Object.keys(this.book.ownerClosed ?? {}).map((pid) => this.book.positions.find((p) => p.poolId.toLowerCase() === pid)?.pair ?? pid)
+    this.migrateClosed()
+    return [...Object.values(this.book.closedPairs ?? {}).map((c) => c.pair), ...Object.keys(this.book.ownerClosed ?? {})]
   }
 
   // ------------------------------------------------------------------ accounting and view
 
   /** For the burn (propProfit.ts): fees earned, counted as the agent counts its own. */
   profitBook() {
-    if (!this.enabled || !this.book.positions.length) return null
+    // with new picks off, the fees of the picks it held still go to the burn
+    if (!this.book.positions.length) return null
     const fees = this.feesEarnedUsd()
     // with no pick open, what its closed picks earned and did not give yet goes in whatever its size
     return { startedAt: this.book.startedAt, realizedUsd: fees, vsHoldUsd: fees, idle: !this.active().length && !this.book.pending }

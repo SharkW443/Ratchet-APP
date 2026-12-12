@@ -16,7 +16,7 @@ import type { PrivateKeyAccount } from 'viem/accounts'
 import { agent } from '../agent/agent.ts'
 import { ADDR, NET, RPC_URL, chainDef, erc20Abi, pub, treasury } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
-import { PROP, type PropMode } from './config.ts'
+import { MODE_SETTING, PROP, type PropMode } from './config.ts'
 import { FairFeed } from './feed.ts'
 import { flowPools, swapEvents, toTrade, type FlowPool, type Trade } from './flow.ts'
 import { hookAbi, priceX96ToUsd, usdToPriceX96 } from './hook.ts'
@@ -125,7 +125,7 @@ export class PropAmm {
   /** What going live still needs, refreshed every 10 s. */
   private ready: { label: string; ok: boolean; detail: string; optional?: boolean }[] = []
   hook?: Address
-  /** Off (PROPAMM_MODE=off, Phase 1): the hook stays deployed with its coins parked in it and is still
+  /** Off (PROPAMM_MODE=off, the default on Robinhood Chain in Phase 1): the hook stays deployed with its coins parked in it and is still
    *  read, so the treasury keeps counting them; nothing is posted. Kept apart from `hook`, which the
    *  pool arbitrage would otherwise trade from. */
   parked: { hook: Address; native: number; stable: number; paused: boolean; at: number } | null = null
@@ -773,7 +773,7 @@ export class PropAmm {
       const line = (s: 'buy' | 'sell') => `${s === 'buy' ? 'Buy' : 'Sell'}: ${t[s].result ?? 'waiting for a fresh quote'}`
       items.push({ label: `Test trades ($${PROP.testTradeUsd} through the Universal Router)`, ok: !!t.buy.ok && !!t.sell.ok, optional: true, detail: `${line('buy')} · ${line('sell')}` })
     }
-    items.push({ label: 'Mode set to live', ok: this.mode === 'live', detail: this.mode === 'live' ? 'live' : PROP.mode === 'live' ? (this.errors.get('setup') ?? 'waiting') : 'set PROPAMM_MODE=live' })
+    items.push({ label: 'Mode set to live', ok: this.mode === 'live', detail: this.mode === 'live' ? 'live' : PROP.mode === 'live' ? (this.errors.get('setup') ?? 'waiting') : `set ${MODE_SETTING}=live` })
     items.push({ label: 'Storage kept across deploys', ok: !onRailway || !!volume, optional: true, detail: !onRailway ? 'local disk' : volume ? `volume at ${volume}` : 'no volume: the dashboard history resets on each deploy (funds and keys are not affected)' })
     this.ready = items
   }

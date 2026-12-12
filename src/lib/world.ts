@@ -177,7 +177,8 @@ export interface Buyback {
   paper?: boolean
 }
 
-export type EventKind = 'enter' | 'create' | 'launch' | 'fill' | 'rebalance' | 'exit' | 'buyback' | 'reject'
+/** `alert`: a stop rule took a live position out (or halted the pool arbitrage); the owners were alerted. */
+export type EventKind = 'enter' | 'create' | 'launch' | 'fill' | 'rebalance' | 'exit' | 'buyback' | 'reject' | 'alert'
 
 export interface AgentEvent {
   id: string
@@ -475,6 +476,8 @@ export interface RatchetLpPos {
   pricePerM: number | null
   rebalances?: number
   outSince?: number | null
+  /** Since when the range has neither held the price nor sat beside it, where a re-centre would set it. */
+  awaySince?: number | null
   tokenId?: string | null
   tickLower?: number | null
   tickUpper?: number | null
@@ -490,6 +493,9 @@ export interface RatchetLpView {
   pool: { id: string; feePct: number; hook: string } | null
   widthPct?: number
   recentreMin?: number
+  /** Most re-centres in any 24 hours, and the backoff now: the run, the wait, the day's count. */
+  recentresPerDay?: number
+  recentre?: { streak: number; last24h: number; perDay: number; waitMin: number; nextAt: number | null; heldSince: number | null; why: string | null }
   collectHours?: number
   startedAt?: number
   feesUsd?: number

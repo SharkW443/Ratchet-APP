@@ -258,7 +258,9 @@ export interface BridgeExpected {
   /** Pushed by the hub the moment Elysium's deposit went out, before Elysium's next report lists it. */
   pushedAt?: number
 }
-export interface EventRec { id: string; t: number; kind: 'enter' | 'create' | 'launch' | 'fill' | 'rebalance' | 'exit' | 'buyback' | 'reject'; title: string; detail: string; tokenId?: string; positionId?: string; tx?: string }
+/** `alert`: a stop rule took a position out (or halted the pool arbitrage): also posted to the owners'
+ *  webhook and listed in /api/health for 24 hours (server/alerts.ts). */
+export interface EventRec { id: string; t: number; kind: 'enter' | 'create' | 'launch' | 'fill' | 'rebalance' | 'exit' | 'buyback' | 'reject' | 'alert'; title: string; detail: string; tokenId?: string; positionId?: string; tx?: string }
 
 export interface AgentState {
   version: 1

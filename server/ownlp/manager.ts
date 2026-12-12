@@ -20,7 +20,8 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { encodeFunctionData, parseAbi, type Address } from 'viem'
-import { agent } from '../agent/agent.ts'
+import { agent, stopAlert } from '../agent/agent.ts'
+import type { HeldLive } from '../alerts.ts'
 import { ADDR, DEAD, ETH, NET, erc20Abi, positionManagerAbi, pub, treasury } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
 import { amountsFor, units } from '../agent/math.ts'
@@ -29,8 +30,8 @@ import { poolId, simulate, type Tx } from '../agent/v4.ts'
 import { DEFAULT_ENTRIES, keepsOtherCoin, RATCHET_TOKEN } from './entries.ts'
 import { bestLeg, legTxs, minOut, stableToNativeLeg, venuesOf, type Leg } from './route.ts'
 import {
-  allowed, approvalKey, BOOK, brakeOf, breakdown, centredTicks, collectDue, g2, gate, killReason, net7d, oneSidedTicks, pauseDue, profitBook as bookOf,
-  recentreCostOk, recentreDue, reenterOk, sizeFor, stopReason, volumeFloorUsd, volumeOk, widthOf,
+  allowed, approvalKey, askedEntryGapBps, BOOK, brakeOf, breakdown, centredTicks, collectDue, g2, gate, killReason, net7d, oneSidedTicks, pauseDue, profitBook as bookOf,
+  createPriceOk, recentreCostOk, recentreDue, reenterOk, sizeFor, stopReason, volumeFloorUsd, volumeOk, widthOf,
   v4SwapFee, type Approval, type Entry, type Marks, type OwnLpAction, type OwnLpMode, type PoolSpec,
 } from './rules.ts'
 import {
@@ -928,6 +929,12 @@ export class OwnLp {
   /** The reference price of a pool to create (token1 per token0, whole units), from its hops, and how it
    *  was checked against a second source. */
   private async refPrice(e: Entry) {
+    const ref = await this.refOf(e)
+    return { ref, check: await this.checkRef(e, ref) }
+  }
+
+  /** The reference price from the entry's hops alone (token1 per token0, whole units). */
+  private async refOf(e: Entry) {
     let price = 1
     let at = ''
     for (const h of e.create!.ref) {
@@ -937,16 +944,20 @@ export class OwnLp {
     }
     // price is (last "to") per (first "from"); orient it as token1 per token0
     const first = e.create!.ref[0].from
-    const ref = sameCoinLoose(first, e.pool.token0) ? price : 1 / price
-    return { ref, check: await this.checkRef(e, ref) }
+    return sameCoinLoose(first, e.pool.token0) ? price : 1 / price
+  }
+
+  /** A pool's price in whole units (token1 per token0) from its sqrt price. */
+  private wholePrice(e: Entry, sqrtP: bigint) {
+    return rawPrice(sqrtP) * 10 ** (e.pool.d0 - e.pool.d1)
   }
 
   /** A reference pushed just before a creation would seed the pool at a wrong price, and an arbitrageur
-   *  would take the first range. It must agree within BOOK.refCheckBps (or the entry's maxDeviationBps if
-   *  wider) with a second source: $RATCHET's median price over the last 6 hours (the agent's hourly
+   *  would take the first range. It must agree within 3% (BOOK.createMaxDevBps, the owners' creation
+   *  rule) with a second source: $RATCHET's median price over the last 6 hours (the agent's hourly
    *  reading), or another pool of the same pair (the entry's routes). Refused past that. */
   private async checkRef(e: Entry, ref: number): Promise<string> {
-    const tol = Math.max(BOOK.refCheckBps, e.create!.maxDeviationBps)
+    const tol = BOOK.createMaxDevBps
     const off = (a: number, b: number) => Math.abs(a / b - 1) * 1e4
     const bookIs0 = this.isBook0(e)
     const otherToken = (bookIs0 ? e.pool.token1 : e.pool.token0).toLowerCase()
@@ -984,6 +995,10 @@ export class OwnLp {
     const st = await readPool(pool).catch(() => ({ exists: false, sqrtP: 0n, tick: 0, liquidity: 0n, protocolFee: 0, lpFee: 0 }))
     const { ref, check } = await this.refPrice(e)
     const sqrtRef = sqrtPriceX96Of(ref, e.pool.d0, e.pool.d1)
+    // the owners' creation rule: the pool starts within 3% of the reference price, else no pool
+    const startPrice = this.wholePrice(e, sqrtRef)
+    const start = createPriceOk(startPrice, ref)
+    if (!start.ok) throw new Error(`${e.pair}: ${start.why}: no pool`)
     if (st.exists) {
       const dev = Math.abs(rawPrice(st.sqrtP) / rawPrice(sqrtRef) - 1) * 1e4
       throw new Error(dev <= e.create!.maxDeviationBps ? 'the pool exists already at the reference price: join it with ownLpOpen' : `someone created this pool first at a price ${(dev / 100).toFixed(2)}% away from the reference: refused`)
@@ -1019,7 +1034,7 @@ export class OwnLp {
     }
     const m = planMint(sqrtRef, tl, tu, a0, a1)
     const txs = await createAndMintTxs(pool, sqrtRef, m, me)
-    const plan = { pair: e.pair, pool: e.pool.id, venue: e.pool.venue, feePct: e.pool.fee / 1e4, referencePrice: ref, referenceCheck: check, sqrtPriceX96: sqrtRef.toString(), range: [tl, tu], oneSided: !twoSided, depositUsd: usdIn, caps: finiteCaps(size.caps), steps: txs.map((t) => t.label) }
+    const plan = { pair: e.pair, pool: e.pool.id, venue: e.pool.venue, feePct: e.pool.fee / 1e4, referencePrice: ref, referenceCheck: check, startPrice, startVsReferencePct: start.devBps / 100, maxStartVsReferencePct: BOOK.createMaxDevBps / 100, sqrtPriceX96: sqrtRef.toString(), range: [tl, tu], oneSided: !twoSided, depositUsd: usdIn, caps: finiteCaps(size.caps), steps: txs.map((t) => t.label) }
     if (!send) {
       if (!treasury) return { sent: false, plan, simulated: 'not simulated: there is no treasury key on this server to simulate from' }
       const sim = await simulate(me, txs).catch((err) => [{ status: false, error: errText(err), gasUsed: 0n }] as { status: boolean; error?: string; gasUsed: bigint }[])
@@ -1030,8 +1045,12 @@ export class OwnLp {
     if (this.liveHeld().some((p) => p.entryId === e.id)) throw new Error(`${e.pair} already has a live position`)
     const ex = new Exec(0n)
     if (!ex.live) throw new Error('the agent is not live: nothing can be sent')
-    // the key must still be free right before sending
+    // the key must still be free right before sending, and the reference (read again, with its second
+    // source) still within 3% of the price the pool would start at
     if ((await readPool(pool)).exists) throw new Error('the pool was created by someone else meanwhile: refused')
+    const refNow = (await this.refPrice(e)).ref
+    const startNow = createPriceOk(startPrice, refNow)
+    if (!startNow.ok) throw new Error(`${e.pair}: the reference moved since the plan; ${startNow.why}: no pool`)
     const p = this.newPos(e, false, units(a0, e.pool.d0) * u0 + units(a1, e.pool.d1) * u1, tl, tu)
     p.spare0 = a0.toString()
     p.spare1 = a1.toString()
@@ -1065,6 +1084,15 @@ export class OwnLp {
       this.alert(`${e.pair}: the new pool was found at a price ${(devAfter / 100).toFixed(2)}% away from the reference right after creating it; the range is taken out.`)
       await this.close(p, e, 'The pool was at another price right after creation: taken out.', true)
       return { sent: true, plan, id: p.id, error: 'the pool was at another price: the range was taken out', txs: p.txs.map((h) => `${NET.explorer}/tx/${h}`) }
+    }
+    // the owners' creation rule once more, on the chain: the pool's starting price against the reference
+    // read again now (it may have moved while the creation was in flight)
+    const refAfter = await this.refOf(e).catch(() => null)
+    const startAfter = refAfter === null ? null : createPriceOk(this.wholePrice(e, after.sqrtP), refAfter)
+    if (startAfter && !startAfter.ok) {
+      this.alert(`${e.pair}: the new pool started ${(startAfter.devBps / 100).toFixed(2)}% away from the reference price read right after creating it (at most ${(BOOK.createMaxDevBps / 100).toFixed(0)}%); the range is taken out.`)
+      await this.close(p, e, `The pool started ${(startAfter.devBps / 100).toFixed(2)}% away from the reference price: taken out.`, true)
+      return { sent: true, plan, id: p.id, error: 'the pool started more than 3% from the reference price: the range was taken out', txs: p.txs.map((h) => `${NET.explorer}/tx/${h}`) }
     }
     this.setHold(p, e, sqrtRef)
     await this.mark(p, e)
@@ -1384,6 +1412,9 @@ export class OwnLp {
     const ex = this.exec(p)
     const o = await this.takeOut(p, e, ex)
     if (!o.ok) return void this.note(p, `Closing failed, will retry: ${o.error}`)
+    // the stop or the kill switch took a live range out: the owners hear of it at once (once: a close
+    // that has to wait for its sale comes back as a close already asked, not as the rule again)
+    if (dropApproval && !p.paper) stopAlert({ title: `Stop: took the ${e.pair} own-liquidity range out`, detail: `${why} The range is out and its coins are back in the treasury (the other coin is sold back as soon as a fair sale is found); it is not opened again until the owners approve it again.`, tx: p.txs.at(-1) })
     // a stop or kill withdraws the approval as soon as the range is out, even if the sale has to wait
     if (dropApproval && !p.paper && this.book.approvals[e.id]) {
       delete this.book.approvals[e.id]
@@ -1701,7 +1732,7 @@ export class OwnLp {
       approved: this.book.approvals[e.id] ? { ...this.book.approvals[e.id], current: this.book.approvals[e.id].key === approvalKey(e) } : null,
       size: { usd: size.size, why: size.why ?? null, caps: finiteCaps(size.caps) },
       range: { tickLower: tl, tickUpper: tu, halfWidthPct: widthOf(e.halfTicks) * 100 },
-      entrySwap: b ? (b.leg ? { venue: b.leg.venue, feePct: b.leg.fee / 1e4, inUsd: usdIn * share, quotedBy: b.leg.quotedBy } : { refused: b.why }) : null,
+      entrySwap: b ? (b.leg ? { venue: b.leg.venue, feePct: b.leg.fee / 1e4, inUsd: usdIn * share, quotedBy: b.leg.quotedBy, costPct: (b.leg.costBps ?? 0) / 100, maxCostPct: (b.leg.capBps ?? 0) / 100 } : { refused: b.why }) : null,
       protocolFeeCut: st.exists ? { lpFeePips: st.lpFee, protocolFee: st.protocolFee, lpKeepsPips: [true, false].map((z) => Math.round(lpFeePips(e.pool.venue, e.pool.venue === 'v4' ? v4SwapFee(st.lpFee, z ? st.protocolFee & 0xfff : (st.protocolFee >> 12) & 0xfff) : st.lpFee, st.protocolFee, z))) } : null,
       volume24hUsd: ctx?.volume24hUsd ?? null,
       realVolume24hUsd: ctx?.realVolume24hUsd ?? null,
@@ -1711,6 +1742,11 @@ export class OwnLp {
   }
 
   // ------------------------------------------------------------------ accounting and view
+
+  /** Live positions still open, for the worker's report of positions with no stop running (server/alerts.ts). */
+  heldLive(): HeldLive[] {
+    return this.liveHeld().map((p) => ({ label: `${this.entryOf(p)?.pair ?? p.entryId} own liquidity (${p.id})`, usd: p.depositUsd }))
+  }
 
   /** Live v4 NFTs, so the agent's check of the treasury's NFTs counts them (v3 NFTs live in the NFPM). */
   v4NftIds() {
@@ -1893,7 +1929,8 @@ export function validEntry(x: Record<string, unknown>): Entry {
     capUsd,
     halfTicks,
     routes: Array.isArray(x.routes) ? (x.routes as Record<string, unknown>[]).map((r) => ({ venue: r.venue === 'v3' ? ('v3' as const) : ('v4' as const), fee: Number(r.fee), tickSpacing: r.tickSpacing !== undefined ? Number(r.tickSpacing) : undefined })) : [],
-    maxEntryGapBps: Math.min(100, Number(x.maxEntryGapBps) || 30),
+    // the owners' rule: an entry's cost at most the pool's fee + 0.3%; an entry may ask for less, never more
+    maxEntryGapBps: askedEntryGapBps(x.maxEntryGapBps),
     recentre: { afterOutH: 12, k: 2 },
     pauseOutH: Number(x.pauseOutH) === 12 ? 12 : 24,
     reenterAfterH: 24,

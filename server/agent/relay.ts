@@ -305,22 +305,32 @@ export function readerFor(chainId: number) {
 }
 
 /** What Relay's fill paid `recipient` on the destination chain, measured on each fill transaction alone
- *  (never the treasury's whole balance, which its own books move too): for a token, its Transfer logs to the
- *  recipient in the fill; for the native coin, the fill's own value when it pays the recipient directly,
- *  which is how Relay fills native coin (a transfer to the recipient whose calldata is the order id). A
- *  native fill that pays any other way cannot be measured without a trace (the node offers none): it is
- *  reported as not exact, for the owners to check. Reverted fills count for nothing. */
-export async function arrivedOf(client: ReturnType<typeof readerFor>, fills: Hex[], recipient: Address, currency: Address, orderId?: string): Promise<{ raw: bigint; exact: boolean; fills: Hex[]; how: string }> {
+ *  where it can be (never the treasury's whole balance over time, which its own books move too): for a
+ *  token, its Transfer logs to the recipient in the fill; for the native coin, the fill's own value when it
+ *  pays the recipient directly, which is how Relay usually fills native coin (a transfer to the recipient
+ *  whose calldata is the order id).
+ *  A fill that pays through a contract instead (Relay's solver contract paying the treasury in an internal
+ *  call, value 0: the node offers no trace) is measured by the treasury's balance change across the fill's
+ *  block (blockChange), and only when nothing else of ours can have moved it in that block: no other
+ *  transaction from or to the treasury (or `ours`) there, and no other fill of this move in the same block.
+ *  Otherwise it is reported as not exact, for the owners to check. Reverted fills count for nothing. */
+export async function arrivedOf(client: ReturnType<typeof readerFor>, fills: Hex[], recipient: Address, currency: Address, orderId?: string, ours: Address[] = []): Promise<{ raw: bigint; exact: boolean; fills: Hex[]; how: string; byBalance: boolean }> {
   let raw = 0n
   let exact = true
-  const landed: Hex[] = []
+  let byBalance = false
+  const landed: { hash: Hex; block: bigint }[] = []
   const how: string[] = []
+  const through: { hash: Hex; block: bigint; to: string }[] = []
   for (const h of fills) {
     const rc = await client.getTransactionReceipt({ hash: h })
     if (rc.status !== 'success') continue
-    landed.push(h)
+    landed.push({ hash: h, block: rc.blockNumber })
     if (!same(currency, NATIVE)) {
       const logs = parseEventLogs({ abi: transferEvent, logs: rc.logs }).filter((l) => same(l.address, currency) && same(l.args.to, recipient))
+      if (!logs.length) {
+        through.push({ hash: h, block: rc.blockNumber, to: String(rc.to ?? 'a contract') })
+        continue
+      }
       raw += logs.reduce((a, l) => a + l.args.value, 0n)
       how.push('token transfers to the treasury in the fill')
       continue
@@ -329,11 +339,42 @@ export async function arrivedOf(client: ReturnType<typeof readerFor>, fills: Hex
     if (same(tx.to, recipient)) {
       raw += tx.value
       how.push(orderId && tx.input.toLowerCase().includes(orderId.slice(2).toLowerCase()) ? "the fill's own value, paid to the treasury for this order" : "the fill's own value, paid to the treasury")
-    } else {
-      exact = false
-      how.push(`the fill ${h} pays through ${tx.to}: not measured`)
-    }
+    } else through.push({ hash: h, block: rc.blockNumber, to: String(tx.to) })
   }
   if (!landed.length) throw new Error(`no fill of ${fills.join(', ') || 'none'} has landed`)
-  return { raw, exact, fills: landed, how: [...new Set(how)].join('; ') }
+  for (const f of through) {
+    // another fill of this move in the same block would be counted twice (or its own value twice)
+    const shared = landed.some((x) => x.hash !== f.hash && x.block === f.block)
+    const m = shared ? { ok: false as const, why: 'another fill of this move is in the same block' } : await blockChange(client, f.hash, f.block, recipient, currency, ours)
+    if (m.ok) {
+      raw += m.raw
+      byBalance = true
+      how.push(`the fill ${f.hash} pays through ${f.to}: measured as the treasury's ${same(currency, NATIVE) ? 'native' : 'token'} balance change across block ${f.block}, the only transaction of ours there`)
+    } else {
+      exact = false
+      how.push(`the fill ${f.hash} pays through ${f.to}: not measured (${m.why})`)
+    }
+  }
+  return { raw, exact, fills: landed.map((x) => x.hash), how: [...new Set(how)].join('; '), byBalance }
 }
+
+/** The treasury's balance change (native coin, or `currency`) across `block`, when the fill `fill` is the
+ *  only transaction in that block from or to the treasury or any of `ours`, and the balance rose.
+ *  Otherwise why it cannot stand for what the fill paid. */
+export async function blockChange(client: ReturnType<typeof readerFor>, fill: Hex, block: bigint, recipient: Address, currency: Address, ours: Address[] = []): Promise<{ ok: true; raw: bigint } | { ok: false; why: string }> {
+  if (block <= 0n) return { ok: false, why: 'no block before the fill' }
+  const b = await client.getBlock({ blockNumber: block, includeTransactions: true })
+  const mine = [recipient, ...ours].map((a) => a.toLowerCase())
+  const ofOurs = (a: unknown) => typeof a === 'string' && mine.includes(a.toLowerCase())
+  const others = (b.transactions as { hash: Hex; from: string; to?: string | null }[]).filter((t) => t.hash.toLowerCase() !== fill.toLowerCase() && (ofOurs(t.from) || ofOurs(t.to)))
+  if (others.length) return { ok: false, why: `${others.length} other transaction${others.length > 1 ? 's' : ''} of ours in block ${block} (${others.map((t) => t.hash).join(', ')})` }
+  if (!(b.transactions as { hash: Hex }[]).some((t) => t.hash.toLowerCase() === fill.toLowerCase())) return { ok: false, why: `the fill is not in block ${block}` }
+  const balAt = (n: bigint) =>
+    same(currency, NATIVE)
+      ? client.getBalance({ address: recipient, blockNumber: n })
+      : (client.readContract({ address: currency, abi: balanceOfAbi, functionName: 'balanceOf', args: [recipient], blockNumber: n }) as Promise<bigint>)
+  const [before, after] = await Promise.all([balAt(block - 1n), balAt(block)])
+  if (after <= before) return { ok: false, why: `the treasury's balance did not rise across block ${block}` }
+  return { ok: true, raw: after - before }
+}
+const balanceOfAbi = parseAbi(['function balanceOf(address) view returns (uint256)'])

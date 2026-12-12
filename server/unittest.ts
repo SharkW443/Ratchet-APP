@@ -28,8 +28,8 @@ import { pickTicks } from './agent/trader.ts'
 import { bookFunding, lossHalt, retireBookOnStart, openTradeValue, planTrade, SETTLE_TO_MS, settledFair, settledProfit, STOP_REALERT_MS, stopAlertDue, swapOut, watchVerdict, yardstick } from './propamm/takerRules.ts'
 import { freshRecord, HOUR_MS, legValue, markWatched, ownTradeLanded, poolPriceAfter, settleDecisions, shadowDecision, shadowStats, type ShadowGate, type ShadowHour, type ShadowLeg } from './propamm/hlShadow.ts'
 import { arrivedOf, capitalStage, checkRelayCapitalQuote, checkRelayQuote, RELAY_STABLE, statusHashes, TREASURIES } from './agent/relay.ts'
-import { addAmountWei, addToPick, arrivalFlag, CAPITAL_RESEND_MS, capitalSendRefusal, depositOutcome, freeNative, holdsWei, holdVerdict, pickAddRefusal, useHolds } from './agent/capital.ts'
-import type { CapitalHold, PosRec } from './agent/state.ts'
+import { addAmountWei, addToPick, arrivalFlag, bookArrival, CAPITAL_RESEND_MS, capitalSendRefusal, depositOutcome, freeNative, holdsWei, holdVerdict, pickAddRefusal, remeasureDue, UNMEASURED, useHolds } from './agent/capital.ts'
+import type { CapitalHold, CapitalTransfer, PosRec } from './agent/state.ts'
 import { RATCHET_POOL, reviewedPool } from '../src/lib/reviewedPools.ts'
 import { basePrice, priceChange, toCandles } from './pools/candles.ts'
 import { buyAmount, liquidityFor, liquidityInBand, minOutInBand, perUnit, rangeAbove, rangeAround, share1, sqrtAtTick, token1InBand } from '../src/lib/lpMath.ts'
@@ -1407,21 +1407,102 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
       { address: USDC, topics: ['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', pad(ELY), pad('0x000000000000000000000000000000000000beef')], data: '0x' + (7n).toString(16).padStart(64, '0'), blockNumber: 1n, transactionHash: H(4), logIndex: 1, blockHash: H(9), transactionIndex: 0, removed: false },
     ] },
   }
+  // block 1 holds the fills above and a transaction of the treasury's own: no balance change there is a fill's alone
   const client = {
-    getTransactionReceipt: async ({ hash }: { hash: string }) => ({ status: txs[hash].status, logs: txs[hash].logs ?? [], blockNumber: 1n }),
+    getTransactionReceipt: async ({ hash }: { hash: string }) => ({ status: txs[hash].status, logs: txs[hash].logs ?? [], blockNumber: 1n, to: txs[hash].to }),
     getTransaction: async ({ hash }: { hash: string }) => ({ to: txs[hash].to, value: txs[hash].value, input: txs[hash].input }),
+    getBlock: async () => ({ transactions: [...[1, 2, 3, 4].map((n) => ({ hash: H(n), from: '0x000000000000000000000000000000000000cafe', to: txs[H(n)].to })), { hash: H(5), from: ELY, to: '0x000000000000000000000000000000000000cafe' }] }),
+    getBalance: async ({ blockNumber }: { blockNumber: bigint }) => (blockNumber === 1n ? 2n * 10n ** 18n : 10n ** 18n),
   } as unknown as Parameters<typeof arrivedOf>[0]
   const a = await arrivedOf(client, [H(1)], ELY, NATIVE, '0x' + OID)
   check("capital arrival: a native fill is its own value, paid to the treasury (never the block's balance change)", a.raw === 838000000000000000n && a.exact && /for this order/.test(a.how), a.how)
   const b = await arrivedOf(client, [H(2), H(1)], ELY, NATIVE, '0x' + OID)
   check('capital arrival: a reverted fill counts for nothing; the next one is used', b.raw === 838000000000000000n && b.fills.length === 1 && b.fills[0] === H(1))
   const c = await arrivedOf(client, [H(3)], ELY, NATIVE)
-  check('capital arrival: a native fill through a contract is not measured (no trace): for the owners', !c.exact && c.raw === 0n && arrivalFlag(c.raw, 1n, 2n, c.exact) !== null)
+  check('capital arrival: a native fill through a contract, with another transaction of ours in its block, is not measured: for the owners', !c.exact && c.raw === 0n && arrivalFlag(c.raw, 1n, 2n, c.exact) === UNMEASURED && /other transactions? of ours in block 1/.test(c.how), c.how)
   const d = await arrivedOf(client, [H(4)], ELY, USDC as `0x${string}`)
   check('capital arrival: a token fill is its transfers to the treasury in the fill', d.raw === 49800000n && d.exact)
   let threw = ''
   try { await arrivedOf(client, [H(2)], ELY, NATIVE) } catch (e) { threw = (e as Error).message }
   check('capital arrival: no fill landed yet: asked again later', /has landed/.test(threw))
+}
+
+// ---------------------------------------------------------------- capital: a fill paid through Relay's solver contract (relay.ts blockChange)
+// The real case: Relay filled request 0x1797…b8dc on Elysium with 0x720f0e97…295c, a call of value 0 to the
+// solver contract 0x5567954c…2e58 that paid the Elysium treasury in an internal call. The treasury's HYPE
+// rose by exactly 0.8335847968112124 in block 22964252 (0.122404… before, 0.955988… after); Relay quoted
+// 0.8335969 and guaranteed 0.8294290. The move was first booked 'check' with 0 arrived.
+
+{
+  const ELY = TREASURIES.elysium.address
+  const NATIVE = '0x0000000000000000000000000000000000000000' as const
+  const USDC = RELAY_STABLE[99901] as `0x${string}`
+  const FILL = '0x720f0e97c572f2b930236b652abbd27b0fbac8eaab6f448ac8aeec5f709d295c' as const
+  const SOLVER = '0x5567954cd026cebfe486062cb75848e0f1c12e58'
+  const BLOCK = 22964252n
+  const BEFORE = 122404135747097382n
+  const AFTER = 955988932558309859n
+  const QUOTED = 833596900000000000n
+  const MIN = 829429000000000000n
+  const other = (n: number) => `0x${n.toString(16).padStart(64, 'a')}` as `0x${string}`
+  // a world of one fill: `extra` transactions in its block, `rise` what the treasury's balance did, `second` another fill in the block
+  const world = (o: { extra?: { from: string; to: string | null }[]; after?: bigint; second?: boolean; token?: boolean } = {}) => {
+    const block = [{ hash: other(1), from: '0x000000000000000000000000000000000000beef', to: '0x000000000000000000000000000000000000f00d' }, { hash: FILL, from: '0xa5a5491bca93dd4c076e4906e79e7673f4a5a142', to: SOLVER }, ...(o.extra ?? []).map((t, i) => ({ hash: other(10 + i), ...t }))]
+    if (o.second) block.push({ hash: other(99), from: '0xa5a5491bca93dd4c076e4906e79e7673f4a5a142', to: SOLVER })
+    const asked: string[] = []
+    const client = {
+      getTransactionReceipt: async ({ hash }: { hash: string }) => ({ status: 'success', logs: [], blockNumber: BLOCK, to: SOLVER, hash }),
+      getTransaction: async () => ({ to: SOLVER, value: 0n, input: '0x0a2b8f36' }),
+      getBlock: async ({ blockNumber }: { blockNumber: bigint }) => {
+        asked.push(`block ${blockNumber}`)
+        return { transactions: block }
+      },
+      getBalance: async ({ address, blockNumber }: { address: string; blockNumber: bigint }) => {
+        asked.push(`balance ${blockNumber}`)
+        if (address.toLowerCase() !== ELY.toLowerCase()) throw new Error('not the treasury')
+        return blockNumber === BLOCK ? (o.after ?? AFTER) : blockNumber === BLOCK - 1n ? BEFORE : 0n
+      },
+      readContract: async ({ blockNumber }: { blockNumber: bigint }) => {
+        asked.push(`token ${blockNumber}`)
+        return blockNumber === BLOCK ? 50_000_000n + 49_800_000n : 50_000_000n
+      },
+    } as unknown as Parameters<typeof arrivedOf>[0]
+    return { client, asked }
+  }
+  const safe = '0xB19DB3043423AC4A61001fe993deCF3a2d2b28d0' as const
+  const real = world()
+  const a = await arrivedOf(real.client, [FILL], ELY, NATIVE, undefined, [safe])
+  check('capital arrival through a contract: measured as the treasury\'s HYPE change across the fill block (0.8335847968112124)', a.exact && a.byBalance && a.raw === AFTER - BEFORE && a.raw === 833584796811212477n && Number(a.raw) / 1e18 === 0.8335847968112124 && real.asked.includes(`balance ${BLOCK - 1n}`) && real.asked.includes(`balance ${BLOCK}`), `${a.raw} ${a.how}`)
+  check('capital arrival through a contract: within the minimum and 1% over the quote, it is accepted', arrivalFlag(a.raw, MIN, QUOTED, a.exact) === null && /pays through 0x5567954cd026cebfe486062cb75848e0f1c12e58: measured as the treasury's native balance change across block 22964252/.test(a.how), a.how)
+  const ours = await arrivedOf(world({ extra: [{ from: ELY, to: '0x000000000000000000000000000000000000f00d' }] }).client, [FILL], ELY, NATIVE, undefined, [safe])
+  check('capital arrival through a contract: another transaction of the treasury in the block keeps it flagged', !ours.exact && ours.raw === 0n && arrivalFlag(ours.raw, MIN, QUOTED, ours.exact) === UNMEASURED && /other transaction of ours in block 22964252/.test(ours.how), ours.how)
+  const toUs = await arrivedOf(world({ extra: [{ from: '0x000000000000000000000000000000000000beef', to: ELY.toLowerCase() }] }).client, [FILL], ELY, NATIVE, undefined, [safe])
+  check('capital arrival through a contract: a transaction paying the treasury in the same block keeps it flagged', !toUs.exact && arrivalFlag(toUs.raw, MIN, QUOTED, toUs.exact) === UNMEASURED)
+  const bySafe = await arrivedOf(world({ extra: [{ from: '0x000000000000000000000000000000000000beef', to: safe }] }).client, [FILL], ELY, NATIVE, undefined, [safe])
+  check('capital arrival through a contract: a multisig transaction in the same block keeps it flagged', !bySafe.exact)
+  const two = await arrivedOf(world({ second: true }).client, [FILL, other(99)], ELY, NATIVE, undefined, [safe])
+  check('capital arrival through a contract: two fills of the move in one block are not measured by the balance', !two.exact && /another fill of this move is in the same block/.test(two.how), two.how)
+  const over = await arrivedOf(world({ after: BEFORE + (QUOTED * 1012n) / 1000n }).client, [FILL], ELY, NATIVE, undefined, [safe])
+  check('capital arrival through a contract: more than 1% over the quote stays flagged', over.exact && arrivalFlag(over.raw, MIN, QUOTED, over.exact)?.includes('more than 1% over') === true)
+  const under = await arrivedOf(world({ after: BEFORE + MIN - 1n }).client, [FILL], ELY, NATIVE, undefined, [safe])
+  check('capital arrival through a contract: under the minimum stays flagged', under.exact && arrivalFlag(under.raw, MIN, QUOTED, under.exact)?.includes('under the') === true)
+  const fell = await arrivedOf(world({ after: BEFORE - 1n }).client, [FILL], ELY, NATIVE, undefined, [safe])
+  check('capital arrival through a contract: a balance that did not rise is not measured', !fell.exact && /did not rise/.test(fell.how))
+  const tok = await arrivedOf(world().client, [FILL], ELY, USDC, undefined, [safe])
+  check('capital arrival through a contract: a token fill with no transfer log is its balance change across the block', tok.exact && tok.byBalance && tok.raw === 49_800_000n, tok.how)
+
+  // the recorded move: 'check', 0 arrived, flagged as not measured; the next check measures it once more
+  const rec: CapitalTransfer = { requestId: '0x179705288597823c6c3300777196a53368cb55d712bde78842cbd0698d36b8dc', inTx: '0x01', to: 'hype', amountIn: '50000000', amountInUsd: 50, expectedOut: QUOTED.toString(), minOut: MIN.toString(), outDecimals: 18, expectedOutUsd: 49.7, feeUsd: 0.2, createdAt: Date.UTC(2026, 11, 12, 9), status: 'check', flag: UNMEASURED, arrivedAt: Date.UTC(2026, 11, 12, 9, 1), amountOut: '0', outTx: FILL, measured: `the fill ${FILL} pays through ${SOLVER}: not measured` }
+  check('the recorded move (check, 0 arrived, not measured) is due for one more look', remeasureDue(rec))
+  const booked = bookArrival(rec, a, arrivalFlag(a.raw, BigInt(rec.minOut), BigInt(rec.expectedOut), a.exact), remeasureDue(rec), Date.UTC(2026, 11, 12, 12))
+  check('the recorded move ends arrived with 0.8335847968112124 HYPE, its first arrival time kept', booked && rec.status === 'arrived' && rec.flag === undefined && Number(BigInt(rec.amountOut!)) / 1e18 === 0.8335847968112124 && rec.amountOut === '833584796811212477' && rec.arrivedAt === Date.UTC(2026, 11, 12, 9, 1) && rec.outTx === FILL, JSON.stringify(rec))
+  check('once arrived it is never asked about again (no more polling or alerts)', !remeasureDue(rec) && rec.remeasuredAt !== undefined)
+  const stuck: CapitalTransfer = { ...rec, status: 'check', flag: UNMEASURED, amountOut: '0', remeasuredAt: undefined, measured: 'x' }
+  const kept = bookArrival(stuck, ours, arrivalFlag(ours.raw, MIN, QUOTED, ours.exact), remeasureDue(stuck), Date.UTC(2026, 11, 12, 12))
+  check('a move still not measurable on the second look stays check, and is not asked about again', !kept && stuck.status === 'check' && stuck.flag === UNMEASURED && stuck.amountOut === '0' && !remeasureDue(stuck) && /other transaction of ours/.test(stuck.measured ?? ''))
+  check('only an unmeasured check is looked at again', !remeasureDue({ status: 'check', flag: '1 arrived, under the 2 Relay guaranteed' }) && !remeasureDue({ status: 'arrived', flag: UNMEASURED }) && !remeasureDue({ status: 'pending' }))
+  const fresh: CapitalTransfer = { ...rec, status: 'pending', flag: undefined, amountOut: undefined, arrivedAt: undefined, remeasuredAt: undefined }
+  check('a first look books the arrival with its own time', bookArrival(fresh, a, null, false, 7) && fresh.status === 'arrived' && fresh.arrivedAt === 7 && fresh.remeasuredAt === undefined)
 }
 
 // ---------------------------------------------------------------- pickAdd: native coin added to an open pick (server/agent/capital.ts)

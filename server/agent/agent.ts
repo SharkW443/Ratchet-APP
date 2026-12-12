@@ -18,7 +18,8 @@ import { bridgeCreditable, bridgeCredit, bridgeDue, bridgeOfFill, depositOf, fee
 import { PROP } from '../propamm/config.ts'
 import { approvalTxs, poolId, publicPool, quoteExactIn, slot0, swapTx, type PoolKey, simulate, type Tx } from './v4.ts'
 import { arrivedOf, capitalStage, readerFor, relayCapitalQuote, relayQuote, relayStatus, RELAY_STABLE, statusHashes, TREASURIES } from './relay.ts'
-import { addAmountWei, addToPick, arrivalFlag, capitalSendRefusal, depositOutcome, freeNative, holdsWei, pickAddRefusal, useHolds, type NativeBooks } from './capital.ts'
+import { addAmountWei, addToPick, arrivalFlag, capitalSendRefusal, depositOutcome, freeNative, holdsWei, pickAddRefusal, bookArrival, remeasureDue, useHolds, type NativeBooks } from './capital.ts'
+import { SAFE_ADDRESS } from '../../src/lib/safe.ts'
 import { sendStopAlert } from '../alerts.ts'
 
 const HOUR = 3_600_000
@@ -2211,7 +2212,7 @@ async function bridgeCapital(args: Record<string, unknown>) {
     // where the moves sent so far stand: Relay's status, and what arrived on Elysium (under the lock, so
     // the tick's own check never books the same arrival twice)
     return alone(async () => {
-      for (const c of (st.capital ?? []).filter((x) => x.status === 'pending' || x.status === 'sending')) await checkCapital(c)
+      for (const c of (st.capital ?? []).filter((x) => x.status === 'pending' || x.status === 'sending' || remeasureDue(x))) await checkCapital(c)
       return { transfers: capitalView() }
     })
   }
@@ -2366,6 +2367,12 @@ async function checkCapital(c: CapitalTransfer) {
     c.relay = r.status
     c.checkedAt = now()
     const stage = capitalStage(r)
+    // a fill seen before whose arrival could not be measured: looked at once more, only as a fill
+    const again = remeasureDue(c)
+    if (again && stage !== 'filled') {
+      if (stage !== 'unseen') c.remeasuredAt = now()
+      return
+    }
     if (c.status === 'sending') {
       if (stage === 'unseen') {
         if (now() - c.createdAt > 6 * HOUR && !c.unseenTold) {
@@ -2389,17 +2396,19 @@ async function checkCapital(c: CapitalTransfer) {
       return
     }
     if (stage !== 'filled' || !r.txHashes.length) return
-    const got = await arrivedOf(readerFor(TREASURIES.elysium.chainId), r.txHashes as Hex[], TREASURIES.elysium.address, outCurrency(c.to), c.orderId)
+    // a fill through a contract is measured by the treasury's balance change across its block, when no
+    // other transaction of the treasury (or the multisig) is in that block (relay.ts blockChange)
+    const got = await arrivedOf(readerFor(TREASURIES.elysium.chainId), r.txHashes as Hex[], TREASURIES.elysium.address, outCurrency(c.to), c.orderId, [SAFE_ADDRESS])
     const flag = arrivalFlag(got.raw, BigInt(c.minOut), BigInt(c.expectedOut), got.exact)
-    c.status = flag ? 'check' : 'arrived'
-    c.flag = flag ?? undefined
-    c.arrivedAt = now()
-    c.amountOut = got.raw.toString()
-    c.outTx = got.fills[0]
-    c.measured = got.how
+    if (!bookArrival(c, got, flag, again, now())) {
+      // measured again and still not on its own: the owners' to check, as before; nothing asks again
+      console.error(`[agent] capital: ${c.requestId} measured again, still not on its own (${got.how}); for the owners to check`)
+      return
+    }
     const amt = Number(got.raw) / 10 ** c.outDecimals
     const exp = Number(BigInt(c.expectedOut)) / 10 ** c.outDecimals
-    const text = `${amt.toFixed(6)} ${outName(c.to)} arrived in the Elysium treasury for the ${usd(c.amountInUsd)} of USDG sent (Relay quoted ${exp.toFixed(6)}, at least ${(Number(BigInt(c.minOut)) / 10 ** c.outDecimals).toFixed(6)}).${flag ? ` For the owners to check: ${flag}.` : ''} It waits there for the owners; nothing spends it on its own.`
+    const measured = got.byBalance ? ` Relay's fill paid through a contract, so it was measured as the treasury's balance change across the fill's block, the only transaction of ours there${again ? ' (measured again after it was first flagged)' : ''}.` : ''
+    const text = `${amt.toFixed(6)} ${outName(c.to)} arrived in the Elysium treasury for the ${usd(c.amountInUsd)} of USDG sent (Relay quoted ${exp.toFixed(6)}, at least ${(Number(BigInt(c.minOut)) / 10 ** c.outDecimals).toFixed(6)}).${measured}${flag ? ` For the owners to check: ${flag}.` : ''} It waits there for the owners; nothing spends it on its own.`
     event({ kind: flag ? 'reject' : 'enter', title: `Capital arrived on Elysium: ${amt.toFixed(4)} ${outName(c.to)}${flag ? ' (check it)' : ''}`, detail: text, tx: c.outTx })
     console.log(`[agent] capital: ${text} (fill ${got.fills.join(', ')}, ${got.how})`)
   } catch (e) {
@@ -2413,7 +2422,7 @@ let capitalCheckedAt = 0
 let holdsCheckedAt = 0
 async function capitalDue() {
   await holdsDue()
-  const due = (s().capital ?? []).filter((c) => c.status === 'pending' || c.status === 'sending')
+  const due = (s().capital ?? []).filter((c) => c.status === 'pending' || c.status === 'sending' || remeasureDue(c))
   if (!due.length) return
   const wait = due.every((c) => now() - c.createdAt > HOUR) ? 15 * 60_000 : 60_000
   if (now() - capitalCheckedAt < wait) return

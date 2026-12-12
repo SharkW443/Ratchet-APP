@@ -393,6 +393,8 @@ export interface CapitalTransfer {
   amountOut?: string
   outTx?: string
   measured?: string
+  /** A 'check' whose fill could not be measured was looked at once more then (capital.ts remeasureDue). */
+  remeasuredAt?: number
 }
 
 export interface Leftover {

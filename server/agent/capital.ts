@@ -136,13 +136,45 @@ export function depositOutcome(r: { ok: boolean; unsettled?: boolean; hashes: st
   return { sent: false, approved }
 }
 
+/** An arrival's flag when its fill could not be measured (relay.ts arrivedOf). */
+export const UNMEASURED = 'the fill could not be measured on its own'
+
+/** A move Relay filled whose arrival could not be measured when it was first seen (status 'check'):
+ *  asked about once more, so a fill paid through a contract is measured by the treasury's balance change
+ *  across its block (relay.ts blockChange). Once that second look has run (remeasuredAt) it is the
+ *  owners' to check, and nothing asks again. */
+export function remeasureDue(c: { status: string; flag?: string; remeasuredAt?: number }): boolean {
+  return c.status === 'check' && c.flag === UNMEASURED && c.remeasuredAt === undefined
+}
+
 /** Why what arrived is for the owners to check, or null: it must be measured on the fill alone, at
  *  least what Relay guaranteed and at most 1% over what it quoted. */
 export function arrivalFlag(raw: bigint, minOut: bigint, expectedOut: bigint, exact: boolean): string | null {
-  if (!exact) return 'the fill could not be measured on its own'
+  if (!exact) return UNMEASURED
   if (raw < minOut) return `${raw} arrived, under the ${minOut} Relay guaranteed`
   if (raw * 100n > expectedOut * 101n) return `${raw} arrived, more than 1% over the ${expectedOut} Relay quoted`
   return null
+}
+
+/** Books what a filled move delivered on its record (agent.ts checkCapital): 'arrived', or 'check' with
+ *  its flag. A second look at an unmeasured arrival (remeasureDue) is noted (remeasuredAt) and, when the
+ *  fill still cannot be measured, leaves the record as it was: false, nothing booked. */
+export function bookArrival(c: CapitalTransfer, got: { raw: bigint; fills: string[]; how: string }, flag: string | null, again: boolean, t: number): boolean {
+  if (again) {
+    c.remeasuredAt = t
+    if (flag === UNMEASURED) {
+      c.measured = got.how
+      return false
+    }
+  }
+  c.status = flag ? 'check' : 'arrived'
+  c.flag = flag ?? undefined
+  // a second look keeps when the fill was first seen
+  if (!again || !c.arrivedAt) c.arrivedAt = t
+  c.amountOut = got.raw.toString()
+  c.outTx = got.fills[0]
+  c.measured = got.how
+  return true
 }
 
 /** After bridgeCapital (the hub): the HYPE held on Elysium for the move goes only when Robinhood Chain

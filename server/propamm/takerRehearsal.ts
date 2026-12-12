@@ -233,6 +233,12 @@ const inv = tv().inventory
 const wallet2 = Number(await bal(ADDR.stable, treasury.address)) / 1e6
 check(Math.abs(wallet2 - otherUsd - inv.stable) < 0.01, `its book follows its trades, the other dollars untouched (book ${usd(inv.stable)}, wallet ${usd(wallet2)})`)
 console.log(`       ${tv().trades} trades · ${usd(tv().volumeUsd)} · vs holding ${tv().pnlUsd >= 0 ? '+' : ''}$${tv().pnlUsd.toFixed(4)}`)
+const se = tv().settled
+console.log(`       settled yardstick: ${se?.open} trades wait 11 minutes; counted ${se ? `${se.realizedUsd >= 0 ? '+' : ''}$${se.realizedUsd.toFixed(4)}` : '—'} (own fair ${tv().profitUsd >= 0 ? '+' : ''}$${tv().profitUsd.toFixed(4)})`)
+check(!!se && se.open === tv().trades && se.settled === 0 && se.legacyUsd === 0, 'each trade waits 11 minutes to be valued where the pool settled')
+check(!!se && se.realizedUsd < 0 && se.realizedUsd <= tv().profitUsd && Math.abs(se.realizedUsd + tv().gasUsd) < 1e-9, 'until then it counts only their gas, never the edge at its own fair')
+const pb = taker.profitBook()
+check(!!pb && pb.realizedUsd === se.realizedUsd && se.yardstickUsd === Math.min(se.realizedUsd, pb.vsHoldUsd), 'the burn and the loss limit go by the settled figure')
 
 section('4. The brake: back to watch, also after a restart')
 taker.setMode('watch', 'an owner switched it to watch only', false)

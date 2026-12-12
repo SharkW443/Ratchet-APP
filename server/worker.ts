@@ -116,7 +116,7 @@ setInterval(() => {
     const r = ratchetLp.view()
     // toBurnUsd: its ETH fees set aside for the burn so far; ethFeesWaitingUsd: unwrapped and not yet
     const rlp = r ? { ...r, toBurnUsd: given('ratchetLp', r.startedAt), ethFeesWaitingUsd: Math.max(0, r.feesEthUsd - given('ratchetLp', r.startedAt)) } : r
-    process.send?.({ type: 'propamm', view: { ...v, toBurnUsd: given('quoter', v.startedAt), taker: t ? { ...t, toBurnUsd: given('taker', t.startedAt) } : t, ratchetLp: rlp, ownLp: o ? { ...o, toBurnUsd: given('ownLp', o.startedAt) } : null } })
+    process.send?.({ type: 'propamm', view: { ...v, toBurnUsd: given('quoter', v.startedAt), taker: t ? { ...t, toBurnUsd: given('taker', t.startedAt) } : t, ratchetLp: rlp, ownLp: o ? { ...o, toBurnUsd: given('ownLp', o.startedAt) } : null, shadow: taker.shadowView() } })
   } catch (e) {
     console.error('[worker] could not send prop AMM state:', (e as Error).message)
   }

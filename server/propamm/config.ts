@@ -117,6 +117,12 @@ export const PROP = {
   takerMaxLossUsd: num('PROPAMM_TAKER_MAX_LOSS_USD', 1.5),
   /** Move the prop AMM hook's coins to the taker (the hook gets no outside trades). */
   takerUseHook: flag('PROPAMM_TAKER_USE_HOOK', true),
+  /** Hyperliquid as a shadow price source (hlShadow.ts): beside Binance, the pool arbitrage works out what
+   *  it would have done with Hyperliquid's mid and records the dollar difference. It never trades on it.
+   *  On by default on Elysium only, where the 2026 study proposed it (5–7 days, then an owner decides). */
+  hlShadow: flag('PROPAMM_HL_SHADOW', CONFIG.chain === 'elysium'),
+  /** Hyperliquid coin read for the shadow (its perpetual's best bid and ask). */
+  hlCoin: pick('PROPAMM_HL_COIN') || (rh ? 'ETH' : 'HYPE'),
   /** Quote lifetime written to an automatically deployed hook. Longer than the default so a small
    *  book does not spend its edge on gas re-posting the same price. */
   autoMaxAgeSec: num('PROPAMM_AUTO_MAX_AGE', 60),

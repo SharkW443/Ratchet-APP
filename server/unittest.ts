@@ -22,7 +22,8 @@ import { assign, buildTrades, replayBook, verdictOf, type BookOpts, type PairVie
 import { DOLLAR, allowMatches, dollarExitReason, dollarStep, dollarWanted, funding, migrateClosed, ownerBlocked, recentreDue, tokenShare, tokenUsd } from './agent/dollarRules.ts'
 import { slimPick, toDollarFeed, toFeed, type DollarFeed } from './agent/pickFeed.ts'
 import { pickTicks } from './agent/trader.ts'
-import { bookFunding, lossHalt, planTrade, STOP_REALERT_MS, stopAlertDue, swapOut, watchVerdict } from './propamm/takerRules.ts'
+import { bookFunding, lossHalt, openTradeValue, planTrade, SETTLE_TO_MS, settledFair, settledProfit, STOP_REALERT_MS, stopAlertDue, swapOut, watchVerdict, yardstick } from './propamm/takerRules.ts'
+import { freshRecord, HOUR_MS, legValue, markWatched, settleDecisions, shadowStats, type ShadowHour } from './propamm/hlShadow.ts'
 import { checkRelayQuote, TREASURIES } from './agent/relay.ts'
 import { RATCHET_POOL, reviewedPool } from '../src/lib/reviewedPools.ts'
 import { basePrice, priceChange, toCandles } from './pools/candles.ts'
@@ -283,6 +284,72 @@ check('at the position count limit: nothing', capacityFor({ ...cap, openPosition
   check('taker stop: halts past its loss limit, not at it', lossHalt(-1.51, 1.5) === 'down $1.51 against holding, over the $1.50 limit' && lossHalt(-1.5, 1.5) === null && lossHalt(2, 1.5) === null)
   const tH = 36_000_000
   check('taker stop: alerts once a halt, and a new halt within the hour stays quiet', stopAlertDue({ stopped: true, alerted: false, lastAlertAt: 0 }, tH) && !stopAlertDue({ stopped: true, alerted: true, lastAlertAt: 0 }, tH) && !stopAlertDue({ stopped: true, alerted: false, lastAlertAt: tH - STOP_REALERT_MS + 1 }, tH) && !stopAlertDue({ stopped: false, alerted: false, lastAlertAt: 0 }, tH))
+  check('taker stop: names the figure that is down', lossHalt(-1.6, 1.5, 'on its trades valued where the pool settled') === 'down $1.60 on its trades valued where the pool settled, over the $1.50 limit')
+}
+
+// ---------------------------------------------------------------- pool arbitrage: the settled yardstick (takerRules.ts)
+{
+  const t = 50_000_000
+  // the pool sat 20 bp under Binance before the trade (own fair) and 30 bp under from 1 to 11 minutes after
+  const ratios = [
+    ...Array.from({ length: 60 }, (_, k) => ({ t: t - 600_000 + k * 10_000, r: 0.998 })),
+    ...Array.from({ length: 61 }, (_, k) => ({ t: t + 60_000 + k * 10_000, r: 0.997 })),
+    { t: t + 30_000, r: 0.9 }, // inside the first minute: not part of the settled price
+    { t: t + 700_000, r: 1.1 }, // after 11 minutes: neither
+  ]
+  const f = settledFair(t, 40, ratios)
+  check('settled fair: Binance 2 s later times the median ratio of the 1–11 minutes after the trade', f !== null && Math.abs(f - 40 * 0.997) < 1e-9, String(f))
+  check('settled fair: none with fewer than 30 readings in that window, or without a price', settledFair(t, 40, ratios.slice(0, 60)) === null && settledFair(t, 0, ratios) === null && settledFair(t, 40, ratios.filter((x) => x.t < t + 60_000 + 29 * 10_000)) === null)
+  // bought 0.5 coin for $19.9 at an own fair of 40 x 0.998 = $39.92: +$0.06 at its own fair, gas $0.005
+  const own = settledProfit('buy', 0.5, 19.9, 40 * 0.998, 0.005)
+  const settled = settledProfit('buy', 0.5, 19.9, f!, 0.005)
+  check('settled profit: the same trade made less where the pool settled than at its own fair', Math.abs(own - 0.055) < 1e-9 && Math.abs(settled - (0.5 * 39.88 - 19.9 - 0.005)) < 1e-9 && settled < own, `own ${own.toFixed(4)}, settled ${settled.toFixed(4)}`)
+  check('settled profit: a sale gains when the pool settles lower', settledProfit('sell', 0.5, 20.1, 39.9, 0.005) > 0 && settledProfit('sell', 0.5, 20.1, 40.3, 0.005) < 0)
+  check('an open trade counts its gas and any loss, never a gain', openTradeValue(0.08, 0.005) === -0.005 && openTradeValue(-0.02, 0.005) === -0.02)
+  check('yardstick: the smaller of the settled result and the profit vs holding', yardstick(0.3, 0.6) === 0.3 && yardstick(0.65, 0.45) === 0.45 && yardstick(-1.6, 0.4) === -1.6)
+  check('yardstick: the loss limit halts on settled losses a price gain hides', lossHalt(yardstick(-1.6, 0.4), 1.5) !== null && lossHalt(yardstick(0.2, -1.4), 1.5) === null)
+  check('settled yardstick: a trade waits 11 minutes', SETTLE_TO_MS === 660_000)
+}
+
+// ---------------------------------------------------------------- Hyperliquid shadow statistics (hlShadow.ts)
+{
+  const h0 = 490_008 // a UTC midnight
+  const hour = (k: number, diff: number, sec = 3600, n = 10): ShadowHour => ({ h: h0 + k, sec, n, bnUsd: 0.01, hlUsd: 0.01 + diff })
+  const empty = shadowStats([])
+  check('shadow stats: nothing yet, and no spread without two hours watched', empty.decisions === 0 && empty.perDayUsd === 0 && !empty.significant && empty.verdict === 'no settled decisions yet' && empty.seUsd === null && empty.sdDayUsd === null)
+  // 6 days, Hyperliquid +$0.01 an hour with a small spread: +$0.24 a day, clearly over $0.10 at 2 standard errors
+  const six = Array.from({ length: 144 }, (_, k) => hour(k, 0.01 + (k % 2 ? 0.002 : -0.002)))
+  const a = shadowStats(six)
+  check('shadow stats: dollars a day from the hours watched', Math.abs(a.days - 6) < 1e-9 && Math.abs(a.perDayUsd - 0.24) < 1e-9 && Math.abs(a.diffUsd - 1.44) < 1e-9, `${a.perDayUsd}`)
+  const sdH = Math.sqrt((144 * 0.002 ** 2) / 143)
+  check('shadow stats: spread of a day and standard error from the hourly blocks', Math.abs(a.sdDayUsd! - sdH * Math.sqrt(24)) < 1e-12 && Math.abs(a.seUsd! - (24 * sdH) / 12) < 1e-12 && a.blocks === 144)
+  check('shadow stats: significant once 5 days show a win of $0.10/day at 2 standard errors', a.significant && /owner's approval/.test(a.verdict))
+  check('shadow stats: the same edge over 2 days is not yet significant', !shadowStats(six.slice(0, 48)).significant && /not yet significant \(2\.0 of 5 days\)/.test(shadowStats(six.slice(0, 48)).verdict))
+  // a noisy record: +$0.24 a day on average but an hourly spread of $0.05: the error swamps it
+  const noisy = Array.from({ length: 144 }, (_, k) => hour(k, 0.01 + (k % 2 ? 0.05 : -0.05)))
+  const b = shadowStats(noisy)
+  check('shadow stats: a win inside 2 standard errors is not significant, Binance stays', !b.significant && b.perDayUsd > 0.1 && /Binance stays/.test(b.verdict), `se ${b.seUsd?.toFixed(3)}`)
+  check('shadow stats: a small win, even if steady, stays under the $0.10 bar', !shadowStats(Array.from({ length: 144 }, (_, k) => hour(k, 0.003))).significant)
+  const partial = shadowStats([hour(0, 0.02, 600), hour(1, 0.01)])
+  check('shadow stats: an hour watched less than half way counts in the totals, not the spread', partial.blocks === 1 && Math.abs(partial.diffUsd - 0.03) < 1e-12 && Math.abs(partial.days - 4200 / 86400) < 1e-12)
+  check('shadow stats: totals per UTC day', a.daily.length === 6 && a.daily.every((d) => d.hours === 24 && d.decisions === 240) && Math.abs(a.daily[0].diffUsd - 0.24) < 1e-9)
+  // a decision settles 11 minutes later at the settled fair; both legs at the same price
+  const r = freshRecord(0)
+  const t = h0 * HOUR_MS + 60_000
+  markWatched(r, t, 1)
+  markWatched(r, t + 1000, 30)
+  r.pending.push({ t, bn: 40, gasUsd: 0.005, binance: { side: 'buy', native: 0.5, stable: 19.9 }, hyperliquid: null })
+  const ratios = Array.from({ length: 61 }, (_, k) => ({ t: t + 60_000 + k * 10_000, r: 0.997 }))
+  settleDecisions(r, t + 2_500, 40.1, ratios, SETTLE_TO_MS)
+  check('shadow: notes Binance 2 s after a decision', r.pending[0].bnLater === 40.1 && r.hours[0].sec === 6)
+  settleDecisions(r, t + 659_000, 40.2, ratios, SETTLE_TO_MS)
+  check('shadow: waits 11 minutes', r.pending.length === 1 && r.hours[0].n === 0)
+  settleDecisions(r, t + 661_000, 40.2, ratios, SETTLE_TO_MS)
+  const want = legValue({ side: 'buy', native: 0.5, stable: 19.9 }, 40.1 * 0.997, 0.005)
+  check('shadow: settles both legs at the same settled fair, nothing for no trade', r.pending.length === 0 && r.hours[0].n === 1 && Math.abs(r.hours[0].bnUsd - want) < 1e-12 && r.hours[0].hlUsd === 0 && legValue(null, 40, 0.005) === 0)
+  r.pending.push({ t, bn: 40, gasUsd: 0.005, binance: null, hyperliquid: { side: 'sell', native: 0.5, stable: 20 } })
+  settleDecisions(r, t + 700_000, 40, [], SETTLE_TO_MS)
+  check('shadow: a decision without enough pool readings is dropped, not guessed', r.pending.length === 0 && r.dropped === 1 && r.hours[0].n === 1)
 }
 
 // ---------------------------------------------------------------- $RATCHET market making: re-centre backoff (server/propamm/ratchetLpRules.ts)

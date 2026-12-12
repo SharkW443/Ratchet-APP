@@ -118,9 +118,9 @@ export function DollarPickCard({ p, now }: { p: DollarPickRow & { chain: ChainId
             <span>In</span>
             <span className="num">{fmtUsd(p.depositUsd)}</span>
           </span>
-          <span className="pill pill-accent">
-            <span>Fees → burn</span>
-            <span className="num">{fmtUsd(p.feesUsd)}</span>
+          <span className="pill" title="What it put in against its worth, after gas, fees aside">
+            <span>Result</span>
+            <span className="num">{pctText(pct)}</span>
           </span>
           <span className="pill">
             <span>Yearly rate</span>
@@ -136,9 +136,9 @@ export function DollarPickCard({ p, now }: { p: DollarPickRow & { chain: ChainId
             <span className="block truncate font-mono text-[11px] uppercase tracking-[0.08em] text-accent">{p.range}</span>
           </span>
         </span>
-        <span className="shrink-0 text-right" title="What it put in against its worth, after gas, fees aside">
-          <span className="label block !text-[9px]">{active ? 'Result so far' : `Closed ${timeAgo(p.closedAt ?? now, now)}`}</span>
-          <span className={`num block font-display text-[26px] leading-none ${pct > 0.0005 ? 'text-up' : pct < -0.0005 ? 'text-down' : 'text-ink'}`}>{pctText(pct)}</span>
+        <span className="shrink-0 text-right" title="Fees this position earned: every dollar buys and burns $RATCHET">
+          <span className="label block !text-[9px]">{active ? 'Fees earned' : `Fees earned · closed ${timeAgo(p.closedAt ?? now, now)}`}</span>
+          <span className="num block font-display text-[26px] leading-none text-up">{fmtUsd(p.feesUsd, { compact: false })}</span>
         </span>
         {active && <span className="glow-line absolute inset-x-6 bottom-0 h-px opacity-70" />}
       </div>
@@ -222,9 +222,9 @@ export function OwnLpCard({ p, now }: { p: OwnLpRow & { chain: ChainId }; now: n
             <span>Now</span>
             <span className="num">{fmtUsd(active ? p.worthUsd : p.depositUsd + p.netUsd)}</span>
           </span>
-          <span className="pill pill-accent">
-            <span>Fees → burn</span>
-            <span className="num">{fmtUsd(p.feesUsd)}</span>
+          <span className="pill" title="What it put in against its worth, after gas, fees aside">
+            <span>Result</span>
+            <span className="num">{pctText(pct)}</span>
           </span>
         </div>
       </div>
@@ -238,9 +238,9 @@ export function OwnLpCard({ p, now }: { p: OwnLpRow & { chain: ChainId }; now: n
             </span>
           </span>
         </span>
-        <span className="shrink-0 text-right" title="What it is worth against what went in, after gas, fees aside">
-          <span className="label block !text-[9px]">{active ? 'Result so far' : `Closed ${timeAgo(p.closedAt ?? now, now)}`}</span>
-          <span className={`num block font-display text-[26px] leading-none ${pct > 0.0005 ? 'text-up' : pct < -0.0005 ? 'text-down' : 'text-ink'}`}>{pctText(pct)}</span>
+        <span className="shrink-0 text-right" title="Fees this position earned: every dollar buys and burns $RATCHET">
+          <span className="label block !text-[9px]">{active ? 'Fees earned' : `Fees earned · closed ${timeAgo(p.closedAt ?? now, now)}`}</span>
+          <span className="num block font-display text-[26px] leading-none text-up">{fmtUsd(p.feesUsd, { compact: false })}</span>
         </span>
         {active && <span className="glow-line absolute inset-x-6 bottom-0 h-px opacity-70" />}
       </div>

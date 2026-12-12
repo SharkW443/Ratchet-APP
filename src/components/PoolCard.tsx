@@ -23,6 +23,8 @@ export function ChainTag({ chain }: { chain: Position['chain'] }) {
 }
 
 /** One position as a card: chain and strategy on top, figures on the horizon, token and result below. */
+const pctText = (x: number) => `${x > 0.0005 ? '+' : x < -0.0005 ? '−' : ''}${Math.abs(x * 100) >= 100 ? Math.round(Math.abs(x * 100)) : Math.abs(x * 100).toFixed(1)}%`
+
 export function PoolCard({ pos, w }: { pos: Position; w: World }) {
   const tok = w.tokens[pos.tokenId]
   const pnl = positionPnl(pos, tok)
@@ -64,9 +66,9 @@ export function PoolCard({ pos, w }: { pos: Position; w: World }) {
             <span>In</span>
             <span className="num">{fmtUsd(pos.depositedUsd)}</span>
           </span>
-          <span className="pill pill-accent">
-            <span>Fees → burn</span>
-            <span className="num">{fmtUsd(pos.feesUsd)}</span>
+          <span className="pill" title="What it put in against its worth, after gas, fees aside">
+            <span>Result</span>
+            <span className="num">{pctText(pct)}</span>
           </span>
           <span className="pill">
             <span>Yearly rate</span>
@@ -88,12 +90,9 @@ export function PoolCard({ pos, w }: { pos: Position; w: World }) {
             <span className="block truncate font-mono text-[11px] uppercase tracking-[0.08em] text-accent">${tok.symbol}</span>
           </span>
         </span>
-        <span className="shrink-0 text-right">
-          <span className="label block !text-[9px]">{active ? 'Result so far' : `Closed ${timeAgo(pos.closedAt ?? w.now, w.now)}`}</span>
-          <span className={`num block font-display text-[26px] leading-none ${pct > 0.0005 ? 'text-up' : pct < -0.0005 ? 'text-down' : 'text-ink'}`}>
-            {pct > 0 ? '+' : pct < 0 ? '−' : ''}
-            {Math.abs(pct * 100) >= 100 ? Math.round(Math.abs(pct * 100)) : Math.abs(pct * 100).toFixed(1)}%
-          </span>
+        <span className="shrink-0 text-right" title="Fees this position earned: every dollar buys and burns $RATCHET">
+          <span className="label block !text-[9px]">{active ? 'Fees earned' : `Fees earned · closed ${timeAgo(pos.closedAt ?? w.now, w.now)}`}</span>
+          <span className="num block font-display text-[26px] leading-none text-up">{fmtUsd(pos.feesUsd, { compact: false })}</span>
         </span>
         {active && <span className="glow-line absolute inset-x-6 bottom-0 h-px opacity-70" />}
       </div>

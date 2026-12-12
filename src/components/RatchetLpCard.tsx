@@ -66,9 +66,9 @@ export function RatchetLpCard({ view, now }: { view: RatchetLpView; now: number 
             <span>In</span>
             <span className="num">{fmtUsd(p.depositUsd)}</span>
           </span>
-          <span className="pill pill-accent">
-            <span>Fees → burn</span>
-            <span className="num">{fmtUsd(p.feesUsd)}</span>
+          <span className="pill" title={`What it put in against its worth now, after gas${entry !== null ? ` and the ${fmtUsd(entry, { compact: false })} its opening buy of $RATCHET cost` : ''}, fees aside`}>
+            <span>Result</span>
+            <span className="num">{pctText(pct)}</span>
           </span>
           <span className="pill">
             <span>Yearly rate</span>
@@ -86,10 +86,9 @@ export function RatchetLpCard({ view, now }: { view: RatchetLpView; now: number 
             </span>
           </span>
         </span>
-        <span className="shrink-0 text-right" title={`What it put in against its worth now, after gas${entry !== null ? ` and the ${fmtUsd(entry, { compact: false })} its opening buy of $RATCHET cost` : ''}, fees aside`}>
-          <span className="label block !text-[9px]">{active ? 'Result so far' : 'Closed'}</span>
-          <span className={`num block font-display text-[26px] leading-none ${pct > 0.0005 ? 'text-up' : pct < -0.0005 ? 'text-down' : 'text-ink'}`}>{pctText(pct)}</span>
-          {entry !== null && <span className="label mt-1 block !text-[9px] !text-dim">incl. {fmtUsd(entry, { compact: false })} entry cost</span>}
+        <span className="shrink-0 text-right" title="Fees this market making earned: the $RATCHET half is burned at once, the ETH half buys and burns $RATCHET">
+          <span className="label block !text-[9px]">{active ? 'Fees earned' : 'Fees earned · closed'}</span>
+          <span className="num block font-display text-[26px] leading-none text-up">{fmtUsd(p.feesUsd, { compact: false })}</span>
         </span>
         {active && <span className="glow-line absolute inset-x-6 bottom-0 h-px opacity-70" />}
       </div>

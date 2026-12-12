@@ -6,18 +6,19 @@ import { ADDR, DEAD, ETH, erc20Abi, positionManagerAbi, pub, treasury, NET } fro
 import { runChecks, ethBalanceCall } from './checks.ts'
 import { CONFIG } from './config.ts'
 import { activeLiquidityEth, dailyVol, ingest, isDrained, refreshEthUsd, startCursor, windowStats } from './market.ts'
-import { amountsFor, priceFromSqrt, units } from './math.ts'
+import { amountsFor, priceFromSqrt, priceFromTick, units } from './math.ts'
 import { findRatchetPool } from './ratchetPool.ts'
 import { claimIndexFees } from '../indexes/fees.ts'
 import { reviewEntry } from './review.ts'
-import { freshState, loadState, saveState, type AgentState, type BridgeRec, type EventRec, type Leftover, type PoolRec, type PosRec, type SendRec, archiveState } from './state.ts'
+import { freshState, loadState, saveState, type AgentState, type BridgeRec, type CapitalTransfer, type EventRec, type Leftover, type PoolRec, type PosRec, type SendRec, archiveState } from './state.ts'
 import { actor, buyAndBurn, closeNfts, Exec, collectFees, errText, isLive, keyOf, openBetween, openRange, openUpOnly, owedFees, pickTicks, restoreUnsettled, retried, sellTokens, settled, transientError, unsettledTxs, walletEth, blockLive, liveBlocked, type Opened, type StepResult } from './trader.ts'
 import type { PickFeed } from './pickFeed.ts'
 import { profitDue, type PropBook } from './propProfit.ts'
 import { bridgeCreditable, bridgeCredit, bridgeDue, bridgeOfFill, depositOf, feeRoom, feeWeiToSet, givenWeiOf, inTransit, newFees, picksChange, refundOf, sendOutcome, spikeOk, spikeStreak, swapOutOf, type FillTx, type SendRead } from './feeBooks.ts'
 import { PROP } from '../propamm/config.ts'
-import { approvalTxs, poolId, publicPool, slot0, swapTx, type PoolKey, simulate } from './v4.ts'
-import { relayQuote, relayStatus, TREASURIES } from './relay.ts'
+import { approvalTxs, poolId, publicPool, quoteExactIn, slot0, swapTx, type PoolKey, simulate, type Tx } from './v4.ts'
+import { arrivedOf, capitalStage, readerFor, relayCapitalQuote, relayQuote, relayStatus, RELAY_STABLE, statusHashes, TREASURIES } from './relay.ts'
+import { addAmountWei, addToPick, arrivalFlag, capitalSendRefusal, depositOutcome, freeNative, holdsWei, pickAddRefusal, useHolds, type NativeBooks } from './capital.ts'
 
 const HOUR = 3_600_000
 /** Every amount the agent writes down is in US dollars. */
@@ -112,13 +113,53 @@ let reservedNative: () => bigint = () => 0n
 export function setReservedNative(read: () => bigint) {
   reservedNative = read
 }
-/** Native coin (wei) the agent's own live positions keep in the wallet beside their ranges: what a
- *  mint handed back, which goes back in at the next re-centre. */
-function spareNativeWei() {
+/** Native coin books other than the agent's and own liquidity's keep in the wallet (the pool arbitrage,
+ *  the dollar picks, the $RATCHET market making): pickAdd and the bridge of the fee vault never take it.
+ *  Set by the worker. */
+let nativeHeld: () => bigint = () => 0n
+export function setNativeHeld(read: () => bigint) {
+  nativeHeld = read
+}
+/** Raw stablecoin the other books keep in the wallet (the dollar picks' open positions, the pool
+ *  arbitrage, own liquidity, the $RATCHET market making), set by the worker. */
+let otherStableKept: () => bigint = () => 0n
+export function setStableKept(read: () => bigint) {
+  otherStableKept = read
+}
+/** Raw stablecoin no move of the treasury's dollars may take: every other book's (setStableKept) and what
+ *  the agent's own positions keep beside their ranges (heldBeside). The one reading of it: the burn-all
+ *  changes the dollar picks' fees into the native coin only out of the rest (changePicksDue, and the
+ *  worker's count of what it can move), and bridgeCapital moves only the rest less those fees
+ *  (picksDueStableRaw). */
+export const stableKept = () => otherStableKept() + heldBeside(ADDR.stable)
+/** Raw stablecoin of the dollar picks' fees owed to the burn and not changed into it yet: the burn's, so
+ *  capital the owners move never takes it. Live only. */
+function picksDueStableRaw() {
+  if (!isLive()) return 0n
+  const b = propBooks().find((x) => x.source === 'picks')
+  if (!b) return 0n
+  const due = profitDue(b, s().propGiven?.picks)
+  return due > 0 ? BigInt(Math.ceil(due * 10 ** NET.usd.stableDecimals)) : 0n
+}
+/** Native coin (wei) taken out of the fee vault for a send whose outcome is not known yet (a buyback, a
+ *  bridge deposit still 'sending'): it may still be in the wallet, and goes back to the vault if it never
+ *  left, so nothing else may spend it meanwhile. */
+function feesInFlightWei() {
+  const st = s()
   let w = 0n
+  for (const x of st.sends ?? []) w += BigInt(x.wei || '0')
+  for (const b of st.bridges ?? []) if (b.status === 'sending') w += BigInt(b.sentWei || '0')
+  return w
+}
+/** Native coin (wei) the agent's own live positions keep in the wallet beside their ranges: what a
+ *  mint handed back, which goes back in at the next re-centre. With it, the native coin the owners are
+ *  moving in for a pick (capitalHolds), held from every book until pickAdd puts it in. */
+function spareNativeWei() {
+  let w = capitalInWei()
   for (const p of activePositions()) if (p.spareEth) w += BigInt(p.spareEth)
   return w
 }
+const capitalInWei = () => (isLive() ? holdsWei(s().capitalHolds) : 0n)
 /** Native coin (wei) that came into the wallet as a book's fees (the $RATCHET market making's
  *  unwrapped ETH) and is not set aside in the vault yet: the burn's from the moment it arrives, so no
  *  entry, pick or other book spends it while it waits for the hourly booking, and the treasury's value
@@ -313,6 +354,7 @@ async function tick() {
       () => maybeBookPropProfit(),
       maybeBuyback,
       async () => { if (st.cycle % 20 === 0) await refreshRatchet() },
+      capitalDue,
     ]
     for (const step of steps) {
       if (agent.stopping) return
@@ -984,7 +1026,7 @@ async function reviewPick(pos: PosRec, p: PoolRec, t: number) {
 /** Out of range long enough: move the range back around the price, following the latest replay.
  *  Live, only the difference to the new mix is swapped; paper books close at pool math, sell the
  *  tokens at a quote and open again (a little dearer than live, never cheaper). */
-async function recentrePick(pos: PosRec, p: PoolRec, t: number, f?: PickFeed) {
+async function recentrePick(pos: PosRec, p: PoolRec, t: number, f?: PickFeed, why?: string) {
   const st = s()
   if (f && pickWanted(f) && f.spec) pos.pick = { ...pos.pick!, specId: f.spec.id, label: f.spec.label, width: f.spec.width!, rebalanceAfterSec: f.spec.rebalanceAfterSec, edgePct: f.edgePct ?? pos.pick!.edgePct }
   const plan = pos.pick!
@@ -1043,7 +1085,7 @@ async function recentrePick(pos: PosRec, p: PoolRec, t: number, f?: PickFeed) {
   pos.rebalances++
   pos.outSince = undefined
   pos.events.push({ t, kind: 'rebalance', text: `Re-centred around ${(o.priceEth * st.ethUsd).toPrecision(4)} USD (${plan.label}).`, tx: o.hashes[0] })
-  event({ kind: 'rebalance', title: `Re-centred ${plan.pair}`, detail: `The price was out of the range for ${outMin} min; moved it back around the price.`, tokenId: p.id, positionId: pos.id, tx: o.hashes[0] }, t)
+  event({ kind: 'rebalance', title: `Re-centred ${plan.pair}`, detail: why ?? `The price was out of the range for ${outMin} min; moved it back around the price.`, tokenId: p.id, positionId: pos.id, tx: o.hashes[0] }, t)
 }
 
 // ---------------------------------------------------------------- reconciliation
@@ -1619,7 +1661,9 @@ async function bridgeOut(value: bigint, t: number, auto: boolean) {
   const st = s()
   const { from, dest } = bridgeEnds()
   agent.walletWei = await walletEth()
-  const keep = toWei(CONFIG.gasReserveEth) + reservedNative() + spareNativeWei()
+  // never the coin another book keeps, nor capital the owners are moving in for a pick (capitalHolds, in
+  // spareNativeWei): only the vault's own fees cross
+  const keep = toWei(CONFIG.gasReserveEth) + reservedNative() + spareNativeWei() + unbookedFeeWei() + nativeHeld()
   if (value + keep > agent.walletWei) throw new Error(`the wallet holds ${eth(agent.walletWei)} ${NET.native}, too little for ${eth(value)} plus the gas reserve and what the other books keep`)
   const q = await relayQuote(from.address, from.chainId, dest.address, dest.chainId, value)
   const tx = { to: q.to, data: q.data, value: q.value, label: `bridge ${eth(value).toPrecision(4)} ${NET.native} of fees to ${CONFIG.ratchetChain} via Relay` }
@@ -1664,12 +1708,6 @@ async function bridgeOut(value: bigint, t: number, auto: boolean) {
 let collectForBurn: (minUsd: number) => Promise<{ ok: boolean; usd: number } | null> = async () => null
 export function setCollectForBurn(f: (minUsd: number) => Promise<{ ok: boolean; usd: number } | null>) {
   collectForBurn = f
-}
-/** Raw stablecoin the other books keep in the wallet (the pool arbitrage, own liquidity, the dollar
- *  picks' open positions): the dollar picks' fees are changed only out of the rest. */
-let stableKept: () => bigint = () => 0n
-export function setStableKept(read: () => bigint) {
-  stableKept = read
 }
 
 /** Whether a failed read is the node's positive answer "no such transaction" (`kind`), as opposed to a
@@ -2108,6 +2146,442 @@ export function bridgeParts() {
   return inTransit((s().bridges ?? []).map((b) => ({ requestId: b.requestId, status: b.status, outUsd: b.outUsd, sentUsd: b.sentUsd })))
 }
 
+// ---------------------------------------------------------------- capital the owners move
+
+
+const outName = (to: 'hype' | 'usdc') => (to === 'usdc' ? 'USDC' : 'HYPE')
+const outCurrency = (to: 'hype' | 'usdc') => (to === 'usdc' ? RELAY_STABLE[TREASURIES.elysium.chainId] : ETH) as Address
+
+/** bridgeCapital {usd, to?: 'hype' | 'usdc', send?, again?}: moves `usd` of the Robinhood Chain treasury's
+ *  USDG to the Elysium treasury through Relay, paid there in HYPE (the default; USDC is a plan only, as
+ *  nothing on Elysium holds arriving USDC from the pool arbitrage). Capital, not fees: the fee vault, the
+ *  fees waiting to be set aside and the burn's books are not touched, and only USDG no other book keeps is
+ *  moved. Relay's quote is checked (relay.ts checkRelayCapitalQuote: the two treasuries, the two chains,
+ *  USDG in for exactly the amount, the coin asked out, an approval of exactly that to the deposit's
+ *  target, Relay's depository, the deposit paying for the quoted order, which pays and refunds only the
+ *  treasuries, at least 99.5% guaranteed, at most 1% in fees), both transactions are simulated, then sent
+ *  under the agent's lock with a fresh quote. Before anything is broadcast the move is written down as
+ *  'sending', so a restart never loses it; a second move is refused while one is unsettled or was sent in
+ *  the last half hour, unless "again": true. The move stays pending until Relay's fill is seen on Elysium
+ *  (capitalDue), with what really arrived. Nothing spends what arrives on its own: the hub holds it on
+ *  Elysium until pickAdd puts it in. {check: true}: asks Relay about the open moves now.
+ *  An owner action: without "send": true it returns the plan. */
+async function bridgeCapital(args: Record<string, unknown>) {
+  const st = s()
+  if (CONFIG.chain !== 'robinhood') throw new Error("bridgeCapital runs on Robinhood Chain: it moves that treasury's USDG to Elysium")
+  if (args.check === true) {
+    // where the moves sent so far stand: Relay's status, and what arrived on Elysium (under the lock, so
+    // the tick's own check never books the same arrival twice)
+    return alone(async () => {
+      for (const c of (st.capital ?? []).filter((x) => x.status === 'pending' || x.status === 'sending')) await checkCapital(c)
+      return { transfers: capitalView() }
+    })
+  }
+  const from = TREASURIES.robinhood
+  if (!isLive() || actor().toLowerCase() !== from.address.toLowerCase()) throw new Error(`moving capital runs only live, from the treasury ${from.address}. Nothing was sent.`)
+  const to = String(args.to ?? 'hype')
+  if (to !== 'hype' && to !== 'usdc') throw new Error('"to" is "hype" (the default) or "usdc". Nothing was sent.')
+  if (to === 'usdc' && args.send === true) throw new Error('moving capital as USDC is a plan only: nothing on Elysium holds arriving USDC, and the pool arbitrage would trade it. Move it as HYPE. Nothing was sent.')
+  const usdIn = Number(args.usd)
+  if (!Number.isFinite(usdIn) || usdIn <= 0) throw new Error('give "usd", the USDG to move (for example 50). Nothing was sent.')
+  const dec = NET.usd.stableDecimals
+  const amountIn = BigInt(Math.round(usdIn * 10 ** dec))
+  const dollars = (x: bigint) => usd(Number(x) / 10 ** dec)
+  // set once anything may have been broadcast: an error before it means surely nothing left
+  let broadcast = false
+  const run = async () => {
+    if (args.send === true) {
+      const refused = capitalSendRefusal(st.capital ?? [], now(), args.again === true)
+      if (refused) throw new Error(refused)
+      const waiting = unsettledTxs()
+      if (waiting.length) throw new Error(`a transaction sent earlier has no receipt yet (${waiting[0].hash}); try again once it settles`)
+    }
+    const bal = (await pub.readContract({ address: NET.addr.stable, abi: erc20Abi, functionName: 'balanceOf', args: [from.address] })) as bigint
+    // every other book's dollars and the agent's own (stableKept, the same reading the burn-all's change of
+    // the dollar picks' fees uses), and those fees themselves, which are the burn's
+    const picksDue = picksDueStableRaw()
+    const kept = stableKept() + picksDue
+    const free = bal > kept ? bal - kept : 0n
+    if (amountIn > free) throw new Error(`only ${dollars(free)} of the treasury's ${dollars(bal)} USDG is free (the rest is other books'${picksDue > 0n ? `, and ${dollars(picksDue)} of dollar pick fees waiting for the burn` : ''})`)
+    const q = await relayCapitalQuote(amountIn, to)
+    const txs: Tx[] = [
+      { ...q.approve, label: `let Relay's depository take exactly ${dollars(amountIn)} of USDG` },
+      { ...q.deposit, label: `move ${dollars(amountIn)} of USDG to the Elysium treasury via Relay` },
+    ]
+    const sim = await simulate(from.address, txs)
+    const bad = sim.findIndex((c) => !c.status)
+    if (bad >= 0) throw new Error(`${txs[bad].label} would revert: ${sim[bad].error ?? 'no reason'}`)
+    const gas = sim.reduce((a, c) => a + c.gasUsed, 0n)
+    const gasWei = gas * (await pub.getGasPrice())
+    // gas is the only native coin it uses; never the fees the wallet holds for the burn
+    agent.walletWei = await walletEth()
+    const feeBooks = BigInt(st.feeEth) + unbookedFeeWei() + expectedWei() + feesInFlightWei()
+    if (agent.walletWei - (gasWei * 3n) / 2n < feeBooks) throw new Error(`the wallet's ${eth(agent.walletWei)} ${NET.native} cannot pay the gas without touching the fees it holds for the burn`)
+    const out = (x: bigint) => Number(x) / 10 ** q.outDecimals
+    const plan = {
+      from: from.address, to: TREASURIES.elysium.address, route: `USDG on Robinhood Chain to ${outName(to)} on Elysium, through Relay`,
+      sends: { usdg: Number(amountIn) / 10 ** dec, usd: q.inUsd },
+      quotedOut: { [outName(to)]: out(q.outRaw), usd: q.outUsd, raw: q.outRaw.toString() },
+      minimumOut: { [outName(to)]: out(q.minOutRaw), usd: (q.outUsd * Number(q.minOutRaw)) / Number(q.outRaw), raw: q.minOutRaw.toString() },
+      relayFeesUsd: q.feeUsd, lostUsd: q.lostUsd, gasUsd: eth(gasWei) * st.ethUsd, seconds: q.seconds, requestId: q.requestId, orderId: q.orderId, status: q.status,
+      refunds: q.refunds,
+      usdgFree: Number(free) / 10 ** dec,
+      txs: txs.map((x) => ({ to: x.to, label: x.label, data: x.data, value: '0' })),
+      simulated: `ok, ${gas} gas for ${txs.length} transactions`,
+    }
+    if (args.send !== true) return { plan, open: capitalSendRefusal(st.capital ?? [], now(), false), pending: capitalView(), note: to === 'usdc' ? 'A plan only: USDC cannot be sent yet, as nothing on Elysium would hold it.' : 'Add "send": true to send it (an owner action: ADMIN_OWNER_ACTIONS=on). The HYPE that arrives waits in the Elysium treasury for pickAdd.' }
+    const t = now()
+    // written down before anything is broadcast: a restart from here on still knows the move (by
+    // Relay's request id) and asks Relay what became of it
+    const tr: CapitalTransfer = {
+      requestId: q.requestId, orderId: q.orderId, inTx: '', to, amountIn: amountIn.toString(), amountInUsd: q.inUsd,
+      expectedOut: q.outRaw.toString(), minOut: q.minOutRaw.toString(), outDecimals: q.outDecimals, expectedOutUsd: q.outUsd, feeUsd: q.feeUsd,
+      refunds: q.refunds, holdKey: typeof args.holdKey === 'string' ? args.holdKey : undefined, createdAt: t, status: 'sending',
+    }
+    st.capital = [...(st.capital ?? []), tr]
+    try {
+      saveState(st)
+    } catch (e) {
+      st.capital = st.capital.filter((x) => x !== tr)
+      throw e
+    }
+    broadcast = true
+    let r: Awaited<ReturnType<Exec['step']>>
+    try {
+      r = await new Exec(BigInt(st.paperEth)).step(txs)
+    } catch (e) {
+      // a send that failed may still have reached the node: kept as 'sending' until Relay says
+      tr.error = errText(e)
+      event({ kind: 'reject', title: 'Moving capital: outcome not known yet', detail: `Sending ${dollars(amountIn)} of USDG to Elysium failed part way (${tr.error.slice(0, 160)}). The deposit may have gone: the agent asks Relay about request ${q.requestId} until it knows, and no other move is sent meanwhile.` }, t)
+      console.error(`[agent] capital: sending ${q.requestId} failed part way, outcome unknown: ${tr.error}`)
+      try { saveState(st) } catch {}
+      return { ok: false, sent: 'unknown', error: tr.error, transfer: capitalOne(tr), plan }
+    }
+    const o = depositOutcome(r)
+    tr.approveTx = r.hashes[0]
+    tr.inTx = r.hashes[1] ?? ''
+    if (o.sent === false) {
+      // the deposit did not go: nothing left the treasury; an approval that landed is taken back
+      tr.status = 'unsent'
+      tr.error = r.error
+      let reset: string | undefined
+      if (o.approved === true) {
+        const zero = { to: q.approve.to, data: ('0x095ea7b3' + q.deposit.to.slice(2).toLowerCase().padStart(64, '0') + '0'.repeat(64)) as Hex, value: 0n, label: "take back Relay's USDG allowance" }
+        const z = await new Exec(BigInt(st.paperEth)).step([zero]).catch((e: unknown) => ({ ok: false, error: errText(e), hashes: [] as string[] }))
+        reset = z.ok ? z.hashes[0] : `could not take the allowance back (${z.error ?? 'error'}): ${dollars(amountIn)} stays approved to ${q.deposit.to}`
+      } else if (o.approved === 'unknown') reset = `the approval has no receipt yet: if it lands, ${dollars(amountIn)} stays approved to ${q.deposit.to} until it is taken back`
+      event({ kind: 'reject', title: 'Moving capital failed', detail: `${r.error ?? 'unknown error'} Nothing left the treasury.${reset ? ` Allowance: ${reset}.` : ''}`, tx: r.hashes.at(-1) }, t)
+      console.error(`[agent] capital: ${q.requestId} not sent: ${r.error ?? 'unknown error'}`)
+      try { saveState(st) } catch {}
+      return { ok: false, sent: false, error: r.error, hashes: r.hashes, allowanceReset: reset, transfer: capitalOne(tr), plan }
+    }
+    tr.status = 'pending'
+    if (o.sent === 'unknown') tr.error = r.error
+    event({ kind: 'exit', title: `Sent ${dollars(amountIn)} of capital to Elysium`, detail: `An owner moved ${dollars(amountIn)} of the treasury's USDG through Relay to the Elysium treasury, to arrive as about ${out(q.outRaw).toFixed(6)} ${outName(to)} (${usd(q.outUsd)}, at least ${out(q.minOutRaw).toFixed(6)}). Capital, not fees: nothing is booked for the burn.${o.sent === 'unknown' ? ` The deposit has no receipt yet (${r.error ?? ''}); Relay is asked until it fills.` : ''}`, tx: tr.inTx }, t)
+    console.log(`[agent] capital: sent ${dollars(amountIn)} USDG to Elysium as ${outName(to)} (Relay ${q.requestId}, deposit ${tr.inTx})`)
+    try { saveState(st) } catch {}
+    // Relay fills in seconds: wait up to a minute for it, the tick checks after that
+    for (let i = 0; i < 20 && o.sent === true && tr.status === 'pending'; i++) {
+      await sleep(3_000)
+      await checkCapital(tr)
+    }
+    try { saveState(st) } catch {}
+    return { ok: r.ok, sent: o.sent, error: r.error, hashes: r.hashes, transfer: capitalOne(tr), plan }
+  }
+  if (args.send !== true) return run()
+  try {
+    return await alone(run)
+  } catch (e) {
+    // the hub lets the HYPE held on Elysium go only on this mark
+    if (!broadcast) throw new Error(`${errText(e)}. Nothing was sent.`)
+    throw e
+  }
+}
+
+const capitalOne = (c: CapitalTransfer) => {
+  const out = (x?: string) => (x === undefined ? null : Number(BigInt(x)) / 10 ** c.outDecimals)
+  return { requestId: c.requestId, orderId: c.orderId ?? null, status: c.status, relay: c.relay ?? null, to: outName(c.to), sentUsd: c.amountInUsd, expected: out(c.expectedOut), minimum: out(c.minOut), arrived: out(c.amountOut), outTx: c.outTx ?? null, measured: c.measured ?? null, flag: c.flag ?? null, error: c.error ?? null, inTx: c.inTx || null, holdKey: c.holdKey ?? null, createdAt: c.createdAt, arrivedAt: c.arrivedAt ?? null }
+}
+const capitalView = () => (s().capital ?? []).slice(-5).map(capitalOne)
+
+/** Where a refund landed: its transaction looked up on both chains, with the coin Relay's order refunds
+ *  there; or, when it cannot be found, every route the order allowed. */
+async function refundWhere(c: CapitalTransfer, hashes: string[]) {
+  const coin = (chain: string) => {
+    const r = (c.refunds ?? []).find((x) => x.chainId === chain)
+    return r ? (r.currency.toLowerCase() === RELAY_STABLE[TREASURIES.elysium.chainId] ? 'USDC' : r.currency.toLowerCase() === RELAY_STABLE[TREASURIES.robinhood.chainId] ? 'USDG' : r.currency) : 'its coin'
+  }
+  for (const h of hashes) {
+    if (await pub.getTransactionReceipt({ hash: h as Hex }).catch(() => undefined)) return `to the Robinhood Chain treasury in ${coin('robinhood')} (${h})`
+    if (await readerFor(TREASURIES.elysium.chainId).getTransactionReceipt({ hash: h as Hex }).catch(() => undefined)) return `to the Elysium treasury in ${coin('elysium')} (${h})`
+  }
+  const routes = (c.refunds ?? []).map((r) => `${r.chainId === 'elysium' ? 'the Elysium treasury' : 'the Robinhood Chain treasury'} in ${coin(r.chainId)}`)
+  return `to one of the order's refund routes (${routes.join(' or ') || 'the treasury'}); Relay shows no refund transaction yet`
+}
+
+/** Asks Relay where an open move stands; once its fill is on Elysium, books what really arrived. */
+async function checkCapital(c: CapitalTransfer) {
+  try {
+    // Relay's one status read (relay.ts relayStatus); no answer counts as not seen yet
+    const a = await relayStatus(c.requestId)
+    const r = { status: a?.status ?? 'unknown', failReason: a?.failReason, refundFailReason: a?.refundFailReason, ...statusHashes(a ?? {}) }
+    c.relay = r.status
+    c.checkedAt = now()
+    const stage = capitalStage(r)
+    if (c.status === 'sending') {
+      if (stage === 'unseen') {
+        if (now() - c.createdAt > 6 * HOUR && !c.unseenTold) {
+          c.unseenTold = true
+          event({ kind: 'reject', title: 'Relay has not seen a capital deposit', detail: `Relay has no deposit for the move of ${usd(c.amountInUsd)} (request ${c.requestId}) after 6 hours. Check the treasury's transactions to Relay's depository: if none landed, nothing left, and "again": true sends a new move.` })
+        }
+        return
+      }
+      c.status = 'pending'
+      if (!c.inTx && r.inTxHashes[0]) c.inTx = r.inTxHashes[0]
+      console.log(`[agent] capital: Relay has the deposit for ${c.requestId} (${r.status})`)
+    }
+    if (stage === 'refunded' || stage === 'failed') {
+      c.status = stage
+      const where = stage === 'refunded' ? await refundWhere(c, r.txHashes) : ''
+      const text = stage === 'refunded'
+        ? `Relay could not fill the move of ${usd(c.amountInUsd)} to Elysium (${r.failReason ?? 'no reason given'}) and refunded it ${where}. The HYPE held for it on Elysium is let go there.`
+        : `Relay's fill of the move of ${usd(c.amountInUsd)} to Elysium failed (${r.failReason ?? 'no reason given'}) and no refund will follow on its own (${r.refundFailReason}): the owners must ask Relay about request ${c.requestId}. The HYPE held for it on Elysium is let go there.`
+      event({ kind: 'reject', title: stage === 'refunded' ? 'Moving capital was refunded' : 'Moving capital failed at Relay', detail: text, tx: r.txHashes[0] ?? c.inTx })
+      console.error(`[agent] capital: ${text}`)
+      return
+    }
+    if (stage !== 'filled' || !r.txHashes.length) return
+    const got = await arrivedOf(readerFor(TREASURIES.elysium.chainId), r.txHashes as Hex[], TREASURIES.elysium.address, outCurrency(c.to), c.orderId)
+    const flag = arrivalFlag(got.raw, BigInt(c.minOut), BigInt(c.expectedOut), got.exact)
+    c.status = flag ? 'check' : 'arrived'
+    c.flag = flag ?? undefined
+    c.arrivedAt = now()
+    c.amountOut = got.raw.toString()
+    c.outTx = got.fills[0]
+    c.measured = got.how
+    const amt = Number(got.raw) / 10 ** c.outDecimals
+    const exp = Number(BigInt(c.expectedOut)) / 10 ** c.outDecimals
+    const text = `${amt.toFixed(6)} ${outName(c.to)} arrived in the Elysium treasury for the ${usd(c.amountInUsd)} of USDG sent (Relay quoted ${exp.toFixed(6)}, at least ${(Number(BigInt(c.minOut)) / 10 ** c.outDecimals).toFixed(6)}).${flag ? ` For the owners to check: ${flag}.` : ''} It waits there for the owners; nothing spends it on its own.`
+    event({ kind: flag ? 'reject' : 'enter', title: `Capital arrived on Elysium: ${amt.toFixed(4)} ${outName(c.to)}${flag ? ' (check it)' : ''}`, detail: text, tx: c.outTx })
+    console.log(`[agent] capital: ${text} (fill ${got.fills.join(', ')}, ${got.how})`)
+  } catch (e) {
+    console.error(`[agent] capital: checking ${c.requestId} failed, trying again later: ${errText(e).slice(0, 200)}`)
+  }
+}
+
+/** Every minute while a move is open (every 15 minutes after its first hour), where it stands; and, on
+ *  the receiving chain, whether a move something is held for was refunded. */
+let capitalCheckedAt = 0
+let holdsCheckedAt = 0
+async function capitalDue() {
+  await holdsDue()
+  const due = (s().capital ?? []).filter((c) => c.status === 'pending' || c.status === 'sending')
+  if (!due.length) return
+  const wait = due.every((c) => now() - c.createdAt > HOUR) ? 15 * 60_000 : 60_000
+  if (now() - capitalCheckedAt < wait) return
+  capitalCheckedAt = now()
+  for (const c of due) await checkCapital(c)
+}
+
+/** A hold on capital coming in goes when Relay refunds its move (or fails it with no refund to come):
+ *  the coin will not arrive, and holding it would keep every book here from coin it does have. */
+async function holdsDue() {
+  const st = s()
+  const due = (st.capitalHolds ?? []).filter((h) => h.requestId && !h.filled)
+  if (!due.length) return
+  const wait = due.every((h) => now() - h.at > HOUR) ? 15 * 60_000 : 60_000
+  if (now() - holdsCheckedAt < wait) return
+  holdsCheckedAt = now()
+  for (const h of due) {
+    try {
+      const stage = capitalStage((await relayStatus(h.requestId!)) ?? {})
+      if (stage === 'filled') h.filled = true
+      if (stage !== 'refunded' && stage !== 'failed') continue
+      st.capitalHolds = (st.capitalHolds ?? []).filter((x) => x.key !== h.key)
+      const text = `Relay ${stage === 'refunded' ? 'refunded' : 'failed with no refund to come'} the move of capital to this treasury (request ${h.requestId}), so the ${eth(h.wei).toFixed(6)} ${NET.native} (${usd(h.usd)}) held for it is free again.`
+      event({ kind: 'reject', title: 'Capital held for the owners let go', detail: text })
+      console.log(`[agent] capital: ${text}`)
+    } catch (e) {
+      console.error(`[agent] capital: asking Relay about the hold ${h.key} failed, trying again later: ${errText(e).slice(0, 200)}`)
+    }
+  }
+  if (!st.capitalHolds?.length) st.capitalHolds = undefined
+  try { saveState(st) } catch {}
+}
+
+/** capitalIncoming (sent by the hub on the receiving chain around bridgeCapital): holds native coin for
+ *  one move of capital, so nothing spends it before pickAdd puts it in. {usd, key}: holds that many
+ *  dollars of it under `key`; {key, requestId}: names Relay's request for the hold, so it goes on its own
+ *  if Relay refunds the move; {key, cancel: true}: takes that hold back (nothing was sent);
+ *  {release: true, key?}: lets one hold, or all of them, go (an owner decided otherwise); {check: true}:
+ *  asks Relay now about the moves held for; {}: lists them. Not an owner action: it only ever holds coin
+ *  back, or lets it go when Relay says it will not come. */
+async function capitalIncoming(args: Record<string, unknown>) {
+  const st = s()
+  if (args.check === true) {
+    holdsCheckedAt = 0
+    await alone(holdsDue)
+  }
+  let holds = [...(st.capitalHolds ?? [])]
+  const was = holdsWei(holds)
+  const key = args.key === undefined || args.key === null ? undefined : String(args.key)
+  const find = () => {
+    const h = holds.find((x) => x.key === key)
+    if (!key || !h) throw new Error(`no hold "${key ?? ''}"; held: ${holds.map((x) => x.key).join(', ') || 'none'}`)
+    return h
+  }
+  if (args.release === true) holds = key ? holds.filter((x) => x.key !== find().key) : []
+  else if (args.cancel === true) holds = holds.filter((x) => x.key !== find().key)
+  else if (args.requestId !== undefined) {
+    const id = String(args.requestId)
+    if (!/^0x[0-9a-fA-F]{64}$/.test(id)) throw new Error('"requestId" is Relay\'s request id (0x and 64 hex digits)')
+    find().requestId = id
+  } else if (args.usd !== undefined) {
+    const n = Number(args.usd)
+    if (!Number.isFinite(n) || n <= 0) throw new Error('give "usd", the dollars of native coin to hold')
+    if (!(st.ethUsd > 0)) throw new Error(`no ${NET.native} price yet`)
+    const k = key ?? `owner-${now()}`
+    if (holds.some((x) => x.key === k)) throw new Error(`a hold "${k}" exists already`)
+    const wei = toWei(n / st.ethUsd)
+    holds.push({ key: k, wei: wei.toString(), usd: n, at: now() })
+  }
+  st.capitalHolds = holds.length ? holds : undefined
+  saveState(st)
+  const next = holdsWei(holds)
+  if (next !== was) console.log(`[agent] capital: holding ${eth(next).toFixed(6)} ${NET.native} for the owners (was ${eth(was).toFixed(6)})`)
+  return { held: eth(next), heldUsd: eth(next) * st.ethUsd, holds: holds.map((h) => ({ key: h.key, [NET.native]: eth(h.wei), usd: h.usd, requestId: h.requestId ?? null, filled: !!h.filled, at: h.at })), note: next > 0n ? 'held from every book until pickAdd puts it in, Relay refunds its move, or capitalIncoming {"release": true, "key": ...}' : 'nothing held' }
+}
+
+/** The native coin in the wallet, and every book's share of it, for pickAdd. */
+function nativeBooks(): NativeBooks {
+  const st = s()
+  if (!isLive()) return { walletWei: BigInt(st.paperEth), gasReserveWei: 0n, feeVaultWei: BigInt(st.feeEth), unbookedFeeWei: 0n, positionsSpareWei: 0n, ownLpWei: 0n, otherBooksWei: 0n }
+  let spare = 0n
+  for (const p of activePositions()) if (p.spareEth) spare += BigInt(p.spareEth)
+  // the vault, with fees taken out of it for a send whose outcome is not known yet and bridged fees on
+  // their way to it (Robinhood Chain): the burn's either way
+  return { walletWei: agent.walletWei, gasReserveWei: toWei(CONFIG.gasReserveEth), feeVaultWei: BigInt(st.feeEth) + feesInFlightWei() + expectedWei(), unbookedFeeWei: unbookedFeeWei(), positionsSpareWei: spare, ownLpWei: reservedNative(), otherBooksWei: nativeHeld() }
+}
+
+/** About what a re-centre (close, one swap, approvals, mint) burns, in gas units: for the plan's cost only. */
+const RECENTRE_GAS = 1_000_000n
+
+/** pickAdd {id, hype | usd, send?}: adds the treasury's free native coin to an open Ratchet Pick and
+ *  re-centres it at once around the price, at the pick's width, with everything it holds (recentrePick:
+ *  close and open again, live or paper). Free is the wallet less the gas reserve, the fees waiting for the
+ *  burn and those waiting to be set aside, what every open position keeps beside its range, and what own
+ *  liquidity and the other books keep; native coin the owners moved in for it (capitalIncoming) is free for
+ *  it. Refused when the position is not an open pick, the agent is paused, or the books and the chain
+ *  disagree. The deposit and what holding would hold grow by the amount, so it is neither profit nor loss.
+ *  An owner action: without "send": true it returns the plan. */
+async function pickAdd(args: Record<string, unknown>) {
+  const st = s()
+  const want = String(args.id ?? '').replace(/^[a-z]+-/, '')
+  if (!st.positions[want]) throw new Error(`no position "${String(args.id ?? '')}"; open picks: ${activePositions().filter((p) => p.pick).map((p) => p.id).join(', ') || 'none'}`)
+  const look = async () => {
+    const pos = st.positions[want]
+    const p = st.pools[pos.poolId]
+    if (!p) throw new Error(`the pool of ${pos.id} is not in the books`)
+    const wei = addAmountWei({ hype: args.hype, usd: args.usd }, st.ethUsd)
+    if (isLive()) agent.walletWei = await walletEth()
+    const books = nativeBooks()
+    const { freeWei, lines } = freeNative(books)
+    const refused = pickAddRefusal({ pos, paused: st.paused, reconcile: st.reconcile, amountWei: wei, freeWei, native: NET.native })
+    const sl = await slot0(p.id)
+    Object.assign(p, { sqrtP: sl.sqrtP.toString(), tick: sl.tick, liquidity: sl.liquidity.toString(), price: priceFromSqrt(sl.sqrtP, p.decimals) })
+    return { pos, p, sl, wei, books, freeWei, lines, refused }
+  }
+  const E = () => st.ethUsd
+  const snap = (pos: PosRec, p: PoolRec) => {
+    const live = pos.nfts.filter((n) => n.filledAt === undefined)
+    const n = live[0]
+    return {
+      status: pos.status,
+      liquidity: live.reduce((a, x) => a + BigInt(x.liquidity), 0n).toString(),
+      range: n ? { lowUsd: priceFromTick(n.tickUpper, p.decimals) * E(), highUsd: priceFromTick(n.tickLower, p.decimals) * E() } : null,
+      valueUsd: pos.status === 'active' ? valueUsd(pos, p) : pos.exitValueUsd ?? 0,
+      depositedUsd: pos.depositedUsd, depositedEth: pos.depositedEth,
+      spareEth: eth(pos.spareEth ?? '0'), spareTokens: units(BigInt(pos.spareTokens), pos.decimals),
+      hold: pos.hold ?? null,
+    }
+  }
+  const run = async () => {
+    const t = now()
+    // the plan does not reconcile (it would act on the books); it reports the last disagreement, if any
+    if (isLive() && args.send === true) await reconcile()
+    const { pos, p, sl, wei, freeWei, lines, refused, books } = await look()
+    const coins = eth(wei)
+    const free = { wallet: eth(books.walletWei), less: lines.map((l) => ({ what: l.what, [NET.native]: eth(l.wei), usd: eth(l.wei) * E() })), held: eth(capitalInWei()), free: eth(freeWei), freeUsd: eth(freeWei) * E() }
+    if (args.send !== true) {
+      // the re-centre: everything the position holds, around the price now, at the pick's width
+      const [lo, hi] = pickTicks(sl.tick, p.tickSpacing, pos.pick?.width ?? 0.01)
+      let ethW = BigInt(pos.spareEth ?? '0') + wei
+      let tok = BigInt(pos.spareTokens)
+      for (const n of pos.nfts) {
+        if (n.filledAt !== undefined) continue
+        const [a0, a1] = amountsFor(sl.sqrtP, n.tickLower, n.tickUpper, BigInt(n.liquidity))
+        ethW += a0
+        tok += a1
+      }
+      const px = p.price
+      const [b0, b1] = amountsFor(sl.sqrtP, lo, hi, 10n ** 18n)
+      const frac = (units(b1, p.decimals) * px) / (units(b1, p.decimals) * px + eth(b0))
+      const haveTok = units(tok, p.decimals) * px
+      const wantTok = frac * (eth(ethW) + haveTok)
+      let swap: Record<string, unknown> = { none: 'the mix is already right' }
+      if (wantTok > haveTok * 1.002) {
+        const inWei = toWei(wantTok - haveTok)
+        const got = await quoteExactIn(key(p), true, inWei).catch(() => undefined)
+        swap = { buys: p.symbol, with: { [NET.native]: eth(inWei), usd: eth(inWei) * E() }, quotedOut: got !== undefined ? units(got, p.decimals) : null, costUsd: got !== undefined ? (eth(inWei) - units(got, p.decimals) * px) * E() : null }
+      } else if (haveTok > wantTok * 1.002) {
+        const sell = (tok * BigInt(Math.round(((haveTok - wantTok) / haveTok) * 1e6))) / 1_000_000n
+        const got = await quoteExactIn(key(p), false, sell).catch(() => undefined)
+        swap = { sells: p.symbol, amount: units(sell, p.decimals), usd: units(sell, p.decimals) * px * E(), quotedOut: got !== undefined ? eth(got) : null, costUsd: got !== undefined ? (units(sell, p.decimals) * px - eth(got)) * E() : null }
+      }
+      const gasUsd = eth(RECENTRE_GAS * (await pub.getGasPrice())) * E()
+      return {
+        refused, position: pos.id, pair: pos.pick?.pair ?? null,
+        adds: { [NET.native]: coins, usd: coins * E() }, free,
+        depositedAfterUsd: pos.depositedUsd + coins * E(), depositedNowUsd: pos.depositedUsd,
+        recentre: {
+          width: pos.pick?.label ?? null, priceUsd: px * E(),
+          range: { lowUsd: priceFromTick(hi, p.decimals) * E(), highUsd: priceFromTick(lo, p.decimals) * E(), ticks: [lo, hi] },
+          puts: { [NET.native]: eth(ethW), [p.symbol]: units(tok, p.decimals), usd: (eth(ethW) + haveTok) * E() },
+          swap, gasUsd, note: 'gas is an estimate; the swap cost is the pool fee and price impact from the quote',
+        },
+        before: snap(pos, p),
+        note: refused ? `It would be refused: ${refused}.` : 'Add "send": true to add it and re-centre now (an owner action: ADMIN_OWNER_ACTIONS=on).',
+      }
+    }
+    if (refused) throw new Error(refused)
+    const before = snap(pos, p)
+    const n0 = pos.txs.length
+    const books2 = addToPick(pos, wei, E())
+    // the capital the owners held for it is used
+    if (st.capitalHolds?.length) {
+      const left = useHolds(st.capitalHolds, wei, E())
+      st.capitalHolds = left.length ? left : undefined
+    }
+    const text = `Owner added ${coins.toFixed(6)} ${NET.native} (${usd(coins * E())}); it goes into the range now.`
+    pos.events.push({ t, kind: 'open', text })
+    event({ kind: 'enter', title: `Owner added ${usd(coins * E())} to ${pos.pick!.pair} (Ratchet Pick)`, detail: text, tokenId: p.id, positionId: pos.id }, t)
+    console.log(`[agent] ${pos.id}: ${text}`)
+    try { saveState(st) } catch {}
+    await recentrePick(pos, p, t, undefined, `An owner added ${usd(coins * E())}; the range was re-centred around the price with all of it.`)
+    const sl2 = await slot0(p.id).catch(() => undefined)
+    if (sl2) Object.assign(p, { sqrtP: sl2.sqrtP.toString(), tick: sl2.tick, liquidity: sl2.liquidity.toString(), price: priceFromSqrt(sl2.sqrtP, p.decimals) })
+    const after = snap(pos, p)
+    const recentred = pos.status === 'active' && after.liquidity !== before.liquidity
+    return {
+      ok: recentred, position: pos.id, added: { [NET.native]: coins, usd: coins * E() }, free, books: books2,
+      recentred: recentred ? true : `${pos.status === 'active' ? 'the re-centre did not run; the coin waits beside the range for the next one' : 'the re-centre failed and the pick was left in the native coin'}: ${pos.events.at(-1)?.text ?? ''}`,
+      hashes: pos.txs.slice(n0), before, after,
+    }
+  }
+  // the plan too: it reads the books and the pool, which a tick may be changing
+  return alone(run)
+}
+
 // ---------------------------------------------------------------- admin
 
 export async function adminAction(action: string, args: { amount?: number; id?: string; send?: boolean; tx?: string; requestId?: string; why?: string } = {}) {
@@ -2115,6 +2589,9 @@ export async function adminAction(action: string, args: { amount?: number; id?: 
   if (agent.stopping) throw new Error('the agent is shutting down; try again after the restart')
   const st = s()
   if (action === 'bridgeFees') return bridgeFees(args)
+  if (action === 'bridgeCapital') return bridgeCapital(args as Record<string, unknown>)
+  if (action === 'capitalIncoming') return capitalIncoming(args as Record<string, unknown>)
+  if (action === 'pickAdd') return pickAdd(args as Record<string, unknown>)
   // the automatic burn-all (the hub sends these; the operator can too, with "send": true)
   if (action === 'burnAll') return burnAll(args)
   if (action === 'burnAllSweep') return burnAllSweep(args)

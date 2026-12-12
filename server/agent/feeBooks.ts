@@ -276,9 +276,12 @@ export function transitOnce<T extends { totalUsd: number; bridgingUsd?: number; 
   return { ...tb, bridgingUsd: once.bridgingUsd, refundUsd: once.refundUsd, totalUsd: Math.max(0, (Number(tb.totalUsd) || 0) - less) }
 }
 
+/** Relay's depository, the same contract on Robinhood Chain (4663) and Elysium (99901) (GET /chains:
+ *  protocol.v2.depository), lowercase. The one definition: the fee bridge's deposit logs are read here and
+ *  the capital bridge (relay.ts checkRelayCapitalQuote) approves and deposits to it only. */
+export const RELAY_DEPOSITORY = '0x4cd00e387622c35bddb9b4c962c136462338bc31'
 /** The Relay depository's deposit log (on Elysium, the deposit is a swap to USDC paid into it): who
  *  deposited and the deposit id, which the fill on Robinhood Chain carries as its calldata. */
-export const RELAY_DEPOSITORY = '0x4cd00e387622c35bddb9b4c962c136462338bc31'
 export const RELAY_DEPOSIT_TOPIC = '0x49fed1d0b752ce30eee63c7a81133f3363b532fec5d4d7dd1ccfd005de4555e1'
 export function depositOf(logs: { address: string; topics: readonly string[]; data: string }[]): { depositor: string; token: string; amount: bigint; depositId: string } | undefined {
   for (const l of logs) {

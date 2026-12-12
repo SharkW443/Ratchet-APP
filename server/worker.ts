@@ -1,6 +1,6 @@
 // One agent per chain, run as a child of the web server (server/hub.ts) with CHAIN set.
 // It sends its dashboard state after every tick and runs admin actions it is sent.
-import { addBridgeExpected, adminAction, agent, expectedWei, heldBeside, markBridgesCredited, setBridgesExpected, setBurnParts, setBuybackSources, setCollectForBurn, setOtherEquity, setOtherNfts, setPicks, setPropBooks, setReservedNative, setStableKept, startAgent, stopAgent } from './agent/agent.ts'
+import { addBridgeExpected, adminAction, agent, expectedWei, heldBeside, markBridgesCredited, setBridgesExpected, setBurnParts, setBuybackSources, setCollectForBurn, setNativeHeld, setOtherEquity, setOtherNfts, setPicks, setPropBooks, setReservedNative, setStableKept, stableKept, startAgent, stopAgent } from './agent/agent.ts'
 import { DollarPicks, setReservedStable } from './agent/dollarPicks.ts'
 import type { PickFeed } from './agent/pickFeed.ts'
 import type { PropBook } from './agent/propProfit.ts'
@@ -40,10 +40,15 @@ ownLp.setOthersReserved((token) => taker.reservedOf(token) + dollars.reservedOf(
 setOtherNfts(() => [...dollars.nftIds(), ...ratchetLp.nftIds(), ...ownLp.v4NftIds()])
 setReservedStable(() => taker.reservedStable() + ownLp.reservedStable())
 setReservedNative(() => ownLp.reservedNative())
-// the automatic burn-all: the market making's collect, and the dollars the other books keep (the dollar
-// picks' fees are changed only out of the rest)
+// the automatic burn-all: the market making's collect
 setCollectForBurn((minUsd) => ratchetLp.collectForBurn(minUsd))
-setStableKept(() => taker.reservedStable() + ownLp.reservedStable() + dollars.reservedOf(ADDR.stable))
+// the dollars every other book keeps (the dollar picks' open positions, the pool arbitrage, own liquidity,
+// the $RATCHET market making): the burn-all changes the dollar picks' fees into the native coin only out of
+// the rest, and capital the owners move (bridgeCapital) never takes them (agent.ts stableKept adds the
+// agent's own)
+setStableKept(() => dollars.reservedOf(ADDR.stable) + taker.reservedStable() + ownLp.reservedStable() + ratchetLp.reservedOf(ADDR.stable))
+// the native coin they keep: an addition to a pick (pickAdd) and the bridge of the fee vault never take it
+setNativeHeld(() => taker.reservedOf(ETH) + dollars.reservedOf(ETH) + ratchetLp.reservedOf(ETH))
 // the wallet's wrapped coin and dollars, read every 20 s below, and the dollar picks: new-pool
 // positions are sized on the whole treasury
 let wallet = { wrapped: 0, stable: 0 }
@@ -103,7 +108,8 @@ const burnSources: WaitingSources = {
     const r = ratchetLp.view()?.position
     return r?.status === 'active' ? { owedUsd: r.owedUsd ?? 0, canCollect: ratchetLp.canCollectForBurn() } : null
   },
-  freeStableUsd: () => wallet.stable - Number(taker.reservedStable() + ownLp.reservedStable() + dollars.reservedOf(ADDR.stable)) / 10 ** NET.usd.stableDecimals,
+  // the same reading of what other books keep as the change itself (agent.ts changePicksDue)
+  freeStableUsd: () => wallet.stable - Number(stableKept()) / 10 ** NET.usd.stableDecimals,
 }
 // when a burn-all ends it notes what each part still holds (agent.ts noteBurnAllLeft)
 setBurnParts(() => movableParts(burnSources))

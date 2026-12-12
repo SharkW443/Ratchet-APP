@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { slimPick, toFeed } from './agent/pickFeed.ts'
 import { burnAllHub, burnAllUsdFrom, countedLives } from './burnAllHub.ts'
 import { adminRefusal } from './adminpolicy.ts'
+import { holdVerdict } from './agent/capital.ts'
 import { addProposal, getProposal, markExecuted, syncNonce } from './safe/store.ts'
 import type { SafeProposal } from '../src/lib/safe.ts'
 
@@ -260,6 +261,7 @@ export async function adminAction(action: string, chain?: string, args: Record<s
   const targets = chain ? [workers.get(chain as ChainKey)].filter(Boolean) : [...workers.values()]
   if (!targets.length) throw new Error(`unknown chain ${chain}; running: ${CHAINS.join(', ')}`)
   if (['feesSent', 'feesArrived', 'feesArrivedOverride', 'bridgeFees', 'buybackNow', 'burnAll', 'burnAllSweep', 'creditBridge', 'bridgeRefundBooked', 'bridgeClose', 'bridgeOff', 'bridgeOn'].includes(action) && !chain) throw new Error('name the chain for fee transfers, bridges and buybacks')
+  if (['bridgeCapital', 'capitalIncoming', 'pickAdd'].includes(action) && !chain) throw new Error('name the chain for capital moves (bridgeCapital: robinhood) and additions to a pick (pickAdd)')
   if (action.startsWith('propamm') && action !== 'propammStatus' && !chain) throw new Error('name the chain for prop AMM actions')
   if (action.startsWith('index') && !chain) throw new Error('name the chain for index launchpad actions')
   if (action.startsWith('taker') && action !== 'takerStatus' && !chain) throw new Error('name the chain for pool arbitrage actions')
@@ -273,6 +275,16 @@ export async function adminAction(action: string, chain?: string, args: Record<s
     if (p.executed) throw new Error(`proposal ${p.id} already ran: ${p.executed.tx}`)
     args = { ...args, proposal: p }
   }
+  // HYPE the owners move to Elysium for a pick is held there from before it leaves, so no book on Elysium
+  // spends it before pickAdd puts it in; nothing is sent if Elysium cannot hold it
+  // (one hold per move, under its own key, so letting one go never touches another)
+  const holdIn = action === 'bridgeCapital' && chain === 'robinhood' && args.send === true && String(args.to ?? 'hype') === 'hype'
+  const holdKey = holdIn ? `bridge-${Date.now()}-${++seq}` : ''
+  if (holdIn) {
+    const h = ((await adminAction('capitalIncoming', 'elysium', { usd: args.usd, key: holdKey })) as Obj).elysium as Obj | undefined
+    if (!h || h.error) throw new Error(`the Elysium agent could not hold the incoming HYPE (${String(h?.error ?? 'no answer')}); nothing was sent`)
+    args = { ...args, holdKey }
+  }
   const out: Obj = {}
   for (const w of targets as Worker[]) {
     out[w.chain] = await ask(w, action, args).catch((e: Error) => ({ error: e.message }))
@@ -280,6 +292,7 @@ export async function adminAction(action: string, chain?: string, args: Record<s
     // a bridge an owner sent by hand: Robinhood Chain keeps its ETH aside at once, as for the burn-all's
     if (w.chain !== RATCHET_CHAIN && (action === 'bridgeFees' || action === 'burnAllSweep')) burnAll.pushBridge((out[w.chain] as Obj | undefined)?.bridge)
   }
+  if (holdIn) out.elysiumHold = await settleHold(holdKey, out.robinhood as Obj | undefined)
   return out
 }
 
@@ -288,9 +301,10 @@ function ask(w: Worker, action: string, args: Record<string, unknown>): Promise<
   if (!w.proc) return Promise.reject(new Error('agent is restarting'))
   const id = ++seq
   // exitAll may close several positions, one transaction each; prop AMM actions wait for a tick; a
-  // burn-all collects, sells, changes and buys back one transaction after another
+  // burn-all collects, sells, changes and buys back one transaction after another; an addition to a pick
+  // re-centres it, and a capital move waits up to a minute for Relay's fill
   const long = ['bridgeFees', 'buybackNow', 'burnAll', 'burnAllSweep', 'creditBridge', 'feesArrived', 'feesArrivedOverride', 'bridgeRefundBooked', 'bridgeClose', 'stopAll']
-  const ms = action === 'exitAll' || action === 'exit' ? 15 * 60_000 : long.includes(action) || action.startsWith('propamm') || action.startsWith('index') || action.startsWith('ownLp') ? 6 * 60_000 : 60_000
+  const ms = action === 'exitAll' || action === 'exit' || action === 'pickAdd' ? 15 * 60_000 : action === 'bridgeCapital' ? 10 * 60_000 : long.includes(action) || action.startsWith('propamm') || action.startsWith('index') || action.startsWith('ownLp') ? 6 * 60_000 : 60_000
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       w.pending.delete(id)
@@ -332,6 +346,25 @@ const burnAll = burnAllHub({
 const OPEN = ['sending', 'sent', 'arrived']
 setInterval(() => void burnAll.shareBridges().catch((e: Error) => console.error('[burn-all] sharing the bridges:', e.message)), 60_000).unref()
 setInterval(() => void burnAll.tick().catch((e: Error) => console.error('[burn-all]', e.message)), 60_000).unref()
+
+/** After bridgeCapital: lets the HYPE held on Elysium for the move go, names it by Relay's request id, or
+ *  keeps it as it is (capital.ts holdVerdict). */
+async function settleHold(key: string, r: Obj | undefined): Promise<Obj> {
+  const v = holdVerdict(r)
+  const args = v.release ? { key, cancel: true } : v.requestId ? { key, requestId: v.requestId } : undefined
+  if (!args) {
+    console.error(`[hub] bridgeCapital: unclear whether anything was sent; the HYPE held on Elysium (${key}) stays until an owner lets it go`)
+    return { key, kept: true, note: `unclear whether anything was sent: the hold stays; check with bridgeCapital {"check": true}, then capitalIncoming {"release": true, "key": "${key}"} on elysium if nothing went` }
+  }
+  try {
+    const h = ((await adminAction('capitalIncoming', 'elysium', args)) as Obj).elysium as Obj | undefined
+    if (h?.error) throw new Error(String(h.error))
+    return { key, kept: !v.release, requestId: v.requestId ?? null }
+  } catch (e) {
+    console.error(`[hub] bridgeCapital: could not ${v.release ? 'let go of' : 'name'} the HYPE held on Elysium (${key}): ${(e as Error).message}`)
+    return { key, kept: true, error: (e as Error).message }
+  }
+}
 
 /** Multisig bookkeeping on an agent's answer: a new proposal is stored (and gets its id and turn),
  *  a sent safeExec marks its proposal as run, and a status moves the multisig's turn on. */

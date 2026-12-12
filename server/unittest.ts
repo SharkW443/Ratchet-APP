@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { checkGates, POLICY, scoreFactors, sizePct, totalScore, type Gates, type Signals } from '../src/lib/policy.ts'
 import { adminRefusal, OWNER_ACTIONS, ownerActionsOn } from './adminpolicy.ts'
-import { capacityFor, exitReason, plannedSizeUsd, type ExitIn } from './agent/rules.ts'
+import { capacityFor, exitDecision, exitReason, pickStep, plannedSizeUsd, rangeStep, type ExitIn } from './agent/rules.ts'
 import { sizeForImpact } from './agent/trader.ts'
 import { clientIp } from './clientip.ts'
 import { parseIndexKey } from '../src/lib/indexKey.ts'
@@ -19,10 +19,10 @@ import { profitDue } from './agent/propProfit.ts'
 import { burnTxAfter, collectedUsd, entryCostNow, feeRoom, feeWeiToSet, givenWeiOf, holdOf, newFees, oldCollect, refundOf, splitBurns, swapCost, toBurn } from './agent/feeBooks.ts'
 import { mintTook } from './agent/trader.ts'
 import { assign, buildTrades, replayBook, verdictOf, type BookOpts, type PairView, type PoolTape, type Ref, type SpreadResult, type Trade } from './pools/propscout.ts'
-import { DOLLAR, dollarExitReason, dollarWanted, funding, recentreDue, tokenShare, tokenUsd } from './agent/dollarRules.ts'
+import { DOLLAR, allowMatches, dollarExitReason, dollarStep, dollarWanted, funding, migrateClosed, ownerBlocked, recentreDue, tokenShare, tokenUsd } from './agent/dollarRules.ts'
 import { slimPick, toDollarFeed, toFeed, type DollarFeed } from './agent/pickFeed.ts'
 import { pickTicks } from './agent/trader.ts'
-import { bookFunding, planTrade, swapOut, watchVerdict } from './propamm/takerRules.ts'
+import { bookFunding, lossHalt, planTrade, STOP_REALERT_MS, stopAlertDue, swapOut, watchVerdict } from './propamm/takerRules.ts'
 import { checkRelayQuote, TREASURIES } from './agent/relay.ts'
 import { RATCHET_POOL, reviewedPool } from '../src/lib/reviewedPools.ts'
 import { basePrice, priceChange, toCandles } from './pools/candles.ts'
@@ -33,6 +33,7 @@ import { sqrtPriceX96Of } from './ownlp/venues.ts'
 import { perDay, run as replayRun } from './pools/strategy.ts'
 import { outOfRangeSince } from './pools/fleet.ts'
 import { burnedSince, burnSplit, pickPrincipal, rlpPrincipal, rlpVsHold, toBurnOnChain, yearlyFeeRate } from '../src/lib/figures.ts'
+import { postWebhook, recentAlerts, sendStopAlert, stopAlertBody, stopsOffProblem, STOP_ALERT_TIMEOUT_MS } from './alerts.ts'
 
 let passed = 0
 let failed = 0
@@ -136,6 +137,32 @@ function check(label: string, ok: boolean, detail = '') {
   check('a dollar pick qualifies like the agent\'s picks: provide, high confidence, a range, a positive score', dollarWanted(feed({})) && !dollarWanted(feed({ confidence: 'medium' })) && !dollarWanted(feed({ spec: { ...spec(null), width: null } })) && !dollarWanted(feed({ score: 0 })) && !dollarWanted(feed({ verdict: 'thin' })))
   check('exit: the pick turns to avoid', /no longer beats holding/.test(dollarExitReason({ worthUsd: 100, depositUsd: 100, feed: feed({ verdict: 'avoid' }) }) ?? ''))
   check('exit: 10% under the dollars put in, and not before', /Stop loss/.test(dollarExitReason({ worthUsd: 89, depositUsd: 100 }) ?? '') && dollarExitReason({ worthUsd: 91, depositUsd: 100, feed: feed({}) }) === null)
+
+  // a round's order: the exits before a re-centre, so a re-centre that keeps failing never hides the stop
+  const step = (o: Partial<Parameters<typeof dollarStep>[0]>) => dollarStep({ worthUsd: 100, depositUsd: 100, recentreDue: false, paused: false, ...o })
+  const st1 = step({ worthUsd: 89, recentreDue: true })
+  check('dollar round: past the stop loss and due a re-centre, it exits (a stop) and does not re-centre', st1?.act === 'exit' && st1.stop && /Stop loss/.test(st1.why))
+  const st2 = step({ exitAsked: 'An owner closed it.', worthUsd: 50, recentreDue: true })
+  check('dollar round: an owner\'s close comes first, and is not a stop', st2?.act === 'exit' && st2.owner && !st2.stop)
+  const st3 = step({ feed: feed({ verdict: 'avoid' }), recentreDue: true })
+  check('dollar round: the pick turning to avoid exits without a stop alert', st3?.act === 'exit' && !st3.stop)
+  check('dollar round: within the stop, a re-centre that is due runs (not while paused)', step({ recentreDue: true })?.act === 'recentre' && step({ recentreDue: true, paused: true }) === null && step({}) === null)
+  check('dollar round: paused, the stop still exits', step({ worthUsd: 80, recentreDue: true, paused: true })?.act === 'exit')
+
+  // an owner's close shuts the pair, in every pool of it
+  const SPY = '0x117cc2133c37b721f49de2a7a74833232b3b4c0c'
+  const POOL_A = '0x' + 'aa'.repeat(32)
+  const POOL_B = '0xe592' + '00'.repeat(28) + 'f907'
+  const QQQ = '0x' + '22'.repeat(20)
+  const closed = { [SPY]: { pair: 'SPY/USDG', at: 1 } }
+  check('owner close: every pool of the closed pair stays shut', ownerBlocked({ poolId: POOL_A, token: SPY }, closed) && ownerBlocked({ poolId: POOL_B, token: SPY.toUpperCase().replace('0X', '0x') }, closed))
+  check('owner close: other pairs still open', !ownerBlocked({ poolId: '0x' + 'cc'.repeat(32), token: QQQ }, closed) && !ownerBlocked({ poolId: POOL_B, token: SPY }, {}))
+  const known = [{ poolId: POOL_A, token: SPY, pair: 'SPY/USDG' }]
+  const mg = migrateClosed({ [POOL_A]: 5 }, undefined, known)
+  check('an old book\'s closed pool id becomes its pair\'s block: the other SPY/USDG pool is shut too', !!mg.pairs[SPY] && mg.pairs[SPY].pair === 'SPY/USDG' && !Object.keys(mg.legacy).length && ownerBlocked({ poolId: POOL_B, token: SPY }, mg.pairs, mg.legacy))
+  const mg2 = migrateClosed({ [POOL_B.toUpperCase().replace('0X', '0x')]: 7 }, undefined, known)
+  check('...an old pool id whose pair is not known yet still shuts its own pool', !Object.keys(mg2.pairs).length && ownerBlocked({ poolId: POOL_B, token: QQQ }, mg2.pairs, mg2.legacy) && !ownerBlocked({ poolId: POOL_A, token: QQQ }, mg2.pairs, mg2.legacy))
+  check('dollarAllow opens the pair again by its name (any case), its token or any pool of it', allowMatches('spy/usdg', closed, known)[0] === SPY && allowMatches(SPY, closed, known)[0] === SPY && allowMatches(POOL_A, closed, known)[0] === SPY && allowMatches('QQQ/USDG', closed, known).length === 0 && allowMatches('', closed, known).length === 0)
 
   // the pool finder's pick, as the site serves it
   const tokenInfo = (address: string, symbol: string, decimals: number) => ({ address, symbol, name: symbol, decimals, usd: 1 })
@@ -250,6 +277,9 @@ check('at the position count limit: nothing', capacityFor({ ...cap, openPosition
   check('taker watch: more reverts than fills stay in watch', !watchVerdict(rec({ reverts: 9 }), at(120), 60, 5).live)
   check('taker watch: no profit after gas stays in watch', !watchVerdict(rec({ netUsd: -0.01 }), at(120), 60, 5).live)
   check('taker book: its capital, within the free coin, at least $10', bookFunding(60, 97) === 60 && bookFunding(60, 40) === 40 && bookFunding(60, 9) === null)
+  check('taker stop: halts past its loss limit, not at it', lossHalt(-1.51, 1.5) === 'down $1.51 against holding, over the $1.50 limit' && lossHalt(-1.5, 1.5) === null && lossHalt(2, 1.5) === null)
+  const tH = 36_000_000
+  check('taker stop: alerts once a halt, and a new halt within the hour stays quiet', stopAlertDue({ stopped: true, alerted: false, lastAlertAt: 0 }, tH) && !stopAlertDue({ stopped: true, alerted: true, lastAlertAt: 0 }, tH) && !stopAlertDue({ stopped: true, alerted: false, lastAlertAt: tH - STOP_REALERT_MS + 1 }, tH) && !stopAlertDue({ stopped: false, alerted: false, lastAlertAt: 0 }, tH))
 }
 
 // ---------------------------------------------------------------- exits
@@ -267,6 +297,27 @@ check('a low score in the first 6h does not close it', exitReason({ ...healthy, 
 check('24h volume under the floor after a day: out', /24h volume/.test(exitReason({ ...healthy, volume24hUsd: POLICY.minVolume24h - 1 }, T) ?? ''))
 check('fee yield under the floor after two days: out', /Fee yield/.test(exitReason({ ...healthy, openedAt: T - 3 * 24 * H, feesUsd: 0.1 }, T) ?? ''))
 check('fee yield is not judged in the first two days', exitReason({ ...healthy, feesUsd: 0 }, T) === null)
+check('stop rules are marked as stops (they alert the owners): rug signals and the stop loss', !!exitDecision({ ...healthy, rugged: true }, T)?.stop && !!exitDecision({ ...healthy, priceEth: 1 - POLICY.rugDropPct / 100 }, T)?.stop && !!exitDecision({ ...healthy, worthUsd: 1 }, T)?.stop)
+check('...the score, volume and fee-yield exits are not', exitDecision({ ...healthy, score: POLICY.exitScore - 1 }, T)?.stop === false && exitDecision({ ...healthy, volume24hUsd: 0 }, T)?.stop === false && exitDecision({ ...healthy, openedAt: T - 3 * 24 * H, feesUsd: 0.1 }, T)?.stop === false)
+{
+  // the HYPE/KNTQ pick: out when worth under half of what went in, even with a re-centre due every tick
+  const pick = (o: Partial<Parameters<typeof pickStep>[0]>) => pickStep({ avoid: false, worthUsd: 100, depositedUsd: 100, outForMs: null, rebalanceAfterSec: 900, paused: false, ...o })
+  const due = { outForMs: 3 * H }
+  const p1 = pick({ ...due, worthUsd: 100 * (1 - POLICY.stopLossPct / 100) - 1 })
+  check(`pick: worth under ${100 - POLICY.stopLossPct}% of the deposit with a re-centre due: it exits (a stop), the re-centre never runs`, p1?.act === 'exit' && p1.stop && /Stop loss/.test(p1.why))
+  check('pick: just above the stop, out of range past its rule: it re-centres', pick({ ...due, worthUsd: 100 * (1 - POLICY.stopLossPct / 100) + 1 })?.act === 'recentre')
+  check('pick: a re-centre that failed is due again next tick, and the stop is still checked first', pick({ ...due, outForMs: 30 * H, worthUsd: 40 })?.act === 'exit' && pick({ ...due, outForMs: 30 * H })?.act === 'recentre')
+  check('pick: the replay turning to avoid exits, not as a stop', pick({ avoid: true, ...due })?.act === 'exit' && pick({ avoid: true })!.act === 'exit' && (pick({ avoid: true }) as { stop: boolean }).stop === false)
+  check('pick: paused, no re-centre, but the stop still runs', pick({ ...due, paused: true }) === null && pick({ ...due, paused: true, worthUsd: 10 })?.act === 'exit')
+  check('pick: in range or no rule: nothing', pick({}) === null && pick({ ...due, rebalanceAfterSec: null }) === null && pick({ outForMs: 60_000 }) === null)
+  // a two-sided range in a new pool: the rules' exits first, then its moves
+  const stopEx = exitDecision({ ...healthy, worthUsd: 1 }, T)
+  const r1 = rangeStep({ exit: stopEx, above: true, below: false, outForMs: 10 * H, paused: false })
+  check('range: past the stop and above the range long enough to re-centre: it exits', r1?.act === 'exit' && r1.stop)
+  check('range: above the range past the wait, no exit due: re-centre (not while paused)', rangeStep({ exit: null, above: true, below: false, outForMs: POLICY.rebalanceAfterMinutes * 60_000, paused: false })?.act === 'recentre' && rangeStep({ exit: null, above: true, below: false, outForMs: 10 * H * 24, paused: true }) === null)
+  const below = rangeStep({ exit: null, above: false, below: true, outForMs: POLICY.belowRangeExitHours * H, paused: true })
+  check('range: below it for the full wait: exits as a stop, paused or not', below?.act === 'exit' && below.stop && rangeStep({ exit: null, above: false, below: true, outForMs: POLICY.belowRangeExitHours * H - 1, paused: false }) === null)
+}
 
 // ---------------------------------------------------------------- buyback size
 
@@ -662,6 +713,46 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
   check('yearly fee rate: fees over dollar-years', near(rate, 1.2424 / (21.909 * ((now - kntq.openedAt) / (365 * 86_400_000))), 1e-9) && rate > 10 && rate < 11, String(rate))
   check('yearly fee rate: a just-opened position does not divide by zero', Number.isFinite(yearlyFeeRate([{ feesUsd: 0, depositUsd: 10, openedAt: now }], now)) && yearlyFeeRate([], now) === 0)
   check('yearly fee rate: a new position weighs only its hours', yearlyFeeRate([kntq, { feesUsd: 0, depositUsd: 100, openedAt: now - 3_600_000 }], now) < rate)
+}
+
+// ---------------------------------------------------------------- alerts (server/alerts.ts)
+{
+  const body = stopAlertBody({ title: 'Stop loss closed the SPY/USDG dollar pick', detail: 'Stop loss: worth $80.00 against $100.00 put in.', chain: 'robinhood', tx: '0xabc', explorer: 'https://explorer.example' })
+  check('stop alert: the webhook gets {title, detail, chain, tx}, and the one line Slack and Discord show', body.title.startsWith('Stop loss') && body.detail.startsWith('Stop loss: worth') && body.chain === 'robinhood' && body.tx === '0xabc' && body.text === body.content && body.text.includes('robinhood') && body.text.includes('https://explorer.example/tx/0xabc'))
+  check('stop alert: no transaction is null, not missing', stopAlertBody({ title: 'a', detail: 'b', chain: 'elysium' }).tx === null)
+  const now = Date.UTC(2026, 11, 12)
+  const evs = [{ t: now - 25 * H, kind: 'alert' }, { t: now - 2 * H, kind: 'alert' }, { t: now - H, kind: 'exit' }, { t: now - 60_000, kind: 'alert' }]
+  const recent = recentAlerts(evs, now)
+  check('health lists the stop alerts of the last 24 hours, newest first', recent.length === 2 && recent[0].t === now - 60_000 && recent.every((e) => e.kind === 'alert'))
+  const held = [{ label: 'HYPE/KNTQ (p12)', usd: 120 }, { label: 'SPY/USDG dollar pick (d3)', usd: 150.5 }]
+  const off = stopsOffProblem({ agentModeLive: false, liveBlocked: null, isLive: false, held })
+  check('stops off: AGENT_MODE not live with live positions is a problem naming the setting and every position', !!off && off.includes('AGENT_MODE') && off.includes('HYPE/KNTQ (p12), $120.00') && off.includes('SPY/USDG dollar pick (d3), $150.50') && off.includes('2 live positions'), off ?? '')
+  const refused = stopsOffProblem({ agentModeLive: true, liveBlocked: 'the RPC is on chain 1', isLive: false, held: held.slice(0, 1) })
+  check('stops off: live mode refused names the reason', !!refused && refused.includes('live mode is refused (the RPC is on chain 1)') && refused.includes('1 live position has'))
+  check('stops off: nothing to report while live, or with no live position', stopsOffProblem({ agentModeLive: true, liveBlocked: null, isLive: true, held }) === null && stopsOffProblem({ agentModeLive: false, liveBlocked: null, isLive: false, held: [] }) === null)
+
+  // the webhook: fire and forget, never throws, gives up after its timeout
+  let posted: { url: string; body: Record<string, unknown> } | null = null
+  const okFetch = (async (url: string, init: RequestInit) => {
+    posted = { url, body: JSON.parse(String(init.body)) }
+    return new Response('ok')
+  }) as unknown as typeof fetch
+  const t0 = Date.now()
+  sendStopAlert({ title: 'Stop: exited KNTQ', detail: 'Stop loss: worth $40 against $100 put in.', chain: 'elysium', tx: '0x1' }, 'https://hooks.example/x', okFetch)
+  const returnedIn = Date.now() - t0
+  await new Promise((r) => setTimeout(r, 20))
+  const got = posted as { url: string; body: Record<string, unknown> } | null
+  check('stop alert: posted to ALERT_WEBHOOK_URL with title, detail, chain and tx, without the caller waiting', returnedIn < 20 && !!got && got.url === 'https://hooks.example/x' && got.body.title === 'Stop: exited KNTQ' && got.body.chain === 'elysium' && got.body.tx === '0x1' && typeof got.body.detail === 'string')
+  const hang = ((_: string, init: RequestInit) => new Promise((_r, reject) => init.signal?.addEventListener('abort', () => reject(new Error('aborted'))))) as unknown as typeof fetch
+  const t1 = Date.now()
+  // AbortSignal.timeout's timer does not hold the process open (a real request's socket does)
+  const keep = setTimeout(() => {}, 5_000)
+  const slow = await postWebhook({ x: 1 }, 50, 'https://hooks.example/slow', hang)
+  clearTimeout(keep)
+  check('a webhook that never answers is given up on at the timeout, without throwing', slow === false && Date.now() - t1 < 1_000 && STOP_ALERT_TIMEOUT_MS === 5_000)
+  const down = await postWebhook({ x: 1 }, 50, 'https://hooks.example/down', (async () => { throw new Error('ECONNREFUSED') }) as unknown as typeof fetch)
+  check('a webhook that is down is logged, never thrown', down === false)
+  check('no webhook set: nothing is sent', (await postWebhook({ x: 1 }, 50, '')) === false)
 }
 
 // ---------------------------------------------------------------- admin lockout, on a real server

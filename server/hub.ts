@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { slimPick, toFeed } from './agent/pickFeed.ts'
 import { adminRefusal } from './adminpolicy.ts'
 import { addProposal, getProposal, markExecuted, syncNonce } from './safe/store.ts'
+import { ALERT_KEEP_MS, ALERT_URL, postWebhook } from './alerts.ts'
 import type { SafeProposal } from '../src/lib/safe.ts'
 
 type Obj = Record<string, any>
@@ -337,9 +338,21 @@ export function health() {
       propamm: (workers.get(c)?.propamm?.error as string | null | undefined) ?? null,
       ownLp: ((workers.get(c)?.propamm?.ownLp as Obj | null | undefined)?.reason as string | undefined) ?? null,
       ratchetLp: ((workers.get(c)?.propamm?.ratchetLp as Obj | null | undefined)?.error as string | undefined) ?? null,
+      stopsOff: (live?.stopsOff as string | null | undefined) ?? null,
     }
   })
-  return { ok: chains.every((c) => Date.now() - lastTick(c.lastTickAt) < STALE_MS), problems: [...problems().values()], chains, build }
+  return { ok: chains.every((c) => Date.now() - lastTick(c.lastTickAt) < STALE_MS), problems: [...problems().values()], alerts: alerts(), chains, build }
+}
+
+/** Every exit a stop rule took in the last 24 hours, on every chain, newest first (each was posted to
+ *  the webhook when it happened: server/alerts.ts). */
+function alerts() {
+  const out: { chain: ChainKey; t: number; title: string; detail: string; tx: string | null }[] = []
+  for (const c of CHAINS) {
+    for (const a of (workers.get(c)?.world?.live?.alerts ?? []) as { t: number; title: string; detail: string; tx?: string | null }[])
+      if (Date.now() - a.t < ALERT_KEEP_MS) out.push({ chain: c, t: a.t, title: a.title, detail: a.detail, tx: a.tx ?? null })
+  }
+  return out.sort((a, b) => b.t - a.t)
 }
 
 // ---------------------------------------------------------------- alerts
@@ -365,6 +378,8 @@ function problems() {
     for (const u of (live.unsettled ?? []) as { hash: string; label: string; at: number }[])
       out.set(`${c}:unsettled:${u.hash}`, `${c}: ${u.label} (${u.hash}) has no receipt after ${Math.round((Date.now() - u.at) / 60_000)} min; the agent sends nothing until it settles`)
     if (live.reconcile) out.set(`${c}:reconcile`, `${c}: ${live.reconcile}`)
+    // live positions with no stop running (the agent is not live): reported at once
+    if (live.stopsOff) out.set(`${c}:stopsoff`, `${c}: ${live.stopsOff}`)
     if (w?.propamm?.error) out.set(`${c}:propamm`, `${c}: prop AMM error: ${w.propamm.error}`)
     const own = w?.propamm?.ownLp as Obj | null | undefined
     if (own?.error) out.set(`${c}:ownlp`, `${c}: agent-managed own liquidity error: ${own.error}`)
@@ -384,22 +399,15 @@ function problems() {
   return out
 }
 
-const ALERT_URL = process.env.ALERT_WEBHOOK_URL || ''
 /** Problems seen, with how many checks in a row they have lasted and whether they were reported. */
 const seen = new Map<string, { text: string; checks: number; sent: boolean }>()
 const LASTING = 3
-const instant = (k: string) => k.endsWith(':stale') || k.endsWith(':blocked') || k.endsWith(':nostate')
+const instant = (k: string) => k.endsWith(':stale') || k.endsWith(':blocked') || k.endsWith(':nostate') || k.endsWith(':stopsoff')
 
 async function postAlert(text: string) {
   console.log(`[alert] ${text}`)
-  if (!ALERT_URL) return
-  try {
-    // Slack reads `text`, Discord reads `content`.
-    const r = await fetch(ALERT_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, content: text }), signal: AbortSignal.timeout(10_000) })
-    if (!r.ok) console.error(`[alert] the webhook answered ${r.status}`)
-  } catch (e) {
-    console.error('[alert] could not reach the webhook:', (e as Error).message)
-  }
+  // Slack reads `text`, Discord reads `content`.
+  await postWebhook({ text, content: text }, 10_000)
 }
 
 /** Once a minute: report problems that appear and last, and say when each one clears. */
@@ -438,7 +446,7 @@ function greetWebhook() {
     console.error('[alert] could not record the webhook:', (e as Error).message)
     return
   }
-  void postAlert('Ratchet ✅ Alerts are connected. This channel gets a message when an agent stops, errors or refuses live mode, and another when it clears.')
+  void postAlert('Ratchet ✅ Alerts are connected. This channel gets a message when an agent stops, errors or refuses live mode, and another when it clears; and one at once whenever a stop rule takes a position out.')
 }
 greetWebhook()
 

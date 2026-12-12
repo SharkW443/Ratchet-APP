@@ -11,10 +11,11 @@ import { dollarPickRows, ratchetLpView, type EventKind } from '../lib/world'
 import { TOKEN } from '../lib/config'
 
 const FILTERS: { key: string; label: string; kinds: EventKind[] | null }[] = [
-  { key: 'all', label: 'All decisions', kinds: ['enter', 'create', 'launch', 'fill', 'rebalance', 'exit', 'buyback'] },
+  { key: 'all', label: 'All decisions', kinds: ['enter', 'create', 'launch', 'fill', 'rebalance', 'exit', 'alert', 'buyback'] },
   { key: 'entries', label: 'Entries', kinds: ['enter', 'create', 'launch'] },
   { key: 'profits', label: 'Profit taking', kinds: ['fill'] },
-  { key: 'exits', label: 'Exits & re-centring', kinds: ['exit', 'rebalance'] },
+  { key: 'exits', label: 'Exits & re-centring', kinds: ['exit', 'alert', 'rebalance'] },
+  { key: 'stops', label: 'Stops', kinds: ['alert'] },
   { key: 'burns', label: 'Burns', kinds: ['buyback'] },
   { key: 'rejections', label: 'Passed on', kinds: ['reject'] },
   { key: 'everything', label: 'Everything', kinds: null },

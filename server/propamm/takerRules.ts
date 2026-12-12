@@ -79,3 +79,17 @@ export function bookFunding(capitalUsd: number, freeNativeUsd: number) {
   const use = Math.min(capitalUsd, freeNativeUsd)
   return use >= 10 ? use : null
 }
+
+/** The pool arbitrage's stop: down more than `maxLossUsd` against holding its starting coins halts
+ *  its trading (and alerts the owners once). Null while within the limit. */
+export function lossHalt(pnlUsd: number, maxLossUsd: number): string | null {
+  if (!(pnlUsd < -maxLossUsd)) return null
+  return `down $${(-pnlUsd).toFixed(2)} against holding, over the $${maxLossUsd.toFixed(2)} limit`
+}
+
+/** A stop's alert goes out when the stop first halts the trading, and again only after an hour, so a
+ *  book that hovers at its limit does not send one a second. */
+export const STOP_REALERT_MS = 3_600_000
+export function stopAlertDue(x: { stopped: boolean; alerted: boolean; lastAlertAt: number }, now: number) {
+  return x.stopped && !x.alerted && now - x.lastAlertAt >= STOP_REALERT_MS
+}

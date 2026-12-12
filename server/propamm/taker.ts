@@ -24,7 +24,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { decodeEventLog, encodeAbiParameters, encodeFunctionData, encodePacked, keccak256, maxUint256, parseAbi, toHex, type Address, type Hex } from 'viem'
-import { agent, otherNativeReserved } from '../agent/agent.ts'
+import { agent, otherNativeReserved, stopAlert } from '../agent/agent.ts'
 import { ADDR, ETH, NET, chainDef, erc20Abi, permit2Abi, pub, routerAbi, treasury, wallet } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
 import { slot0, type Tx } from '../agent/v4.ts'
@@ -33,7 +33,7 @@ import { PROP } from './config.ts'
 import { FairFeed } from './feed.ts'
 import { hookAbi } from './hook.ts'
 import type { PropAmm } from './quoter.ts'
-import { bookFunding, planTrade, swapOut, watchVerdict, type TradePlan } from './takerRules.ts'
+import { bookFunding, lossHalt, planTrade, stopAlertDue, swapOut, watchVerdict, type TradePlan } from './takerRules.ts'
 
 const factoryAbi = parseAbi(['function getPool(address, address, uint24) view returns (address)'])
 const poolAbi = parseAbi([
@@ -157,6 +157,9 @@ export class Taker {
   private trading = false
   private pauseUntil = 0
   private revertsInRow = 0
+  /** The loss limit (its stop) halts the trading: alerted once a halt, at most once an hour. */
+  private stopAlerted = false
+  private stopAlertAt = 0
   private maxFee = 0n
   private gasUsd = 0.005
   private last?: { mid: number; fair: number; dev: number; at: number }
@@ -450,7 +453,8 @@ export class Taker {
       const dev = mid / fair - 1
       this.last = { mid, fair, dev, at: now }
       const why = this.haltReason(dev, fair)
-      if (why) return this.halt(why)
+      if (why) return this.halt(why.why, why.stop)
+      this.stopAlerted = false
       if (this.status !== 'watching') console.log(`[taker] watching${this.mode === 'watch' ? ' (no trades sent)' : ''}`)
       this.status = 'watching'
       this.reason = this.mode === 'watch' ? this.watchReason() : ''
@@ -475,21 +479,29 @@ export class Taker {
     return `watch only, nothing sent: ${v.live ? (this.auto ? 'passed; going live' : 'passed; an owner keeps it in watch') : v.why}`
   }
 
-  private haltReason(dev: number, fair: number) {
-    if (Math.abs(dev) > 0.03) return `the pool is ${(dev * 100).toFixed(1)}% from Binance; waiting for them to agree`
-    if (this.mode === 'watch') return ''
-    if (Date.now() < this.pauseUntil) return `${this.book.reverts} trades reverted; paused until ${new Date(this.pauseUntil).toISOString().slice(11, 16)} UTC`
-    const pnl = this.pnl(fair)
-    if (pnl < -PROP.takerMaxLossUsd) return `down ${usd(-pnl)} against holding, over the ${usd(PROP.takerMaxLossUsd)} limit`
+  /** Why it trades nothing now, and whether that is its stop (the loss limit), or null. */
+  private haltReason(dev: number, fair: number): { why: string; stop: boolean } | null {
+    if (Math.abs(dev) > 0.03) return { why: `the pool is ${(dev * 100).toFixed(1)}% from Binance; waiting for them to agree`, stop: false }
+    if (this.mode === 'watch') return null
+    if (Date.now() < this.pauseUntil) return { why: `${this.book.reverts} trades reverted; paused until ${new Date(this.pauseUntil).toISOString().slice(11, 16)} UTC`, stop: false }
+    const loss = lossHalt(this.pnl(fair), PROP.takerMaxLossUsd)
+    if (loss) return { why: loss, stop: true }
     const h = this.held()
-    if (h.native * fair + h.stable < 1) return this.allocated ? 'its book holds nothing' : 'no wrapped coin or stablecoin in the treasury'
-    return ''
+    if (h.native * fair + h.stable < 1) return { why: this.allocated ? 'its book holds nothing' : 'no wrapped coin or stablecoin in the treasury', stop: false }
+    return null
   }
 
-  private halt(why: string) {
+  private halt(why: string, stop = false) {
     if (this.status !== 'halted' || this.reason !== why) console.log(`[taker] halted: ${why}`)
     this.status = 'halted'
     this.reason = why
+    if (!stop) return
+    // its stop: the owners hear of it once per halt (at most once an hour); it sends nothing while past the limit
+    if (stopAlertDue({ stopped: true, alerted: this.stopAlerted, lastAlertAt: this.stopAlertAt }, Date.now())) {
+      this.stopAlertAt = Date.now()
+      stopAlert({ title: 'Stop: the pool arbitrage halted at its loss limit', detail: `It is ${why}. It sends no trade while past the limit; its coins stay in the treasury. An owner can keep it in watch only (takerWatch) or off (takerOff).` })
+    }
+    this.stopAlerted = true
   }
 
   private plan(side: 'buy' | 'sell', s0: number, L: number, fair: number, fee: number, edge: number, inv: { native: number; stable: number }): TradePlan | null {

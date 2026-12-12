@@ -158,7 +158,9 @@ export interface PickPlan {
 export interface DeadTransfer { t: number; block: string; from: string; amount: number; tx: string; log?: number }
 
 export interface BuybackRec { id: string; t: number; eth: number; usd: number; ratchet: number; price: number; positions: number; tx: string; paper: boolean }
-export interface EventRec { id: string; t: number; kind: 'enter' | 'create' | 'launch' | 'fill' | 'rebalance' | 'exit' | 'buyback' | 'reject'; title: string; detail: string; tokenId?: string; positionId?: string; tx?: string }
+/** `alert`: a stop rule took a position out (or halted the pool arbitrage): also posted to the owners'
+ *  webhook and listed in /api/health for 24 hours (server/alerts.ts). */
+export interface EventRec { id: string; t: number; kind: 'enter' | 'create' | 'launch' | 'fill' | 'rebalance' | 'exit' | 'buyback' | 'reject' | 'alert'; title: string; detail: string; tokenId?: string; positionId?: string; tx?: string }
 
 export interface AgentState {
   version: 1

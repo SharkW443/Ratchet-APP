@@ -86,9 +86,9 @@ export const AGENT_TOOLS = [
   },
   {
     name: 'list_decisions',
-    description: 'The agent decision log, newest first: entries, launch entries, profit taking, re-centring, exits, buybacks and tokens passed on, each with its recorded reasoning.',
+    description: 'The agent decision log, newest first: entries, launch entries, profit taking, re-centring, exits, stops (exits a stop rule took, which alert the owners), buybacks and tokens passed on, each with its recorded reasoning.',
     input_schema: obj({
-      kind: { type: 'string', enum: ['all', 'entries', 'profits', 'exits', 'burns', 'rejections'] },
+      kind: { type: 'string', enum: ['all', 'entries', 'profits', 'exits', 'stops', 'burns', 'rejections'] },
       limit: limit(30),
     }),
     strict: true,

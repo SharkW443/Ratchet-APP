@@ -22,7 +22,10 @@
 // in as fees, so it is set aside even out of the gas reserve, down to a hard floor, and only once.
 //
 // No stop-loss: selling $RATCHET into its own pool on a fall would push it further down. An owner
-// takes the position out with ratchetLpClose, a brake: every coin comes back to the treasury.
+// takes the position out with ratchetLpClose, a brake: every coin comes back to the treasury; an
+// owner's close is taken before a re-centre, so a re-centre that keeps failing never holds it back.
+// PROPAMM_RATCHET_LP_USD=0 stops a new opening only: an open position keeps being looked after
+// (valued, re-centred, its fees collected and burned) and an owner's close still runs.
 // Every transaction is simulated right before it is signed (trader.ts Exec), under the agent's lock.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -36,6 +39,7 @@ import { findRatchetPool } from '../agent/ratchetPool.ts'
 import { Exec, errText, isLive, pickTicks, settleUnsettled } from '../agent/trader.ts'
 import { approvalTxs, burnTx, collectTx, mintTx, quoteExactIn, slot0, swapTx, type PoolKey, type SimCall, type Tx } from '../agent/v4.ts'
 import { PROP } from './config.ts'
+import type { HeldLive } from '../alerts.ts'
 
 const wethAbi = parseAbi(['function deposit() payable', 'function withdraw(uint256)'])
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -169,8 +173,13 @@ export class RatchetLp {
     this.book = this.load()
   }
 
+  /** An open position or a mint waiting to settle: looked after even with new openings off. */
+  private looksAfter() {
+    return !!this.active() || !!this.book.pending
+  }
+
   start(firstAfterMs = 60_000) {
-    if (!this.enabled) {
+    if (!this.enabled && !this.looksAfter()) {
       this.reason = 'off (PROPAMM_RATCHET_LP_USD=0, or not the chain $RATCHET trades on)'
       return
     }
@@ -193,12 +202,13 @@ export class RatchetLp {
 
   /** One round: value the position; close, collect or re-centre what is due; open the first one. */
   async loop() {
-    if (this.running || this.stopped || !this.enabled) return
+    if (this.running || this.stopped || (!this.enabled && !this.looksAfter())) return
     this.running = true
     try {
       if (!isLive()) {
+        // nothing can be sent: the worker reports an open position as having no exit running (/api/health)
         this.status = 'off'
-        this.reason = 'trades real funds only, and the agent is not live'
+        this.reason = `trades real funds only, and the agent is not live${this.active() ? ': the open position cannot be closed until it is' : ''}`
         return
       }
       if (!this.pool) await this.findPool()
@@ -212,10 +222,11 @@ export class RatchetLp {
         if (p.closeAsked) await this.locked(() => this.close(p, p.closeAsked!))
         else if (this.recentreDue(p)) await this.locked(() => this.recentre(p)).then(async () => { if (p.status === 'active') await this.value(p) })
         else if (this.collectDue(p)) await this.locked(() => this.collect(p)).then(async () => { if (p.status === 'active') await this.value(p) })
-      } else if (!this.book.opened && !this.book.pending && Date.now() >= this.retryAt) {
+      } else if (this.enabled && !this.book.opened && !this.book.pending && Date.now() >= this.retryAt) {
         await this.locked(() => this.open(PROP.ratchetLpUsd))
       }
       if (!this.active() && this.book.opened && !this.book.pending) this.reason = 'closed; ratchetLpOpen opens it again'
+      else if (!this.enabled && this.active()) this.reason = 'no new position (PROPAMM_RATCHET_LP_USD=0); the open one is still looked after and an owner can close it (ratchetLpClose)'
       this.error = null
     } catch (e) {
       this.error = errText(e)
@@ -759,6 +770,12 @@ export class RatchetLp {
 
   // ------------------------------------------------------------------ accounting and view
 
+  /** The open position, for the worker's report of positions with no exit running (server/alerts.ts). */
+  heldLive(): HeldLive[] {
+    const p = this.active()
+    return p ? [{ label: `$RATCHET market making (${p.id})`, usd: p.depositUsd }] : []
+  }
+
   /** The position NFT, so the agent's check of the treasury's NFTs counts it. */
   nftIds() {
     const p = this.active()
@@ -807,7 +824,8 @@ export class RatchetLp {
    *  in wei (the agent sets that very ETH aside). The $RATCHET fees are burned directly and are not
    *  counted here. */
   profitBook() {
-    if (!this.enabled || !this.book.positions.length) return null
+    // with new openings off, the fees of the positions it held still go to the burn
+    if (!this.book.positions.length) return null
     const eth = this.book.positions.reduce((s, p) => s + p.feesEthUsd, 0)
     const wei = this.book.positions.reduce((s, p) => s + BigInt(p.feesEthWei ?? (p.feesEthUsd > 0 ? parseEther(p.feesEth.toFixed(18)).toString() : '0')), 0n)
     return { startedAt: this.book.startedAt, realizedUsd: eth, vsHoldUsd: eth, feeWei: wei }

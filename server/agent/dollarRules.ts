@@ -74,7 +74,63 @@ export function recentreDue(p: { spec: PickSpec; rangeAt: number; outSince?: num
 
 /** Why a dollar pick must close now, or null. */
 export function dollarExitReason(x: { worthUsd: number; depositUsd: number; feed?: DollarFeed }) {
-  if (x.feed && x.feed.verdict === 'avoid') return 'The replay of the latest swaps no longer beats holding: left the pick.'
-  if (x.worthUsd < x.depositUsd * (1 - DOLLAR.stopLossPct / 100)) return `Stop loss: worth $${x.worthUsd.toFixed(2)} against $${x.depositUsd.toFixed(2)} put in.`
+  return dollarExit(x)?.why ?? null
+}
+
+/** Why a dollar pick must close now and whether a stop rule closed it (the stop loss), or null. */
+export function dollarExit(x: { worthUsd: number; depositUsd: number; feed?: DollarFeed }): { why: string; stop: boolean } | null {
+  if (x.feed && x.feed.verdict === 'avoid') return { why: 'The replay of the latest swaps no longer beats holding: left the pick.', stop: false }
+  if (x.worthUsd < x.depositUsd * (1 - DOLLAR.stopLossPct / 100)) return { why: `Stop loss: worth $${x.worthUsd.toFixed(2)} against $${x.depositUsd.toFixed(2)} put in.`, stop: true }
   return null
+}
+
+/** What a round does with an open dollar pick. Exits come first (an owner's request, then the rules), so
+ *  a re-centre that keeps failing never keeps a position past its stop loss; a re-centre waits while
+ *  the agent is paused. */
+export function dollarStep(x: { exitAsked?: string; worthUsd: number; depositUsd: number; feed?: DollarFeed; recentreDue: boolean; paused: boolean }): { act: 'exit'; why: string; stop: boolean; owner: boolean } | { act: 'recentre' } | null {
+  if (x.exitAsked) return { act: 'exit', why: x.exitAsked, stop: false, owner: true }
+  const e = dollarExit(x)
+  if (e) return { act: 'exit', ...e, owner: false }
+  if (x.recentreDue && !x.paused) return { act: 'recentre' }
+  return null
+}
+
+// ------------------------------------------------------------------ an owner's close blocks the pair
+
+/** Pairs an owner closed, by the token beside the dollars (lower case): every pool of that pair stays
+ *  shut until an owner allows it again (dollarAllow). */
+export type ClosedPairs = Record<string, { pair: string; at: number }>
+
+/** Books written before a close blocked the whole pair kept the closed pool ids only (`ownerClosed`,
+ *  pool id -> when). A pool id whose pair is known (a position the book held there, or a pick listed
+ *  now) becomes its pair's block; one not known yet stays and keeps blocking its own pool. */
+export function migrateClosed(legacy: Record<string, number> | undefined, pairs: ClosedPairs | undefined, known: { poolId: string; token: string; pair: string }[]): { pairs: ClosedPairs; legacy: Record<string, number> } {
+  const outPairs: ClosedPairs = { ...pairs }
+  const outLegacy: Record<string, number> = {}
+  for (const [pid, at] of Object.entries(legacy ?? {})) {
+    const k = known.find((x) => x.poolId.toLowerCase() === pid.toLowerCase())
+    if (!k) {
+      outLegacy[pid.toLowerCase()] = at
+      continue
+    }
+    const tok = k.token.toLowerCase()
+    outPairs[tok] = { pair: outPairs[tok]?.pair ?? k.pair, at: Math.min(outPairs[tok]?.at ?? at, at) }
+  }
+  return { pairs: outPairs, legacy: outLegacy }
+}
+
+/** Whether an owner's close keeps this pick shut: its pair, in any pool, or its own pool under a book
+ *  written before pairs were blocked. */
+export function ownerBlocked(f: { poolId: string; token: string }, pairs: ClosedPairs | undefined, legacy?: Record<string, number>) {
+  return !!pairs?.[f.token.toLowerCase()] || !!legacy?.[f.poolId.toLowerCase()]
+}
+
+/** The closed pairs an owner's dollarAllow names: the pair ("SPY/USDG", any case), its token's address,
+ *  or the id of any pool of it the book knows. Returns their keys (tokens, lower case). */
+export function allowMatches(id: string, pairs: ClosedPairs | undefined, known: { poolId: string; token: string }[]): string[] {
+  const want = id.trim().toLowerCase()
+  if (!want) return []
+  return Object.entries(pairs ?? {})
+    .filter(([tok, c]) => tok === want || c.pair.toLowerCase() === want || known.some((k) => k.token.toLowerCase() === tok && k.poolId.toLowerCase() === want))
+    .map(([tok]) => tok)
 }

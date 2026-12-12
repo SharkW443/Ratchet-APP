@@ -1,7 +1,7 @@
 // The agent loop: read the chain, score new pools, enter, manage, collect, buy back RATCHET.
 import { BaseError, formatEther, MethodNotFoundRpcError, MethodNotSupportedRpcError, parseAbiItem, parseEther, type Address, type Hex } from 'viem'
 import { checkGates, POLICY, rangeHalfWidth, scoreFactors, sizePct, totalScore, upOnlyTopPct, type Gates, type Signals } from '../../src/lib/policy.ts'
-import { capacityFor, exitReason, plannedSizeUsd } from './rules.ts'
+import { capacityFor, exitDecision, pickStep, plannedSizeUsd, rangeStep } from './rules.ts'
 import { ADDR, DEAD, ETH, erc20Abi, positionManagerAbi, pub, treasury, NET } from './chain.ts'
 import { runChecks, ethBalanceCall } from './checks.ts'
 import { CONFIG } from './config.ts'
@@ -18,6 +18,7 @@ import { feeRoom, feeWeiToSet, givenWeiOf, newFees, refundOf } from './feeBooks.
 import { PROP } from '../propamm/config.ts'
 import { slot0, type PoolKey, simulate } from './v4.ts'
 import { relayQuote, TREASURIES } from './relay.ts'
+import { sendStopAlert } from '../alerts.ts'
 
 const HOUR = 3_600_000
 /** Every amount the agent writes down is in US dollars. */
@@ -56,6 +57,15 @@ function event(e: Omit<EventRec, 'id' | 't'>, t = now()) {
  *  no position id: the site links it by its title. */
 export function logEvent(e: Omit<EventRec, 'id' | 't'>, t = now()) {
   event(e, t)
+}
+
+/** A stop rule took a live position out (the agent's own, a dollar pick, agent-managed own liquidity) or
+ *  halted the pool arbitrage: an `alert` in the decision log, listed in /api/health for 24 hours, and
+ *  posted at once to the owners' webhook (ALERT_WEBHOOK_URL; fire and forget, 5 s at most: the loop
+ *  that took the exit never waits on it). */
+export function stopAlert(a: { title: string; detail: string; tx?: string; positionId?: string; tokenId?: string }, t = now()) {
+  event({ kind: 'alert', ...a }, t)
+  sendStopAlert({ title: a.title, detail: a.detail, chain: CONFIG.chain, tx: a.tx ?? null, explorer: NET.explorer })
 }
 
 function addFeeHour(t: number, usd: number) {
@@ -231,6 +241,20 @@ export async function startAgent() {
     agent.halted = liveBlocked()!
     agent.status = 'halted'
     old.lastError = `Live mode could not start: ${agent.halted}. The live books are kept and the agent does not trade until this is fixed and the server restarts.`
+    console.error(`[agent] halted: ${agent.halted}`)
+    saveState(old)
+    agent.lastTickAt = now()
+    return
+  }
+  const openLive = old.mode === 'live' ? old.positionOrder.map((id) => old.positions[id]).filter((p) => p && p.status === 'active' && !p.paper) : []
+  if (!CONFIG.live && openLive.length) {
+    // AGENT_MODE is not live, but the saved books are live and hold open positions. Paper books would
+    // archive them: no stop would ever run on them again, not even once live is back. Hold still with
+    // the books untouched; the worker names the positions left without a stop in /api/health.
+    const n = openLive.length
+    agent.halted = `AGENT_MODE is not live and the live books hold ${n} open position${n > 1 ? 's' : ''} (${openLive.map((p) => `${p.pick?.pair ?? p.symbol} ${p.id}`).join(', ')})`
+    agent.status = 'halted'
+    old.lastError = `${agent.halted}: nothing can be sent, so no stop runs on ${n > 1 ? 'them' : 'it'}. The live books are kept; set AGENT_MODE=live to manage ${n > 1 ? 'them' : 'it'} again.`
     console.error(`[agent] halted: ${agent.halted}`)
     saveState(old)
     agent.lastTickAt = now()
@@ -699,17 +723,8 @@ async function reviewExits(pos: PosRec, p: PoolRec, t: number) {
     if (pos.nfts.every((n) => n.filledAt === undefined) && t - pos.openedAt > POLICY.upOnlyTimeoutH * HOUR && p.tick >= pos.nfts[0].tickUpper) {
       return exit(pos, p, `Timeout: the first rung was not reached in ${POLICY.upOnlyTimeoutH}h.`, t)
     }
-  } else {
-    const n = pos.nfts[0]
-    const above = p.tick < n.tickLower
-    const below = p.tick >= n.tickUpper
-    if (above || below) {
-      if (!pos.outSince || pos.outAbove !== above) { pos.outSince = t; pos.outAbove = above }
-      if (above && !st.paused && t - pos.outSince >= POLICY.rebalanceAfterMinutes * 60_000) return rebalance(pos, p, t)
-      if (below && t - pos.outSince >= POLICY.belowRangeExitHours * HOUR) return exit(pos, p, `Below the range for ${POLICY.belowRangeExitHours}h: exited instead of chasing it down.`, t)
-    } else pos.outSince = undefined
   }
-  const why = exitReason(
+  const why = exitDecision(
     {
       rugged: Boolean(p.rugged),
       priceEth: p.price,
@@ -724,7 +739,17 @@ async function reviewExits(pos: PosRec, p: PoolRec, t: number) {
     },
     t,
   )
-  if (why) return exit(pos, p, why, t)
+  if (pos.strategy === 'upOnly') return why ? exit(pos, p, why.why, t, { stop: why.stop }) : undefined
+  // a two-sided range: the rules' exits (the stop among them) before any re-centre (rules.ts rangeStep)
+  const n = pos.nfts[0]
+  const above = p.tick < n.tickLower
+  const below = p.tick >= n.tickUpper
+  if (above || below) {
+    if (!pos.outSince || pos.outAbove !== above) { pos.outSince = t; pos.outAbove = above }
+  } else pos.outSince = undefined
+  const step = rangeStep({ exit: why, above, below, outForMs: pos.outSince ? t - pos.outSince : 0, paused: st.paused })
+  if (step?.act === 'exit') return exit(pos, p, step.why, t, { stop: step.stop })
+  if (step?.act === 'recentre') return rebalance(pos, p, t)
 }
 
 function bookFees(pos: PosRec, p: PoolRec, fee0: bigint, fee1: bigint) {
@@ -756,7 +781,7 @@ async function fillRung(pos: PosRec, p: PoolRec, i: number, t: number) {
   event({ kind: 'fill', title: `${p.symbol} rung ${i + 1} filled`, detail: `${usd(n.outUsd)} back to the treasury`, tokenId: p.id, positionId: pos.id, tx: c.hashes[0] }, t)
 }
 
-async function exit(pos: PosRec, p: PoolRec, reason: string, t: number, opts: { rebalance?: boolean } = {}) {
+async function exit(pos: PosRec, p: PoolRec, reason: string, t: number, opts: { rebalance?: boolean; stop?: boolean } = {}) {
   const st = s()
   const active = pos.nfts.filter((n) => n.filledAt === undefined)
   // nothing left in the pool (every rung filled): no burn to send, only tokens to sell
@@ -797,6 +822,11 @@ async function exit(pos: PosRec, p: PoolRec, reason: string, t: number, opts: { 
   p.status = 'dropped'
   pos.events.push({ t, kind: 'exit', text: `${reason} Took out ${usd(principalEth * st.ethUsd)}.`, tx: c.hashes[0] ?? sold.hashes[0] })
   event({ kind: 'exit', title: `Exited ${p.symbol}`, detail: reason, tokenId: p.id, positionId: pos.id, tx: c.hashes[0] ?? sold.hashes[0] }, t)
+  // a stop rule's exit of a live position also alerts the owners
+  if (opts.stop && !pos.paper) {
+    const pnl = principalEth * st.ethUsd + pos.realizedUsd - pos.depositedUsd
+    stopAlert({ title: `Stop: exited ${pos.pick?.pair ?? p.symbol}`, detail: `${reason} Took out ${usd(principalEth * st.ethUsd)} of ${usd(pos.depositedUsd)} put in (${pnl >= 0 ? '+' : '−'}${usd(Math.abs(pnl))} before fees; ${usd(pos.feesUsd)} of fees earned).${sold.ok ? '' : ' Its tokens could not be sold yet; the agent keeps trying.'}`, tokenId: p.id, positionId: pos.id, tx: sold.hashes.at(-1) ?? c.hashes.at(-1) }, t)
+  }
   return principalEth
 }
 
@@ -956,16 +986,24 @@ async function reviewPick(pos: PosRec, p: PoolRec, t: number) {
   const st = s()
   const plan = pos.pick!
   const f = picksFresh() ? picks.list.find((x) => x.poolId.toLowerCase() === p.id.toLowerCase()) : undefined
-  if (f && f.verdict === 'avoid') return exit(pos, p, 'The replay of the latest swaps no longer beats holding: left the pick.', t)
   const n = pos.nfts[0]
   const above = p.tick < n.tickLower
   const below = p.tick >= n.tickUpper
   if (above || below) {
     if (!pos.outSince || pos.outAbove !== above) { pos.outSince = t; pos.outAbove = above }
-    if (plan.rebalanceAfterSec !== null && !st.paused && t - pos.outSince >= plan.rebalanceAfterSec * 1000) return recentrePick(pos, p, t, f)
   } else pos.outSince = undefined
-  const worth = valueUsd(pos, p) + pos.realizedUsd + pos.feesUsd
-  if (worth < pos.depositedUsd * (1 - POLICY.stopLossPct / 100)) return exit(pos, p, `Stop loss: worth $${worth.toFixed(0)} against $${pos.depositedUsd.toFixed(0)} put in.`, t)
+  // the stop before the re-centre, every tick (rules.ts pickStep): a re-centre that keeps failing never
+  // keeps the position past its stop
+  const step = pickStep({
+    avoid: f?.verdict === 'avoid',
+    worthUsd: valueUsd(pos, p) + pos.realizedUsd + pos.feesUsd,
+    depositedUsd: pos.depositedUsd,
+    outForMs: pos.outSince ? t - pos.outSince : null,
+    rebalanceAfterSec: plan.rebalanceAfterSec,
+    paused: st.paused,
+  })
+  if (step?.act === 'exit') return exit(pos, p, step.why, t, { stop: step.stop })
+  if (step?.act === 'recentre') return recentrePick(pos, p, t, f)
 }
 
 /** Out of range long enough: move the range back around the price, following the latest replay.

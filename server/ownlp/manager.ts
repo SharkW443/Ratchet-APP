@@ -20,7 +20,8 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { encodeFunctionData, parseAbi, type Address } from 'viem'
-import { agent } from '../agent/agent.ts'
+import { agent, stopAlert } from '../agent/agent.ts'
+import type { HeldLive } from '../alerts.ts'
 import { ADDR, DEAD, ETH, NET, erc20Abi, positionManagerAbi, pub, treasury } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
 import { amountsFor, units } from '../agent/math.ts'
@@ -1384,6 +1385,9 @@ export class OwnLp {
     const ex = this.exec(p)
     const o = await this.takeOut(p, e, ex)
     if (!o.ok) return void this.note(p, `Closing failed, will retry: ${o.error}`)
+    // the stop or the kill switch took a live range out: the owners hear of it at once (once: a close
+    // that has to wait for its sale comes back as a close already asked, not as the rule again)
+    if (dropApproval && !p.paper) stopAlert({ title: `Stop: took the ${e.pair} own-liquidity range out`, detail: `${why} The range is out and its coins are back in the treasury (the other coin is sold back as soon as a fair sale is found); it is not opened again until the owners approve it again.`, tx: p.txs.at(-1) })
     // a stop or kill withdraws the approval as soon as the range is out, even if the sale has to wait
     if (dropApproval && !p.paper && this.book.approvals[e.id]) {
       delete this.book.approvals[e.id]
@@ -1711,6 +1715,11 @@ export class OwnLp {
   }
 
   // ------------------------------------------------------------------ accounting and view
+
+  /** Live positions still open, for the worker's report of positions with no stop running (server/alerts.ts). */
+  heldLive(): HeldLive[] {
+    return this.liveHeld().map((p) => ({ label: `${this.entryOf(p)?.pair ?? p.entryId} own liquidity (${p.id})`, usd: p.depositUsd }))
+  }
 
   /** Live v4 NFTs, so the agent's check of the treasury's NFTs counts them (v3 NFTs live in the NFPM). */
   v4NftIds() {

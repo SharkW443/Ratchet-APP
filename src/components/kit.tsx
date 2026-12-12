@@ -9,6 +9,7 @@ import {
   GitBranchPlus,
   LogOut,
   Rocket,
+  ShieldAlert,
   type LucideIcon,
 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
@@ -156,10 +157,12 @@ export const EVENT_META: Record<EventKind, { icon: LucideIcon; label: string; co
   exit: { icon: LogOut, label: 'Exit', color: 'var(--color-down)' },
   buyback: { icon: Flame, label: 'Burn', color: 'var(--color-accent)' },
   reject: { icon: Ban, label: 'Passed', color: 'var(--color-dim)' },
+  alert: { icon: ShieldAlert, label: 'Stop', color: 'var(--color-down)' },
 }
 
 export function FeedItem({ e, now, expand = false }: { e: AgentEvent; now: number; expand?: boolean }) {
-  const m = EVENT_META[e.kind]
+  // a kind this page does not know yet (a newer server) shows plainly rather than breaking the feed
+  const m = EVENT_META[e.kind] ?? EVENT_META.reject
   const [open, setOpen] = useState(expand)
   const Icon = m.icon
   // the treasury's market making in $RATCHET's own pool has its own page, not an agent position id

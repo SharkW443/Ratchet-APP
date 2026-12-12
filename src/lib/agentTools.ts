@@ -253,7 +253,8 @@ const KIND_FILTER: Record<string, EventKind[] | null> = {
   all: null,
   entries: ['enter', 'create', 'launch'],
   profits: ['fill'],
-  exits: ['exit', 'rebalance'],
+  exits: ['exit', 'alert', 'rebalance'],
+  stops: ['alert'],
   burns: ['buyback'],
   rejections: ['reject'],
 }

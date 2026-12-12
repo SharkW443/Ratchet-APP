@@ -2,16 +2,18 @@
 // fresh treasury that holds some ETH and some dollars. It changes ETH above the share kept into
 // dollars, opens the best dollar pick the production site lists (SPY/USDG), follows the price out of
 // its range and re-centres, leaves when the pick turns to avoid, opens again and leaves when an
-// owner asks. Nothing here touches mainnet.
+// owner asks; the owner's close keeps the pair shut in each of its pools until an owner allows it.
+// Last, a restart with new picks off (as DOLLAR_PICKS=off): the open pick still takes its stop loss,
+// and the stop's alert reaches the owners' webhook (a local one here). Nothing here touches mainnet.
 //   1. start a fork:  anvil --fork-url https://rpc.mainnet.chain.robinhood.com --port 8547
 //   2. FORK_URL=http://127.0.0.1:8547 npm run dollar-rehearsal
 // eth_simulateV1 is served by a small proxy (snapshot, run, revert), as in pickRehearsal.ts.
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createWalletClient, encodeFunctionData, http, parseAbi, toHex, type Address, type Hex } from 'viem'
+import { createWalletClient, encodeAbiParameters, encodeFunctionData, http, keccak256, parseAbi, toHex, type Address, type Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 
 const FORK = process.env.FORK_URL || 'http://127.0.0.1:8547'
@@ -92,6 +94,22 @@ const proxy = createServer((req, res) => {
 await new Promise<void>((r) => proxy.listen(0, '127.0.0.1', r))
 const RPC = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`
 
+// the owners' webhook, here a local server that keeps what it is sent
+const hooked: Record<string, unknown>[] = []
+const hook = createServer((req, res) => {
+  let body = ''
+  req.on('data', (c) => (body += c))
+  req.on('end', () => {
+    try {
+      hooked.push(JSON.parse(body))
+    } catch {
+      hooked.push({ raw: body })
+    }
+    res.end('ok')
+  })
+})
+await new Promise<void>((r) => hook.listen(0, '127.0.0.1', r))
+
 // ------------------------------------------------------------------ the book, pointed at the fork
 
 const treasuryKey = generatePrivateKey()
@@ -107,10 +125,12 @@ Object.assign(process.env, {
   PROPAMM_TAKER: 'off',
   DOLLAR_PICKS: '',
   ANTHROPIC_API_KEY: '',
+  ALERT_WEBHOOK_URL: `http://127.0.0.1:${(hook.address() as AddressInfo).port}/hook`,
 })
 // a chain's own setting wins over the shared one: none may point at a real wallet here
 for (const k of ['TREASURY_PRIVATE_KEY_ROBINHOOD', 'TREASURY_ADDRESS_ROBINHOOD', 'DOLLAR_PICKS_ROBINHOOD', 'AGENT_PICKS_ROBINHOOD', 'AGENT_PICKS']) delete process.env[k]
 const { ADDR, NET, chainDef, erc20Abi, pub } = await import('./chain.ts')
+const { CONFIG } = await import('./config.ts')
 const { swapTx, slot0 } = await import('./v4.ts')
 const { slimPick, toDollarFeed } = await import('./pickFeed.ts')
 const { tokenUsd } = await import('./dollarRules.ts')
@@ -160,7 +180,16 @@ pick.spec = { ...pick.spec!, rebalanceAfterSec: 5 }
 console.log(`pick: ${pick.pair} ${pick.poolId.slice(0, 10)} · ${pick.spec.label} (re-centre after 5 s for the rehearsal) · score ${pick.score?.toFixed(3)}`)
 const tok = (a: Address) => pub.readContract({ address: pick.token, abi: erc20Abi, functionName: 'balanceOf', args: [a] })
 
-const dp = new DollarPicks()
+// the same pair in another real pool (0.05%), as the book saw it when it reopened SPY/USDG after an
+// owner's close: a close must keep the pair shut in every pool of it
+const keyHash = (k: typeof pick.key) => keccak256(encodeAbiParameters([{ type: 'address' }, { type: 'address' }, { type: 'uint24' }, { type: 'int24' }, { type: 'address' }], [k.currency0, k.currency1, k.fee, k.tickSpacing, k.hooks]))
+const other = [{ fee: 500, tickSpacing: 5 }, { fee: 3000, tickSpacing: 60 }, { fee: 100, tickSpacing: 1 }]
+  .map((x) => ({ ...pick.key, ...x }))
+  .filter((k) => k.fee !== pick.key.fee)
+  .map((k) => ({ ...pick, key: k, poolId: keyHash(k) }))[0]
+console.log(`the same pair in another pool: ${other.pair} ${other.poolId.slice(0, 10)} (fee ${other.key.fee / 1e4}%)`)
+
+let dp = new DollarPicks()
 setOtherNfts(() => dp.nftIds())
 dp.setFeedList([pick])
 const view = () => dp.view()!
@@ -254,20 +283,43 @@ if (again) {
   const gone = view().positions.find((p) => p.id === again.id)!
   check(gone.status === 'exited' && /owner/.test(gone.exitReason ?? ''), `an owner's exit is taken (${gone.exitReason})`)
   check((await nfts()) === 0n && (await tok(treasury.address)) === 0n, 'nothing left in the pool or in the token')
-  // the pick is still good, but an owner closed it: the dollars stay in the wallet
-  dp.setFeedList([pick])
+  // the pick is still good, but an owner closed it: the dollars stay in the wallet, in every pool of the pair
+  dp.setFeedList([pick, other])
   await dp.loop()
-  check(!open(), 'an owner-closed pool is not opened again while it is still a pick')
-  check(/closed by an owner/.test(view().reason ?? ''), `it says why (${view().reason})`)
+  check(!open(), `an owner-closed pair is not opened again in any of its pools while it is still a pick (${open() ? `opened ${open()!.poolId.slice(0, 10)}` : 'none opened'})`)
+  check(/closed by an owner/.test(view().reason ?? '') && view().reason.includes(pick.pair), `it says why, by pair (${view().reason})`)
+  check(view().ownerClosed.length === 1 && view().ownerClosed[0] === pick.pair, `the owner-closed list names the pair (${view().ownerClosed.join(', ')})`)
   dp.allow(pick.pair)
   await dp.loop()
-  check(!!open(), 'opened again once an owner allows it')
+  check(!!open(), 'opened again once an owner allows the pair')
+}
+
+// 5. a restart with new dollar picks off: the open pick keeps its stop loss, which sends an alert
+{
   const last = open()
+  check(!!last, 'a pick is open before the restart')
   if (last) {
-    dp.askExit(last.id)
-    await sleep(200)
-    for (let i = 0; i < 20 && open(); i++) await sleep(500)
+    await dp.stop()
+    // the position's books say more went in than it is worth: past its stop loss on the next round
+    const file = join(CONFIG.dataDir, 'dollar-picks.json')
+    const saved = JSON.parse(readFileSync(file, 'utf8'))
+    const row = saved.positions.find((x: { id: string }) => x.id === last.id)
+    row.depositUsd = last.worthUsd * 1.25
+    writeFileSync(file, JSON.stringify(saved))
+    const alertsBefore = agent.s.events.filter((e) => e.kind === 'alert').length
+    dp = new DollarPicks({ entries: false }) // as with DOLLAR_PICKS=off
+    dp.setFeedList([pick, other])
     await dp.loop()
+    const stopped = view().positions.find((p) => p.id === last.id)!
+    check(stopped.status === 'exited' && /Stop loss/.test(stopped.exitReason ?? ''), `with new picks off, the stop loss still took it out (${stopped.exitReason})`)
+    check((await nfts()) === 0n && (await tok(treasury.address)) === 0n, 'nothing left in the pool or in the token')
+    await dp.loop()
+    check(!open() && view().status === 'off' && /^off/.test(view().reason ?? ''), `and no new pick opened (${view().status}: ${view().reason})`)
+    const alert = agent.s.events.filter((e) => e.kind === 'alert').slice(alertsBefore)
+    check(alert.length === 1 && /Stop loss closed the/.test(alert[0]?.title ?? ''), `one stop alert in the agent's events (${alert[0]?.title ?? 'none'})`)
+    for (let i = 0; i < 20 && !hooked.length; i++) await sleep(250)
+    const h = hooked[0] as { title?: string; detail?: string; chain?: string; tx?: string } | undefined
+    check(!!h && h.title === alert[0]?.title && h.chain === 'robinhood' && /^0x[0-9a-f]{64}$/.test(h.tx ?? '') && !!h.detail, `the webhook got it: ${h ? `${h.title} · ${h.chain} · tx ${h.tx?.slice(0, 10)}` : 'nothing'}`)
   }
 }
 const usd3 = Number(await stable(treasury.address)) / 1e6
@@ -279,4 +331,5 @@ check(end > equity - 10, `the treasury is whole but for gas, swap fees and the p
 const failed = checks.filter((c) => !c.ok)
 console.log(`\n${checks.length - failed.length} of ${checks.length} checks passed`)
 proxy.close()
+hook.close()
 process.exit(failed.length ? 1 : 0)

@@ -177,7 +177,8 @@ export interface Buyback {
   paper?: boolean
 }
 
-export type EventKind = 'enter' | 'create' | 'launch' | 'fill' | 'rebalance' | 'exit' | 'buyback' | 'reject'
+/** `alert`: a stop rule took a live position out (or halted the pool arbitrage); the owners were alerted. */
+export type EventKind = 'enter' | 'create' | 'launch' | 'fill' | 'rebalance' | 'exit' | 'buyback' | 'reject' | 'alert'
 
 export interface AgentEvent {
   id: string

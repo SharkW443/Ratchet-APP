@@ -1,10 +1,10 @@
 // One agent per chain, run as a child of the web server (server/hub.ts) with CHAIN set.
 // It sends its dashboard state after every tick and runs admin actions it is sent.
-import { adminAction, agent, bridgeParts, burnAllView, expectedWei, heldBeside, markBridgesCredited, owedToBurn, setBridgesExpected, setBuybackSources, setCollectForBurn, setOtherEquity, setOtherNfts, setPicks, setPropBooks, setReservedNative, setStableKept, startAgent, stopAgent } from './agent/agent.ts'
+import { addBridgeExpected, adminAction, agent, expectedWei, heldBeside, markBridgesCredited, setBridgesExpected, setBurnParts, setBuybackSources, setCollectForBurn, setOtherEquity, setOtherNfts, setPicks, setPropBooks, setReservedNative, setStableKept, startAgent, stopAgent } from './agent/agent.ts'
 import { DollarPicks, setReservedStable } from './agent/dollarPicks.ts'
 import type { PickFeed } from './agent/pickFeed.ts'
-import { profitDue, type PropBook } from './agent/propProfit.ts'
-import { bridgeDue, clearable, toBurn } from './agent/feeBooks.ts'
+import type { PropBook } from './agent/propProfit.ts'
+import { burnLive, movableParts, type WaitingSources } from './agent/waiting.ts'
 import { CONFIG } from './agent/config.ts'
 import { buildWorld, setWalletTokens } from './agent/view.ts'
 import { propammAdmin } from './propamm/admin.ts'
@@ -18,7 +18,7 @@ import { PROP } from './propamm/config.ts'
 import { RatchetLp } from './propamm/ratchetLp.ts'
 import { OwnLp, type OwnLpContext } from './ownlp/manager.ts'
 
-type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'picks'; picks: PickFeed[]; raw?: unknown[] } | { type: 'ownlpContext'; context: OwnLpContext } | { type: 'sources'; otherChains: number } | { type: 'bridgesPending'; list: Record<string, unknown>[] } | { type: 'bridgesCredited'; ids: string[] } | { type: 'shutdown' }
+type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'picks'; picks: PickFeed[]; raw?: unknown[] } | { type: 'ownlpContext'; context: OwnLpContext } | { type: 'sources'; otherChains: number } | { type: 'bridgesPending'; list: Record<string, unknown>[] } | { type: 'bridgeSent'; bridge: Record<string, unknown> } | { type: 'bridgesCredited'; ids: string[] } | { type: 'shutdown' }
 
 let exiting = false
 /** Set by the stopAll admin action: the prop AMM and the pool arbitrage stay stopped until the server restarts. */
@@ -95,46 +95,18 @@ const given = (source: 'quoter' | 'taker' | 'picks' | 'ratchetLp' | 'ownLp', sta
   const g = agent.s.propGiven?.[source]
   return g && g.startedAt === startedAt ? g.usd : 0
 }
-/** What waits to be burned on this chain, in dollars (feeBooks.ts toBurn), with each book's part, and
- *  `clearableUsd`: the part the automatic burn-all can move to the burn now (feeBooks.ts burnAllDue).
- *  Robinhood Chain: the vault (unless a burn-all's buyback is already pending, which retries by itself),
- *  each position's fees and fee tokens worth $0.25, the market making's fees owed worth $0.25, its ETH
- *  fees not set aside, and the dollar picks' fees once worth $0.25 and covered by free dollars. The
- *  books valued at market (prop AMM, pool arbitrage, own liquidity) join the vault on their own hour,
- *  so they are not counted. Elysium: what would reach its vault, but only while the automatic bridge
- *  can carry it (on, no bridge on its way, at least the bridge minimum): collecting alone burns nothing. */
-const waitingToBurn = () => {
-  const E = agent.s.ethUsd || 0
-  const st = agent.s
-  const books: Record<string, number> = {}
-  let rlpOwed = 0
-  try {
-    for (const b of st.mode === 'live' ? propBookList() : []) books[b.source] = profitDue(b, st.propGiven?.[b.source])
+/** What waits to be burned on this chain and what the automatic burn-all can move now
+ *  (server/agent/waiting.ts): read from these books. */
+const burnSources: WaitingSources = {
+  books: propBookList,
+  ratchetLp: () => {
     const r = ratchetLp.view()?.position
-    if (r?.status === 'active') rlpOwed = r.owedUsd
-  } catch (e) {
-    console.error('[worker] could not read what waits to be burned:', (e as Error).message)
-  }
-  const a = owedToBurn()
-  const vaultUsd = (Number(BigInt(st.feeEth || '0')) / 1e18) * E
-  const transit = bridgeParts()
-  const parts = toBurn({ vaultUsd, agentOwedUsd: a.owedUsd, feeTokensUsd: a.feeTokensUsd, ratchetLpOwedUsd: rlpOwed, booksUsd: Object.values(books).reduce((x, y) => x + y, 0), ...transit })
-  const min = CONFIG.burnAllStepMinUsd
-  const freeStable = wallet.stable - Number(taker.reservedStable() + ownLp.reservedStable() + dollars.reservedOf(ADDR.stable)) / 10 ** NET.usd.stableDecimals
-  const picksDue = books.picks ?? 0
-  const feeBooks = (books.ratchetLp ?? 0) + (picksDue >= min && freeStable >= picksDue ? picksDue : 0)
-  const moving = clearable([st.burnAllPending ? 0 : vaultUsd, ...a.parts, rlpOwed], min) + feeBooks
-  let clearableUsd = 0
-  if (st.mode === 'live' && !st.burnAllOff && !st.paused) {
-    if (CONFIG.ratchetAddress) clearableUsd = moving
-    else {
-      const sweep = clearable([vaultUsd, ...a.parts], min) + feeBooks
-      const due = bridgeDue({ vaultUsd: sweep, minUsd: CONFIG.bridgeMinUsd, on: CONFIG.autoBridge && !st.bridgeOff, bridges: st.bridges ?? [] })
-      clearableUsd = due.go ? sweep : 0
-    }
-  }
-  return { ...parts, books, clearableUsd }
+    return r?.status === 'active' ? { owedUsd: r.owedUsd ?? 0, canCollect: ratchetLp.canCollectForBurn() } : null
+  },
+  freeStableUsd: () => wallet.stable - Number(taker.reservedStable() + ownLp.reservedStable() + dollars.reservedOf(ADDR.stable)) / 10 ** NET.usd.stableDecimals,
 }
+// when a burn-all ends it notes what each part still holds (agent.ts noteBurnAllLeft)
+setBurnParts(() => movableParts(burnSources))
 setInterval(() => {
   try {
     const v = amm.view()
@@ -198,9 +170,9 @@ setInterval(() => {
     world.treasury.ratchetLpUsd = ratchetLp.treasuryUsd()
     world.treasury.ownLpUsd = ownLp.treasuryUsd()
     world.dollarPicks = d ? [{ chain: process.env.CHAIN ?? '', ...d, toBurnUsd: given('picks', d.startedAt) }] : []
-    const toBurnNow = waitingToBurn()
-    world.live.toBurn = toBurnNow
-    world.live.burnAll = burnAllView()
+    const burn = burnLive(burnSources)
+    const toBurnNow = burn.toBurn
+    Object.assign(world.live, burn)
     // what the books made and have not set aside yet (the market making's unwrapped ETH fees, a closed
     // pick's last fees) sits in the treasury's coins and in what waits to be burned: count it once,
     // with the burn
@@ -228,6 +200,7 @@ process.on('message', (m: Msg) => {
   // their ETH aside and may credit only these), and the ones Robinhood Chain credited (Elysium stops
   // counting them)
   if (m?.type === 'bridgesPending') return setBridgesExpected(Array.isArray(m.list) ? m.list : [])
+  if (m?.type === 'bridgeSent') return addBridgeExpected(m.bridge && typeof m.bridge === 'object' ? m.bridge : {})
   if (m?.type === 'bridgesCredited') return markBridgesCredited(Array.isArray(m.ids) ? m.ids : [])
   if (m?.type === 'sources') {
     otherChains = Math.max(0, Number(m.otherChains) || 0)
@@ -243,7 +216,10 @@ process.on('message', (m: Msg) => {
   run.then(
     (value) => process.send?.({ type: 'result', id: m.id, ok: true, value }),
     (e: Error) => process.send?.({ type: 'result', id: m.id, ok: false, error: e.message }),
-  )
+  ).finally(() => {
+    // an action may have moved the books (a bridge sent, fees credited): report at once, not after the next tick
+    sent = -1
+  })
 })
 
 /** The pool arbitrage. takerStatus: its view. takerWatch / takerOff: the brakes (watch only, or

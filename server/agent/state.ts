@@ -188,6 +188,11 @@ export interface SendRec {
   auto?: boolean
   /** picksSwap: the dollar picks' book it pays (its start time), so a late outcome credits the same book. */
   startedAt?: number
+  /** picksSwap: the v4 pool the change went through, so a late outcome books what its own Swap log paid. */
+  poolId?: string
+  /** When its nonce was first seen taken by another transaction with no receipt for any of its hashes:
+   *  it is taken as never landing only once that is still so a few minutes later (feeBooks.ts sendOutcome). */
+  goneAt?: number
 }
 
 /** Elysium: one transfer of the fee vault to the treasury on Robinhood Chain through Relay. Saved with
@@ -220,16 +225,39 @@ export interface BridgeRec {
   doneAt?: number
   /** Started by the automatic burn-all, not by the operator. */
   auto?: boolean
+  /** As for a send: when its nonce was first seen taken with no receipt for the deposit. */
+  goneAt?: number
 }
 
 /** Robinhood Chain: bridged fees booked in the vault, by the fill's transaction hash (lowercase), so each
  *  fill and each Relay request is credited once, whether automatically or by hand. */
-export interface BridgedIn { requestId?: string; fillTx: string; wei: string; at: number; depositTx?: string; manual?: boolean }
+export interface BridgedIn {
+  requestId?: string
+  fillTx: string
+  /** What was booked in the vault (wei). */
+  wei: string
+  at: number
+  depositTx?: string
+  manual?: boolean
+  /** Part of the fill another book had spent before it was kept aside, so not booked (wei). */
+  shortWei?: string
+}
 
 /** Robinhood Chain: a bridge Elysium sent and Robinhood Chain has not credited yet, as the hub passes it
  *  on from Elysium's own books (never from an admin request). Its ETH is kept out of every book's reach
  *  from the deposit until the credit. */
-export interface BridgeExpected { requestId: string; depositTx?: string; depositId?: string; quotedOutWei: string; minOutWei: string; outUsd: number; at: number; note?: string }
+export interface BridgeExpected {
+  requestId: string
+  depositTx?: string
+  depositId?: string
+  quotedOutWei: string
+  minOutWei: string
+  outUsd: number
+  at: number
+  note?: string
+  /** Pushed by the hub the moment Elysium's deposit went out, before Elysium's next report lists it. */
+  pushedAt?: number
+}
 export interface EventRec { id: string; t: number; kind: 'enter' | 'create' | 'launch' | 'fill' | 'rebalance' | 'exit' | 'buyback' | 'reject'; title: string; detail: string; tokenId?: string; positionId?: string; tx?: string }
 
 export interface AgentState {
@@ -279,9 +307,15 @@ export interface AgentState {
    *  the impact limit, or waiting for the gas floor). The tick tries again every 15 minutes while the
    *  vault holds at least $0.25, whatever the total waiting does meanwhile. */
   burnAllPending?: { since: number; lastTry: number; tries: number }
-  /** When the spike check began refusing the pending burn-all, refusal after refusal; after
-   *  CONFIG.burnAllSpikeCapHours of them the burn-all goes ahead. */
+  /** When the spike check began refusing the pending burn-all, refusal after refusal, and its latest
+   *  refusal: after CONFIG.burnAllSpikeCapHours of refusals in a row (none more than 45 minutes apart,
+   *  feeBooks.ts spikeStreak) the burn-all goes ahead. */
   spikeSince?: number
+  spikeLast?: number
+  /** What each part a burn-all could move still held when the last burn-all on this chain ended (dollars
+   *  by part name): a part counts toward the next one only once new fees grow it (feeBooks.ts
+   *  clearableNow), so parts it could not move never start a burn-all every hour. */
+  burnAllLeft?: { at: number; parts: Record<string, number> }
   /** Owner kill switches, kept across restarts: no automatic burn-all on Robinhood Chain, no automatic
    *  bridge from Elysium (also set by itself after a Relay refund). */
   burnAllOff?: { at: number; why: string }

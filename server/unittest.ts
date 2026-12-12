@@ -16,7 +16,8 @@ import { sizeForImpact } from './agent/trader.ts'
 import { clientIp } from './clientip.ts'
 import { parseIndexKey } from '../src/lib/indexKey.ts'
 import { profitDue } from './agent/propProfit.ts'
-import { bridgeCredit, bridgeDue, burnAllDue, burnTxAfter, clearable, collectedUsd, depositOf, entryCostNow, feeRoom, feeWeiToSet, givenWeiOf, holdOf, inTransit, newFees, oldCollect, picksChange, refundOf, sendOutcome, spikeOk, splitBurns, swapCost, toBurn, transitOnce, type RelayStatusAnswer } from './agent/feeBooks.ts'
+import { bridgeCreditable, bridgeCredit, bridgeDue, bridgeOfFill, burnAllDue, burnTxAfter, clearable, clearableNow, collectedUsd, creditedBridgeIds, depositOf, entryCostNow, feeRoom, feeWeiToSet, givenWeiOf, holdOf, inTransit, NONCE_GONE_CONFIRM_MS, newFees, oldCollect, picksChange, refundOf, sendOutcome, SPIKE_GAP_MS, spikeOk, spikeStreak, splitBurns, swapCost, swapOutOf, toBurn, transitOnce, V4_SWAP_TOPIC, type RelayStatusAnswer } from './agent/feeBooks.ts'
+import { burnAllHub, burnAllUsdFrom, countedLives } from './burnAllHub.ts'
 import { DEC11_FILL } from './agent/state.ts'
 import { mintTook } from './agent/trader.ts'
 import { assign, buildTrades, replayBook, verdictOf, type BookOpts, type PairView, type PoolTape, type Ref, type SpreadResult, type Trade } from './pools/propscout.ts'
@@ -764,15 +765,26 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
   no('Relay has not filled it yet (asked again later)', credit({ status: status({ status: 'pending' }) }), false)
   check('bridge credit: Relay\'s "pending" is not final', !credit({ status: status({ status: 'pending' }) }).ok && !(credit({ status: status({ status: 'pending' }) }) as { final?: boolean }).final)
   no('Relay refunded it', credit({ status: status({ status: 'refund' }) }))
+  const noSender = bridgeCredit({ expected: { requestId: rid, depositTx: DEC11_FILL.depositTx, depositId: dep?.depositId, quotedOutWei: quoted, minOutWei: least }, status: status(), depositFrom: undefined, fill, credited: {}, from: TREASURIES.elysium, to: TREASURIES.robinhood })
+  check('bridge credit: the deposit\'s sender not read on Elysium (a failed read) is asked again, not final', !noSender.ok && !noSender.final, noSender.ok ? 'credited' : noSender.why)
   no('Relay names two fills', credit({ status: status({ txHashes: [DEC11_FILL.fillTx, '0x' + '02'.repeat(32)] }) }), false)
 
   // crash safety: what a send written down before its broadcast became
   check('send outcome: nothing signed is put back', sendOutcome({ hashes: 0, receipts: [], nonceUsed: false, known: false, ageMs: 0 }) === 'failed')
   check('send outcome: a successful receipt landed', sendOutcome({ hashes: 2, receipts: [null, 'success'], nonceUsed: true, known: true, ageMs: 0 }) === 'landed')
+  check('send outcome: a successful receipt landed even beside a read that failed', sendOutcome({ hashes: 2, receipts: ['error', 'success'], nonceUsed: false, known: undefined, ageMs: 0 }) === 'landed')
   check('send outcome: reverted is put back', sendOutcome({ hashes: 1, receipts: ['reverted'], nonceUsed: true, known: true, ageMs: 0 }) === 'failed')
-  check('send outcome: its nonce used by another transaction is put back', sendOutcome({ hashes: 1, receipts: [null], nonceUsed: true, known: false, ageMs: 60_000 }) === 'failed')
+  check('send outcome: its nonce taken by another transaction, seen once, still waits', sendOutcome({ hashes: 1, receipts: [null], nonceUsed: true, nonceGoneMs: 0, known: false, ageMs: 60_000 }) === 'pending')
+  check('send outcome: its nonce taken and no receipt, still so 5 minutes later, is put back', sendOutcome({ hashes: 1, receipts: [null], nonceUsed: true, nonceGoneMs: NONCE_GONE_CONFIRM_MS, known: false, ageMs: 10 * 60_000 }) === 'failed' && sendOutcome({ hashes: 1, receipts: [null], nonceUsed: true, nonceGoneMs: NONCE_GONE_CONFIRM_MS - 1, known: false, ageMs: 10 * 60_000 }) === 'pending')
   check('send outcome: known to the node and not mined waits', sendOutcome({ hashes: 1, receipts: [null], nonceUsed: false, known: true, ageMs: 2 * HOUR }) === 'pending')
   check('send outcome: unknown to the node for over 30 minutes is put back', sendOutcome({ hashes: 1, receipts: [null], nonceUsed: false, known: false, ageMs: 31 * 60_000 }) === 'failed' && sendOutcome({ hashes: 1, receipts: [null], nonceUsed: false, known: false, ageMs: 29 * 60_000 }) === 'pending')
+  // a receipt read that failed (a 429 after the retries, a timeout, a node behind) is no answer: the old
+  // code took it as "no receipt" and, with the nonce used, put a landed buyback's fees back in the vault
+  check('send outcome: receipt reads that failed, nonce used, wait (never put back)', sendOutcome({ hashes: 1, receipts: ['error'], nonceUsed: false, known: true, ageMs: 2 * HOUR }) === 'pending')
+  check('send outcome: receipt reads that failed and an old send wait', sendOutcome({ hashes: 1, receipts: ['error'], nonceUsed: false, known: undefined, ageMs: 5 * HOUR }) === 'pending')
+  check('send outcome: no receipt, but the "known" read failed, waits however old', sendOutcome({ hashes: 1, receipts: [null], nonceUsed: false, known: undefined, ageMs: 5 * HOUR }) === 'pending')
+  check('send outcome: one hash reverted and one read failed waits', sendOutcome({ hashes: 2, receipts: ['reverted', 'error'], nonceUsed: false, known: undefined, ageMs: 2 * HOUR }) === 'pending')
+  check('send outcome: a missing read waits', sendOutcome({ hashes: 2, receipts: ['reverted'], nonceUsed: false, known: false, ageMs: 2 * HOUR }) === 'pending')
 
   // the dollar picks' fees, changed from their dollars
   check('picks change: $0.18 is too little to change', picksChange(0.18, 10_000_000n, 6, 0.25) === 0n)
@@ -791,6 +803,211 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
   try { checkRelayQuote(q('500000000000000'), want) } catch (e) { low = (e as Error).message }
   check('bridge quote: refused when it guarantees under 90% of what it quotes', low !== '', low)
   check('bridge quote: its status link is the v3 endpoint', checkRelayQuote(q('642839356284663'), want).status.includes('/intents/status/v3?requestId='))
+}
+
+// ---------------------------------------------------------------- the automatic burn-all, after review
+
+{
+  const HOUR = 3_600_000
+  const MIN = 60_000
+  const t0 = 1_797_040_000_000
+  const hist = [2.7941498152069564e-5, 2.7909946678067212e-5, 3.060992640814829e-5, 3.115057710497559e-5, 3.169949588988698e-5, 2.9622306157638865e-5, 2.9582921604454653e-5, 3.501576225817247e-5, 3.4289933255330156e-5]
+  const spike = 3.43e-5 // 11% over the median of the real readings: refused
+  const tryAt = (now: number, since?: number, last?: number) => {
+    const run = spikeStreak(since, last, now)
+    return { run, r: spikeOk(spike, hist, { pct: 10, burnAll: true, spikeSince: run, capHours: 6, now }) }
+  }
+
+  // refusals every 15 minutes for 6 hours in a row: the 6-hour cap lets the burn-all through
+  let since: number | undefined
+  let last: number | undefined
+  let capped = false
+  for (let t = t0; t <= t0 + 6 * HOUR; t += 15 * MIN) {
+    const { run, r } = tryAt(t, since, last)
+    if (r.ok) { capped = r.capped; break }
+    since = run ?? t
+    last = t
+  }
+  check('spike run: refusals every 15 minutes for 6 hours go ahead, capped', capped)
+
+  // the review's case: refused at 12:00 and 12:15, switched off at 12:30, on again two days later, and the
+  // first try then meets a spike: the old start time must not count, so it is refused, not capped
+  const twelve = t0
+  const old = { since: twelve, last: twelve + 15 * MIN }
+  const later = twelve + 48 * HOUR
+  const after = tryAt(later, old.since, old.last)
+  check('spike run: off, then on two days later, then a spike refuses (no stale 6 hours)', after.run === undefined && !after.r.ok && !after.r.capped)
+  // the same with a pause of 6 hours in the middle of a pending burn-all: no refusals while paused
+  const paused = tryAt(twelve + 6 * HOUR + 15 * MIN, twelve, twelve + 15 * MIN)
+  check('spike run: 6 hours paused do not count as refusals', paused.run === undefined && !paused.r.ok)
+  check('spike run: a gap of up to 45 minutes keeps the run, more ends it', spikeStreak(t0, t0 + HOUR, t0 + HOUR + SPIKE_GAP_MS) === t0 && spikeStreak(t0, t0 + HOUR, t0 + HOUR + SPIKE_GAP_MS + 1) === undefined)
+  check('spike run: nothing saved, no run', spikeStreak(undefined, undefined, t0) === undefined && spikeStreak(t0, undefined, t0) === undefined)
+  // an ordinary buyback never gets the cap, whatever is saved
+  check('spike run: an ordinary buyback is never capped', !spikeOk(spike, hist, { pct: 10, burnAll: false, spikeSince: t0 - 10 * HOUR, capHours: 6, now: t0 }).ok)
+
+  // no loop on stuck parts: what a burn-all could not move counts again only once new fees grow it
+  const min = 0.25
+  const due = (total: number, clear: number, lastAt: number, now: number) => burnAllDue({ totalUsd: total, clearableUsd: clear, thresholdUsd: 3, minUsd: min, lastAt, now, cooldownMs: HOUR, inFlight: false }).go
+  // the review's case: the wallet near its gas floor, so the market making's $0.40 of ETH fees cannot be
+  // set aside (no room), and a fee-token sale that reverts every time ($0.60); $3.20 waits in all
+  const stuckParts = { vault: 0, 'ratchetLp:due': 0.4, 'pos:p1:tokens': 0.6 }
+  const first = clearableNow(stuckParts, undefined, min)
+  check('no loop: before any burn-all every part worth $0.25 counts', Math.abs(first.usd - 1.0) < 1e-9 && first.left === undefined)
+  const left = { ...stuckParts } // the burn-all moved nothing: what each part held when it ended
+  let starts = 0
+  let marks: Record<string, number> | undefined = left
+  for (let h = 1; h <= 48; h++) {
+    const c = clearableNow(stuckParts, marks, min)
+    marks = c.left
+    if (due(3.2, c.usd, t0, t0 + h * HOUR)) starts++
+  }
+  check('no loop: $3.20 waiting with parts a burn-all could not move starts nothing in 48 hours', starts === 0, `${starts} starts`)
+  const grown = clearableNow({ ...stuckParts, 'pos:p1:tokens': 0.85 }, left, min)
+  check('no loop: a stuck part counts again once $0.25 of new fees grew it', Math.abs(grown.usd - 0.85) < 1e-9)
+  check('no loop: $0.24 of growth is not enough', clearableNow({ ...stuckParts, 'pos:p1:tokens': 0.84 }, left, min).usd === 0)
+  const moved = clearableNow({ ...stuckParts, 'pos:p1:tokens': 0 }, left, min)
+  check('no loop: a part moved by other means lowers its mark to where it is', moved.left?.['pos:p1:tokens'] === 0 && clearableNow({ ...stuckParts, 'pos:p1:tokens': 0.3 }, moved.left, min).usd === 0.3)
+  check('no loop: a new part (a new position) counts from its first fees', clearableNow({ ...stuckParts, 'pos:p2:fees': 0.3 }, left, min).usd === 0.3)
+  check('no loop: a closed position drops out of the marks', !('pos:p1:tokens' in (clearableNow({ vault: 0, 'ratchetLp:due': 0.4 }, left, min).left ?? {})))
+  check('no loop: float sums a hair under still count (0.65 - 0.40)', clearableNow({ a: 0.65 }, { a: 0.4 }, min).usd === 0.65)
+
+  // the trigger, read the way the hub reads it
+  check('trigger: BURN_ALL_USD unset is the owner\'s $3', burnAllUsdFrom(undefined) === 3 && burnAllUsdFrom('') === 3 && burnAllUsdFrom('x') === 3)
+  check('trigger: BURN_ALL_USD=0 is off, 5 is 5', burnAllUsdFrom('0') === 0 && burnAllUsdFrom('5') === 5)
+
+  // the dollar picks' change: what its own Swap log paid, never what else reached the wallet
+  const word = (x: bigint) => (x < 0n ? (1n << 256n) + x : x).toString(16).padStart(64, '0')
+  const pm = '0x8366a39cc670b4001a1121b8f6a443a643e40951'
+  const pid = '0x' + 'aa'.repeat(32)
+  const swapLog = (a0: bigint, a1: bigint, id = pid, addr = pm) => ({ address: addr, topics: [V4_SWAP_TOPIC, id, '0x' + '00'.repeat(12) + '66a9893cc07d91d95644aedd05d03f95e1dba8af'], data: '0x' + word(a0) + word(a1) + word(79228162514264337593543950336n) + word(10n ** 18n) + word(-200n) + word(100n) })
+  const swapped = swapOutOf([{ address: '0x52e65b17fb6e5ba00ed806f37afcd2daa50271ca', topics: ['0xdead'], data: '0x' }, swapLog(141_234_567_890_123n, -420_000n)], pm, pid, false)
+  check('picks change: the ETH out is the Swap log\'s amount0 (USDG in, ETH out)', swapped === 141_234_567_890_123n, String(swapped))
+  check('picks change: another pool\'s Swap log is not ours', swapOutOf([swapLog(5n, -1n, '0x' + 'bb'.repeat(32))], pm, pid, false) === undefined)
+  check('picks change: a log not from the pool manager is not ours', swapOutOf([swapLog(5n, -1n, pid, '0x000000000000000000000000000000000000dEaD')], pm, pid, false) === undefined)
+  check('picks change: the coin paid in is never counted as paid out', swapOutOf([swapLog(-5n, 7n)], pm, pid, false) === undefined && swapOutOf([swapLog(-5n, 7n)], pm, pid, true) === 7n)
+
+  // Robinhood Chain books a bridged fill only as far as the wallet still holds it
+  const E18 = 10n ** 18n
+  check('bridge credit: the wallet holds it all, all of it is booked', bridgeCreditable({ fillWei: 698_536_192_954_973n, walletWei: 3n * E18 / 1000n, floorWei: 5n * E18 / 10_000n, keptWei: E18 / 1000n }) === 698_536_192_954_973n)
+  check('bridge credit: spent before it was kept aside, only what is left is booked', bridgeCreditable({ fillWei: 698_536_192_954_973n, walletWei: 1_900_000_000_000_000n, floorWei: 500_000_000_000_000n, keptWei: 1_000_000_000_000_000n }) === 400_000_000_000_000n)
+  check('bridge credit: nothing left past the floor and what is kept, nothing booked', bridgeCreditable({ fillWei: 698_536_192_954_973n, walletWei: 1_000_000_000_000_000n, floorWei: 500_000_000_000_000n, keptWei: 600_000_000_000_000n }) === 0n)
+
+  // a fill booked by hand is booked with the bridge it pays, so the bridge closes on Elysium too
+  const r1 = '0x' + '5e'.repeat(32)
+  const r2 = '0x' + '6f'.repeat(32)
+  const exp1 = { requestId: r1, depositId: '0x93f7462eb917282f211fddc78f0236a5bf1b984cddb34b35c79086f64b0a236a', quotedOutWei: '699007837698880', minOutWei: String((699_007_837_698_880n * 96n) / 100n) }
+  const exp2 = { requestId: r2, depositId: '0x' + '12'.repeat(32), quotedOutWei: '2000000000000000', minOutWei: '1900000000000000' }
+  const fill11 = { value: 698_536_192_954_973n, input: '0x93f7462eb917282f211fddc78f0236a5bf1b984cddb34b35c79086f64b0a236a' }
+  check('manual credit: the 11 December fill finds its bridge by the deposit id it carries', bridgeOfFill([exp2, exp1], fill11).requestId === r1)
+  check('manual credit: a fill with no calldata finds the one bridge its value fits', bridgeOfFill([exp2, exp1], { value: fill11.value }).requestId === r1)
+  check('manual credit: two bridges it fits: the owner must name one', Boolean(bridgeOfFill([exp1, { ...exp1, requestId: r2, depositId: undefined }], { value: fill11.value }).error))
+  check('manual credit: the request named is used', bridgeOfFill([exp1, exp2], { value: 1_950_000_000_000_000n }, r2).requestId === r2)
+  check('manual credit: a request named that the fill does not fit is refused', Boolean(bridgeOfFill([exp1, exp2], fill11, r2).error))
+  check('manual credit: a malformed request id is refused', Boolean(bridgeOfFill([exp1], fill11, '0x12').error))
+  check('manual credit: a fill of no bridge on its way is booked with none', !bridgeOfFill([exp2], fill11).requestId && !bridgeOfFill([exp2], fill11).error)
+  check('manual credit: a bridge credited only by its fill (an older booking) counts as credited', creditedBridgeIds([{ requestId: r1, fillTx: DEC11_FILL.fillTx }, { requestId: r2 }], [], [DEC11_FILL.fillTx.toUpperCase().replace('0X', '0x')]).join() === r1)
+
+  // the review's case, counted across the hub: Elysium's $1.35 bridge arrived and an owner booked its fill
+  // by hand. Robinhood Chain's vault holds it; Elysium still says "arrived". Counted once.
+  const ely = { chain: 'elysium', mode: 'live', toBurn: toBurn({ vaultUsd: 0.3, agentOwedUsd: 0, feeTokensUsd: 0, ratchetLpOwedUsd: 0, booksUsd: 0, bridgingUsd: 1.35 }), burnAll: { bridges: [{ requestId: r1, status: 'arrived', outUsd: 1.35, sentUsd: 1.4, fillTx: DEC11_FILL.fillTx }] } }
+  const rhv = (fills: string[], ids: string[] = []) => ({ chain: 'robinhood', mode: 'live', toBurn: toBurn({ vaultUsd: 1.35, agentOwedUsd: 0, feeTokensUsd: 0, ratchetLpOwedUsd: 0, booksUsd: 0 }), burnAll: { credited: ids, creditedFills: fills } })
+  const total = (ls: Record<string, any>[]) => countedLives(ls).reduce((a, l) => a + l.toBurn.totalUsd, 0)
+  check('in transit: a fill booked by hand with no request id is counted once', Math.abs(total([ely, rhv([DEC11_FILL.fillTx])]) - 1.65) < 1e-9, total([ely, rhv([DEC11_FILL.fillTx])]).toFixed(2))
+  check('in transit: and once under its request id', Math.abs(total([ely, rhv([], [r1])]) - 1.65) < 1e-9)
+  check('in transit: before any credit it is counted on Elysium only', Math.abs(total([ely, { ...rhv([]), toBurn: toBurn({ vaultUsd: 0, agentOwedUsd: 0, feeTokensUsd: 0, ratchetLpOwedUsd: 0, booksUsd: 0 }) }]) - 1.65) < 1e-9)
+}
+
+// ---------------------------------------------------------------- the hub's burn-all sequence
+
+{
+  type Obj = Record<string, any>
+  const HOUR = 3_600_000
+  let clock = 1_797_040_000_000
+  const mk = (o: { rhTotal: number; rhClear: number; elyTotal?: number; elyClear?: number; lastBurnAll?: number; off?: boolean; bridges?: Obj[] }) => ({
+    robinhood: { chain: 'robinhood', mode: 'live', toBurn: { totalUsd: o.rhTotal, clearableUsd: o.rhClear }, burnAll: { lastBurnAll: o.lastBurnAll ?? null, off: o.off ? { at: 0, why: 'x' } : null, credited: [] as string[], creditedFills: [] as string[] } },
+    elysium: { chain: 'elysium', mode: 'live', toBurn: { totalUsd: o.elyTotal ?? 0, clearableUsd: o.elyClear ?? 0 }, burnAll: { bridges: o.bridges ?? [] } },
+  } as Record<string, Obj>)
+  const harness = (world: Record<string, Obj>, answers: Record<string, (args: Obj) => unknown> = {}) => {
+    const calls: string[] = []
+    const sent: { chain: string; msg: Obj }[] = []
+    let release: () => void = () => {}
+    const gate = new Promise<void>((r) => { release = r })
+    const hub = burnAllHub({
+      chains: ['robinhood', 'elysium'],
+      ratchetChain: 'robinhood',
+      live: (c) => world[c],
+      up: () => true,
+      ask: async (c, action, args) => {
+        calls.push(`${c}:${action}`)
+        if (action === 'burnAll') await gate
+        const f = answers[`${c}:${action}`]
+        return f ? f(args) : { ok: true }
+      },
+      send: (chain, msg) => { sent.push({ chain, msg }) },
+      stopping: () => false,
+      thresholdUsd: burnAllUsdFrom(undefined),
+      now: () => clock,
+      sleep: async () => {},
+      log: () => {},
+    })
+    return { hub, calls, sent, release }
+  }
+
+  // $3.00 waiting does not start one; $3.01 does, read from each chain's report the way the hub reads it
+  const at300 = harness(mk({ rhTotal: 2.5, rhClear: 2.5, elyTotal: 0.5 }))
+  at300.release()
+  const r300 = await at300.hub.tick()
+  check('hub: $3.00 waiting on both chains starts nothing', !r300.started && at300.calls.length === 0, r300.why)
+  const at301 = harness(mk({ rhTotal: 2.51, rhClear: 2.51, elyTotal: 0.5 }))
+  at301.release()
+  const r301 = await at301.hub.tick()
+  check('hub: $3.01 waiting starts the burn-all on Robinhood Chain', r301.started && at301.calls.join() === 'robinhood:burnAll', at301.calls.join())
+
+  // never two at once: a second tick while the first one's burn-all is still running starts nothing
+  const flight = harness(mk({ rhTotal: 4, rhClear: 4 }))
+  const a = flight.hub.tick()
+  const b = await flight.hub.tick()
+  flight.release()
+  await a
+  check('hub: the in-flight guard holds a second tick', !b.started && flight.calls.filter((x) => x === 'robinhood:burnAll').length === 1, b.why)
+
+  // the cooldown comes from Robinhood Chain's own saved start, so a restarted hub (no memory) waits too
+  const fresh = harness(mk({ rhTotal: 4, rhClear: 4, lastBurnAll: clock - 30 * 60_000 }))
+  fresh.release()
+  const rf = await fresh.hub.tick()
+  check('hub: a restarted hub reads the last start from Robinhood Chain and waits the hour', !rf.started && fresh.calls.length === 0, rf.why)
+  const hourOn = harness(mk({ rhTotal: 4, rhClear: 4, lastBurnAll: clock - HOUR }))
+  hourOn.release()
+  check('hub: an hour after the last start it goes', (await hourOn.hub.tick()).started)
+
+  // the owner's switch on Robinhood Chain holds it
+  const off = harness(mk({ rhTotal: 9, rhClear: 9, off: true }))
+  off.release()
+  check('hub: burnAllOff on Robinhood Chain holds the hub', !(await off.hub.tick()).started && off.calls.length === 0)
+
+  // nothing it can move, however much waits: no start (the no-loop rule as the hub sees it)
+  const stuck = harness(mk({ rhTotal: 3.2, rhClear: 0, elyTotal: 1, elyClear: 0 }))
+  stuck.release()
+  check('hub: $4.20 waiting that no burn-all can move starts nothing', !(await stuck.hub.tick()).started && stuck.calls.length === 0)
+
+  // the order: Elysium's sweep first; its deposit is pushed to Robinhood Chain at once (before any wait),
+  // then the wait for the credit, then Robinhood Chain's burn-all
+  const rid = '0x' + 'cd'.repeat(32)
+  const world = mk({ rhTotal: 2, rhClear: 2, elyTotal: 1.5, elyClear: 1.5 })
+  const bridge = { requestId: rid, status: 'sent', depositTx: '0x' + '01'.repeat(32), quotedOutWei: '700000000000000', minOutWei: '680000000000000', outUsd: 1.02, sentUsd: 1.05, at: clock }
+  const seqH = harness(world, {
+    'elysium:burnAllSweep': () => {
+      // Robinhood Chain credits it on the hub's next look (what its report then says)
+      world.robinhood.burnAll.credited = [rid]
+      return { ok: true, bridged: true, requestId: rid, bridge }
+    },
+  })
+  seqH.release()
+  const rs = await seqH.hub.tick()
+  const pushAt = seqH.sent.findIndex((x) => x.chain === 'robinhood' && x.msg.type === 'bridgeSent' && x.msg.bridge.requestId === rid)
+  check('hub: Elysium sweeps first, then Robinhood Chain burns', rs.started && seqH.calls[0] === 'elysium:burnAllSweep' && seqH.calls.at(-1) === 'robinhood:burnAll', seqH.calls.join(' -> '))
+  check('hub: the deposit is passed to Robinhood Chain the moment Elysium answers', pushAt === 0, JSON.stringify(seqH.sent.map((x) => x.msg.type)))
+  clock += 2 * HOUR
 }
 
 // ---------------------------------------------------------------- admin lockout, on a real server

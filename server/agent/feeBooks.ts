@@ -157,6 +157,32 @@ export function clearable(parts: number[], minUsd: number): number {
   return s
 }
 
+/** What a burn-all can move now, part by part (`parts`, dollars by name: the vault, each position's fees
+ *  and fee tokens, the market making's fees, the dollar picks' fees...), and never the same stuck part
+ *  twice. Why: a part can stay unmoved by a burn-all for reasons no figure shows (a sale that reverts,
+ *  no pool to change the picks' dollars, the market making closing, the wallet too near its gas floor
+ *  to set fees aside). Counted again and again, it would start a burn-all every hour that moves nothing.
+ *
+ *  So each burn-all, when it ends, saves what every part still holds (`left`, agent.ts burnAll). A part
+ *  counts only once it is worth `minUsd` and has grown by at least `minUsd` of NEW fees over what it
+ *  held then: the cooldown is reset by new fees only, never by the clock. A part that has since dropped
+ *  under what it held (moved by the ordinary collect, say) lowers its mark to where it is, so its next
+ *  fees count from there. Parts no longer listed (a position closed) drop out of the marks.
+ *  Returns the dollars that count, and the marks to keep. */
+export function clearableNow(parts: Record<string, number>, left: Record<string, number> | undefined, minUsd: number): { usd: number; left: Record<string, number> | undefined } {
+  let usd = 0
+  const next: Record<string, number> = {}
+  for (const [k, raw] of Object.entries(parts)) {
+    const x = Number.isFinite(raw) && raw > 0 ? raw : 0
+    const mark = left?.[k]
+    const base = mark !== undefined && Number.isFinite(mark) ? Math.min(mark, x) : undefined
+    if (base !== undefined) next[k] = base
+    // a hair under, as a float sum can land (0.65 - 0.4 = 0.2499...), still counts
+    if (x >= minUsd - 1e-9 && (base === undefined || x - base >= minUsd - 1e-9)) usd += x
+  }
+  return { usd, left: left ? next : undefined }
+}
+
 /** Whether the hub starts a burn-all now (server/hub.ts). The rule the owner chose: once what waits to be
  *  burned on every chain together (the home page's figure) is MORE than `thresholdUsd`, burn all of it.
  *  Compared in cents, as the page shows it: $3.00 does not start one, $3.01 does.
@@ -185,10 +211,25 @@ export function median(xs: number[]): number {
   return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2
 }
 
+/** How far apart two spike-check refusals of a pending burn-all may be and still count as "in a row".
+ *  A pending burn-all is tried every 15 minutes; a longer gap (the agent paused or restarted, the
+ *  burn-all switched off and on, a burn-all that ended and a new one later) starts the count again. */
+export const SPIKE_GAP_MS = 45 * 60_000
+
+/** When the current run of spike-check refusals began, or undefined when there is no run going on:
+ *  `since` is when the saved run began and `last` the latest refusal in it. A run whose latest refusal
+ *  is more than `gapMs` old is over, so the hours the agent was paused or the burn-all was off never
+ *  count toward the cap. */
+export function spikeStreak(since: number | undefined, last: number | undefined, now: number, gapMs = SPIKE_GAP_MS): number | undefined {
+  if (since === undefined || last === undefined || !(now - last <= gapMs) || last < since) return undefined
+  return since
+}
+
 /** The buyback's spike check: no buying while $RATCHET is more than `pct` percent above the median of
  *  the hourly readings before the last one (`history`, oldest first, the last seven). A burn-all's
  *  buyback refused again and again since `spikeSince` goes ahead once that is `capHours` old, so a
- *  price that settles higher does not hold the burn forever; an ordinary buyback is never capped. */
+ *  price that settles higher does not hold the burn forever; an ordinary buyback is never capped.
+ *  `spikeSince` must come from spikeStreak, so only refusals in a row count. */
 export function spikeOk(price: number, history: number[], o: { pct: number; burnAll: boolean; spikeSince?: number; capHours: number; now: number }): { ok: boolean; ref: number; capped: boolean } {
   const ref = median(history.slice(-7, -1).filter((p) => p > 0))
   if (!ref || !(price > ref * (1 + o.pct / 100))) return { ok: true, ref, capped: false }
@@ -281,7 +322,9 @@ export function bridgeCredit(a: {
   if (st.originChainId !== a.from.chainId) return { ok: false, why: `the request came from chain ${st.originChainId}, not ${a.from.chainId}`, final: true }
   if (st.destinationChainId !== a.to.chainId) return { ok: false, why: `the request went to chain ${st.destinationChainId}, not ${a.to.chainId}`, final: true }
   if (!(st.inTxHashes ?? []).some((h) => same(h, a.expected.depositTx))) return { ok: false, why: 'the request is not the deposit Elysium sent', final: true }
-  if (!same(a.depositFrom, a.from.address)) return { ok: false, why: `the deposit was sent by ${a.depositFrom ?? 'nobody known'}, not the treasury`, final: true }
+  // a read of Elysium that failed (or a node that does not know the deposit yet) proves nothing: ask again
+  if (a.depositFrom === undefined) return { ok: false, why: 'the deposit\'s sender could not be read on Elysium yet' }
+  if (!same(a.depositFrom, a.from.address)) return { ok: false, why: `the deposit was sent by ${a.depositFrom}, not the treasury`, final: true }
   const fills = st.txHashes ?? []
   if (fills.length !== 1) return { ok: false, why: `Relay names ${fills.length} fills, not one` }
   const f = a.fill
@@ -297,21 +340,36 @@ export function bridgeCredit(a: {
   return { ok: true, wei: f.value, fillTx: f.hash }
 }
 
+/** One receipt read for a send's hash: its status, `null` when the node positively answered that it
+ *  has no receipt for it (viem's TransactionReceiptNotFoundError), or `'error'` when the read itself
+ *  failed (a 429, a timeout, a node behind the others). Only the first two say anything. */
+export type SendRead = 'success' | 'reverted' | null | 'error'
+
+/** How long a send's nonce must be seen used by another transaction, with every one of its hashes
+ *  positively unknown to the node, before it is taken as never landing: a node that is behind the
+ *  one that answered the nonce can say "no receipt" for a send that did land. Asked again after this
+ *  long, every node has caught up. */
+export const NONCE_GONE_CONFIRM_MS = 5 * 60_000
+
 /** What became of a send written down before its broadcast (a buyback, a bridge deposit, a change of
- *  dollars), as far as the chain tells after a restart. landed: one of its hashes has a successful
- *  receipt. failed: none can land any more (every one reverted, its nonce went to another transaction,
- *  nothing was ever signed, or it is unknown to the node for over 30 minutes): its money goes back.
- *  pending: wait and ask again. */
-export function sendOutcome(a: { hashes: number; receipts: ('success' | 'reverted' | null)[]; nonceUsed: boolean; known: boolean; ageMs: number }): 'landed' | 'failed' | 'pending' {
+ *  dollars), as far as the chain tells after a restart. Money goes back to the vault on 'failed', so
+ *  'failed' needs positive answers from the node, never a read that failed.
+ *  landed: one of its hashes has a successful receipt.
+ *  failed: none can land any more: nothing was ever signed; every hash has a reverted receipt; its
+ *  nonce was taken by another transaction and that has been seen for NONCE_GONE_CONFIRM_MS
+ *  (`nonceGoneMs`, from the first time it was seen); or the node has said "unknown" for every hash
+ *  (`known` false) for over 30 minutes since it was sent.
+ *  pending: anything else, including any read that failed (`'error'`, `known` undefined): wait and
+ *  ask again. */
+export function sendOutcome(a: { hashes: number; receipts: SendRead[]; nonceUsed: boolean; nonceGoneMs?: number; known: boolean | undefined; ageMs: number }): 'landed' | 'failed' | 'pending' {
   if (a.receipts.includes('success')) return 'landed'
   if (a.hashes === 0) return 'failed'
-  if (a.receipts.length && a.receipts.every((r) => r === 'reverted')) return 'failed'
-  if (a.receipts.some((r) => r === null)) {
-    if (a.nonceUsed) return 'failed'
-    if (!a.known && a.ageMs > 30 * 60_000) return 'failed'
-    return 'pending'
-  }
-  return 'failed'
+  // a read that failed says nothing either way: never put money back on it
+  if (a.receipts.length !== a.hashes || a.receipts.includes('error')) return 'pending'
+  if (a.receipts.every((r) => r === 'reverted')) return 'failed'
+  if (a.nonceUsed) return (a.nonceGoneMs ?? 0) >= NONCE_GONE_CONFIRM_MS ? 'failed' : 'pending'
+  if (a.known === false && a.ageMs > 30 * 60_000) return 'failed'
+  return 'pending'
 }
 
 /** Raw dollars of the stablecoin to change into native coin to pay `dueUsd` of the dollar picks' fees to
@@ -320,4 +378,83 @@ export function picksChange(dueUsd: number, freeRaw: bigint, decimals: number, m
   if (!(dueUsd >= minUsd)) return 0n
   const raw = BigInt(Math.floor(dueUsd * 10 ** decimals))
   return raw > 0n && raw <= freeRaw ? raw : 0n
+}
+
+/** The Uniswap v4 PoolManager's Swap event: Swap(PoolId indexed id, address indexed sender, int128
+ *  amount0, int128 amount1, uint160 sqrtPriceX96, uint128 liquidity, int24 tick, uint24 fee). Its
+ *  amounts are the swapper's: positive is what the swapper received, negative what it paid. */
+export const V4_SWAP_TOPIC = '0x40e9cecb9f5f1f1c5b9c97dec2917b7ee92e57ba5563708daca94dd84ad7112f'
+
+/** What a v4 swap paid out, read from its own receipt (the PoolManager's Swap log of that pool), in the
+ *  coin it paid: currency1 for `zeroForOne`, else currency0 (the native coin, for a change of dollars
+ *  into it). Undefined when the receipt has no such log. Unlike a balance read before and after, no
+ *  other coin that reached the wallet meanwhile (a bridge fill, fees unwrapped by another book) can be
+ *  mistaken for it. */
+export function swapOutOf(logs: { address: string; topics: readonly string[]; data: string }[], poolManager: string, poolId: string, zeroForOne: boolean): bigint | undefined {
+  const int128 = (word: string) => {
+    const v = BigInt(`0x${word}`)
+    return v >= 1n << 255n ? v - (1n << 256n) : v
+  }
+  let out = 0n
+  let seen = false
+  for (const l of logs) {
+    if (l.address.toLowerCase() !== poolManager.toLowerCase() || l.topics[0]?.toLowerCase() !== V4_SWAP_TOPIC || l.topics[1]?.toLowerCase() !== poolId.toLowerCase()) continue
+    const d = l.data.replace(/^0x/, '')
+    if (d.length < 128) continue
+    const amount = int128(d.slice(zeroForOne ? 64 : 0, zeroForOne ? 128 : 64))
+    if (amount > 0n) out += amount
+    seen = true
+  }
+  return seen && out > 0n ? out : undefined
+}
+
+/** Native coin (wei) Robinhood Chain may credit to its fee vault for a bridge fill it is about to book:
+ *  the fill, but never more than the wallet still holds past its hard gas floor and everything already
+ *  kept in it (`keptWei`: the vault, the other books' coin, fees not set aside, other bridges on their
+ *  way). Relay pays a second or so after the deposit, before the hub tells Robinhood Chain to keep the
+ *  coin aside; if another book spent it meanwhile, it is treasury capital now, and crediting it would
+ *  make the buyback burn capital. */
+export function bridgeCreditable(a: { fillWei: bigint; walletWei: bigint; floorWei: bigint; keptWei: bigint }): bigint {
+  const room = feeRoom(a.walletWei, a.floorWei, a.keptWei)
+  return a.fillWei < room ? a.fillWei : room
+}
+
+/** Which bridge on its way (Robinhood Chain's `expected`, from Elysium's books) a fill booked by an owner
+ *  closes, so the bridge is never left open on Elysium once its fees are in Robinhood Chain's vault:
+ *  the request the owner names (refused when its fill does not fit it); else the one whose deposit id
+ *  the fill carries; else the only one whose guaranteed-to-quoted range (up to 5% over the quote) holds
+ *  the fill's value. Several that fit: the owner must name it. None: a fill of no bridge known here
+ *  (an older one, sent by hand), booked with no request. */
+export function bridgeOfFill(expected: { requestId: string; depositId?: string; quotedOutWei: string; minOutWei: string }[], fill: { value: bigint; input?: string }, requestId?: string): { requestId?: string; error?: string } {
+  const fits = (e: { quotedOutWei: string; minOutWei: string }) => {
+    try {
+      return fill.value >= BigInt(e.minOutWei) && fill.value * 100n <= BigInt(e.quotedOutWei) * 105n
+    } catch {
+      return false
+    }
+  }
+  if (requestId !== undefined) {
+    const id = String(requestId).toLowerCase()
+    if (!/^0x[0-9a-f]{64}$/.test(id)) return { error: 'requestId must be a Relay request id (0x and 64 hex digits)' }
+    const e = expected.find((x) => x.requestId.toLowerCase() === id)
+    if (e && !fits(e)) return { error: `the fill does not fit the request ${id}: it pays outside what Relay guaranteed and quoted` }
+    return { requestId: id }
+  }
+  const input = (fill.input ?? '').toLowerCase()
+  const byId = expected.filter((e) => e.depositId && input === e.depositId.toLowerCase())
+  if (byId.length === 1) return { requestId: byId[0].requestId.toLowerCase() }
+  const byValue = expected.filter(fits)
+  if (byValue.length === 1) return { requestId: byValue[0].requestId.toLowerCase() }
+  if (byValue.length > 1 || byId.length > 1) return { error: `the fill fits ${Math.max(byValue.length, byId.length)} bridges on their way; name the one it pays with "requestId"` }
+  return {}
+}
+
+/** The request ids of Elysium's bridges that Robinhood Chain has credited: credited under their request
+ *  id, or booked by their fill's hash (an owner's booking made before it carried the request id). The hub
+ *  counts these once (transitOnce) and tells Elysium to close them. */
+export function creditedBridgeIds(bridges: { requestId: string; fillTx?: string }[], creditedIds: Iterable<string>, creditedFills: Iterable<string>): string[] {
+  const ids = new Set([...creditedIds].map((x) => String(x).toLowerCase()))
+  const fills = new Set([...creditedFills].map((x) => String(x).toLowerCase()))
+  for (const b of bridges) if (b.fillTx && fills.has(b.fillTx.toLowerCase())) ids.add(b.requestId.toLowerCase())
+  return [...ids]
 }

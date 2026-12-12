@@ -556,6 +556,13 @@ export class RatchetLp {
     return [r[1], r[2]] as const
   }
 
+  /** Whether a burn-all could collect the position's fees now (collectForBurn): live, open, not closing,
+   *  no opening half done. The worker counts its owed fees as movable only then. */
+  canCollectForBurn(): boolean {
+    const p = this.active()
+    return Boolean(this.enabled && !this.stopped && this.pool && p && !p.closeAsked && !this.book.pending && isLive())
+  }
+
   /** The automatic burn-all (agent.ts burnAll): collect the range's fees now, whatever the hour, when
    *  they are worth at least `minUsd`. The burn-all already holds the agent's lock, so this does not take
    *  it again (locked() would wait for itself); nothing here can run beside a round's own send, since
@@ -563,7 +570,7 @@ export class RatchetLp {
    *  under way. Returns the dollars collected, or null when nothing was due. */
   async collectForBurn(minUsd: number): Promise<{ ok: boolean; usd: number } | null> {
     const p = this.active()
-    if (!this.enabled || this.stopped || !this.pool || !p || p.closeAsked || this.book.pending || !isLive()) return null
+    if (!this.canCollectForBurn() || !p) return null
     await this.value(p)
     const owed = p.last?.owedUsd ?? 0
     if (owed < minUsd) return null

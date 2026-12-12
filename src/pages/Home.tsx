@@ -109,9 +109,26 @@ function buybackState(w: World, nextMs: number) {
   const home = chains.find((c) => c.ratchetChain)
   const wait = waitingToBurn(w).byChain
   const pendingOn = (chain: string) => wait.find((c) => c.chain === chain)?.usd ?? 0
-  const away = chains.filter((c) => !c.ratchetChain).map((c) => ({ name: c.chainName, usd: pendingOn(c.chain) })).filter((c) => c.usd >= 0.005)
   const auto = burnAllRule(w)
-  const awayNote = away.map((c) => `${fmtUsd(c.usd, { compact: false })} on ${c.name}${auto.bridgeMinUsd > 0 ? ` crosses the bridge once it reaches ${fmtUsd(auto.bridgeMinUsd, { compact: false })}` : ' waits for the bridge'}`).join(' · ')
+  const money = (x: number) => fmtUsd(x, { compact: false })
+  // Each chain away from $RATCHET's, by where its part is: already on its way across the bridge, given
+  // back by the bridge (waiting for an owner), or still on that chain. The rest only crosses inside an
+  // automatic burn, which needs the total of every chain over its threshold, and only once that
+  // chain's vault reaches the bridge minimum.
+  const awayNote = chains
+    .filter((c) => !c.ratchetChain)
+    .flatMap((c) => {
+      const usd = pendingOn(c.chain)
+      const transit = Math.max(0, Number(c.toBurn?.bridgingUsd) || 0)
+      const refund = Math.max(0, Number(c.toBurn?.refundUsd) || 0)
+      const rest = Math.max(0, usd - transit - refund)
+      const out: string[] = []
+      if (transit >= 0.005) out.push(`${money(transit)} on its way from ${c.chainName} across the bridge`)
+      if (refund >= 0.005) out.push(`${money(refund)} the bridge gave back on ${c.chainName}, waiting for an owner`)
+      if (rest >= 0.005) out.push(`${money(rest)} on ${c.chainName} ${auto.thresholdUsd > 0 && auto.bridgeMinUsd > 0 ? `crosses the bridge at the next automatic burn (from ${money(auto.bridgeMinUsd)})` : 'waits for the bridge'}`)
+      return out
+    })
+    .join(' · ')
   if (!home) return { ready: false, note: awayNote || 'no fees yet' }
   const minUsd = (home.buybackMinEth ?? 0) * home.ethUsd
   const ready = home.feeVaultUsd >= minUsd

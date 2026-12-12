@@ -1,5 +1,5 @@
 // The agent loop: read the chain, score new pools, enter, manage, collect, buy back RATCHET.
-import { BaseError, createPublicClient, formatEther, http, MethodNotFoundRpcError, MethodNotSupportedRpcError, parseAbiItem, parseEther, type Address, type Hex } from 'viem'
+import { BaseError, createPublicClient, formatEther, http, MethodNotFoundRpcError, MethodNotSupportedRpcError, parseAbiItem, parseEther, TransactionNotFoundError, TransactionReceiptNotFoundError, type Address, type Hex } from 'viem'
 import { checkGates, POLICY, rangeHalfWidth, scoreFactors, sizePct, totalScore, upOnlyTopPct, type Gates, type Signals } from '../../src/lib/policy.ts'
 import { capacityFor, exitReason, plannedSizeUsd } from './rules.ts'
 import { ADDR, DEAD, ETH, erc20Abi, positionManagerAbi, pub, treasury, NET } from './chain.ts'
@@ -14,9 +14,9 @@ import { freshState, loadState, saveState, type AgentState, type BridgeRec, type
 import { actor, buyAndBurn, closeNfts, Exec, collectFees, errText, isLive, keyOf, openBetween, openRange, openUpOnly, owedFees, pickTicks, restoreUnsettled, retried, sellTokens, settled, transientError, unsettledTxs, walletEth, blockLive, liveBlocked, type Opened, type StepResult } from './trader.ts'
 import type { PickFeed } from './pickFeed.ts'
 import { profitDue, type PropBook } from './propProfit.ts'
-import { bridgeCredit, bridgeDue, depositOf, feeRoom, feeWeiToSet, givenWeiOf, inTransit, newFees, picksChange, refundOf, sendOutcome, spikeOk, type FillTx } from './feeBooks.ts'
+import { bridgeCreditable, bridgeCredit, bridgeDue, bridgeOfFill, depositOf, feeRoom, feeWeiToSet, givenWeiOf, inTransit, newFees, picksChange, refundOf, sendOutcome, spikeOk, spikeStreak, swapOutOf, type FillTx, type SendRead } from './feeBooks.ts'
 import { PROP } from '../propamm/config.ts'
-import { approvalTxs, publicPool, slot0, swapTx, type PoolKey, simulate } from './v4.ts'
+import { approvalTxs, poolId, publicPool, slot0, swapTx, type PoolKey, simulate } from './v4.ts'
 import { relayQuote, relayStatus, TREASURIES } from './relay.ts'
 
 const HOUR = 3_600_000
@@ -1225,6 +1225,12 @@ export async function maybeBookPropProfit(force = false) {
 async function changePicksDue(startedAt: number, dueUsd: number, givenUsd: number, t: number) {
   const st = s()
   if (!isLive() || !st.ethUsd) return
+  // an earlier change whose outcome is not known yet (a crash, a receipt that never came) may still
+  // land and pay the same due: nothing more is changed until resolveSends has settled it
+  if ((st.sends ?? []).some((x) => x.kind === 'picksSwap')) {
+    console.log('[agent] dollar-pick fees wait: an earlier change of them has no known outcome yet')
+    return
+  }
   const me = actor()
   const dec = NET.usd.stableDecimals
   const bal = (await pub.readContract({ address: ADDR.stable, abi: erc20Abi, functionName: 'balanceOf', args: [me] })) as bigint
@@ -1253,7 +1259,8 @@ async function changePicksDue(startedAt: number, dueUsd: number, givenUsd: numbe
       return
     }
   }
-  const rec: SendRec = { kind: 'picksSwap', at: t, wei: '0', usd: dueUsd, minOutWei: minOut.toString(), hashes: [], auto: true, startedAt }
+  const id = poolId(pool.key)
+  const rec: SendRec = { kind: 'picksSwap', at: t, wei: '0', usd: dueUsd, minOutWei: minOut.toString(), hashes: [], auto: true, startedAt, poolId: id }
   st.sends = [...(st.sends ?? []), rec]
   saveState(st)
   const before = await walletEth()
@@ -1267,10 +1274,18 @@ async function changePicksDue(startedAt: number, dueUsd: number, givenUsd: numbe
   }
   const done = () => { st.sends = (st.sends ?? []).filter((x) => x !== rec) }
   if (r?.ok) {
-    const after = await walletEth()
-    // what the change paid in: the balance's rise with the gas added back, never under its least
-    const got0 = after - before + r.gasWei
-    const got = got0 >= minOut ? got0 : minOut
+    // What the change paid in, from its own receipt: the PoolManager's Swap log of this pool. Not the
+    // wallet's balance before and after, which would also take in any native coin that reached the
+    // wallet meanwhile (a bridge fill, fees another book unwrapped, a lagging node's older balance)
+    // and book that as pick fees. The swap reverts under minOut, so it paid at least that. With no log
+    // (never seen), the balance's rise with the gas added back, held between minOut and the quote.
+    const paid = swapOutOf(r.calls.flatMap((c) => c.logs), ADDR.poolManager, id, false)
+    let got: bigint
+    if (paid !== undefined) got = paid >= minOut ? paid : minOut
+    else {
+      const rise = (await walletEth()) - before + r.gasWei
+      got = rise < minOut ? minOut : rise > pool.out ? pool.out : rise
+    }
     done()
     st.feeEth = (BigInt(st.feeEth) + got).toString()
     st.propGiven = { ...st.propGiven, picks: { startedAt, usd: givenUsd + dueUsd } }
@@ -1287,24 +1302,31 @@ async function changePicksDue(startedAt: number, dueUsd: number, givenUsd: numbe
 
 /** What the agent's positions owe the burn and have not yet collected or sold, for the "waiting to burn"
  *  figure: their fees still in the ranges, and the fee tokens collected and not sold, in dollars; and
- *  each of them apart (`parts`), since a burn-all only collects or sells a part worth its minimum. */
+ *  each of them apart by name (`parts`: "pos:<id>:fees", "pos:<id>:tokens"), since a burn-all only
+ *  collects or sells a part worth its minimum, and one it could not move waits for new fees
+ *  (feeBooks.ts clearableNow). */
 export function owedToBurn() {
   const st = s()
   let owed = 0
   let feeTokens = 0
-  const parts: number[] = []
+  const parts: Record<string, number> = {}
   for (const pos of activePositions()) {
     owed += pos.pendingUsd
-    parts.push(pos.pendingUsd)
+    parts[`pos:${pos.id}:fees`] = pos.pendingUsd
     const p = st.pools[pos.poolId]
     if (p) {
       const f = units(BigInt(pos.feeTokens), pos.decimals) * p.price * st.ethUsd
       feeTokens += f
-      parts.push(f)
+      parts[`pos:${pos.id}:tokens`] = f
     }
   }
   return { owedUsd: owed, feeTokensUsd: feeTokens, parts }
 }
+
+/** Native coin (wei) the wallet can set aside now for fees that came into it as native coin (the market
+ *  making's unwrapped ETH), as a burn-all would (maybeBookPropProfit), from the last wallet reading: what
+ *  the worker counts as movable of that book's due. */
+export const feeRoomWei = () => (isLive() ? feeRoom(agent.walletWei, feeFloorWei(), BigInt(s().feeEth) + reservedNative() + spareNativeWei() + expectedWei()) : 0n)
 
 async function refreshRatchet() {
   const st = s()
@@ -1380,10 +1402,13 @@ async function maybeBuyback() {
   const t = now()
   if (!CONFIG.ratchetAddress || st.paused) return
   const p = st.burnAllPending
-  if (p && !st.burnAllOff) {
+  // switched off (BURN_ALL_USD=0, or the owner's burnAllOff): a pending burn-all ends here, so a flag
+  // saved before the switch can never buy on its own later
+  if (p && (st.burnAllOff || !(CONFIG.burnAllUsd > 0))) {
+    endBurnAll()
+  } else if (p) {
     if (eth(BigInt(st.feeEth)) * st.ethUsd < CONFIG.burnAllStepMinUsd) {
-      st.burnAllPending = undefined
-      st.spikeSince = undefined
+      endBurnAll()
       return
     }
     if (t - p.lastTry < 15 * 60_000) return
@@ -1421,17 +1446,31 @@ async function buyback(t: number, how: 'tick' | 'operator' | 'auto'): Promise<Bu
   if (!r?.poolId) { st.lastError = '$RATCHET pool not found yet; fees stay in the vault'; return { ok: false, error: st.lastError, feeVault: vault() } }
   // try again in 15 minutes instead of waiting the full interval
   const retrySoon = () => { st.lastBuyback = t - Math.max(0, CONFIG.buybackEveryHours * HOUR - 15 * 60_000) }
-  // Do not buy into a spike: compare with the hourly readings before this one.
-  const spike = spikeOk(r.price, r.history.map((h) => h.p), { pct: CONFIG.buybackMaxSpikePct, burnAll: auto, spikeSince: st.spikeSince, capHours: CONFIG.burnAllSpikeCapHours, now: t })
+  // the owner's switch or BURN_ALL_USD=0 set while this burn-all was on its way: it buys nothing
+  if (auto && (st.burnAllOff || !(CONFIG.burnAllUsd > 0))) {
+    endBurnAll()
+    return { ok: false, error: 'the automatic burn-all was switched off', feeVault: vault() }
+  }
+  // Do not buy into a spike: compare with the hourly readings before this one. Only refusals in a row
+  // count toward a burn-all's cap: a run whose latest refusal is over 45 minutes old (a pause, a
+  // restart, the switch off and on) starts again (feeBooks.ts spikeStreak).
+  const since = auto ? spikeStreak(st.spikeSince, st.spikeLast, t) : undefined
+  const spike = spikeOk(r.price, r.history.map((h) => h.p), { pct: CONFIG.buybackMaxSpikePct, burnAll: auto, spikeSince: since, capHours: CONFIG.burnAllSpikeCapHours, now: t })
   if (!spike.ok) {
     retrySoon()
-    if (auto) st.spikeSince ??= t
+    if (auto) {
+      st.spikeSince = since ?? t
+      st.spikeLast = t
+    }
     const why = `$RATCHET at ${r.price.toPrecision(4)} is over ${CONFIG.buybackMaxSpikePct}% above its 6-hour median ${spike.ref.toPrecision(4)}`
     console.log(`[agent] buyback waits: ${why}`)
     return { ok: false, error: `buyback waits: ${why}`, feeVault: vault(), pending: auto }
   }
   // the refusals in a row are over
-  if (auto) st.spikeSince = undefined
+  if (auto) {
+    st.spikeSince = undefined
+    st.spikeLast = undefined
+  }
   const key: PoolKey = { currency0: r.c0 as Address, currency1: r.c1 as Address, fee: r.fee, tickSpacing: r.tickSpacing, hooks: r.hooks as Address }
   // live, never past what the wallet holds now less the hard floor kept for gas
   let maxIn = fee
@@ -1506,12 +1545,18 @@ async function buyback(t: number, how: 'tick' | 'operator' | 'auto'): Promise<Bu
   const who = how === 'operator' ? ', started by the operator' : auto ? `, burned automatically once what waited passed ${usd(CONFIG.burnAllUsd)}${spike.capped ? ` (after ${CONFIG.burnAllSpikeCapHours} hours of spike-check refusals in a row)` : ''}` : ''
   event({ kind: 'buyback', title: `Bought back and burned ${fmt(burned)} RATCHET`, detail: `${usd(spentUsd)} of fees${who}${isLive() ? '' : ' · paper'}`, tx: res.hashes[0] }, t)
   // a burn-all is done once the vault is too small for another buyback step
-  if (auto && st.burnAllPending && vault() * st.ethUsd < CONFIG.burnAllStepMinUsd) {
-    st.burnAllPending = undefined
-    st.spikeSince = undefined
-  }
+  if (auto && st.burnAllPending && vault() * st.ethUsd < CONFIG.burnAllStepMinUsd) endBurnAll()
   await refreshRatchet()
   return { ok: true, burned, spentEth: eth(used), spentUsd, tx: res.hashes[0], feeVault: vault() }
+}
+
+/** A burn-all's buyback is over (done, switched off, or replaced by a new burn-all): nothing pending, and
+ *  its run of spike-check refusals is forgotten, so it can never shorten a later burn-all's 6 hours. */
+function endBurnAll() {
+  const st = s()
+  st.burnAllPending = undefined
+  st.spikeSince = undefined
+  st.spikeLast = undefined
 }
 
 /** Waits for the tick to finish, then runs `f` with the agent to itself. */
@@ -1591,22 +1636,25 @@ async function bridgeOut(value: bigint, t: number, auto: boolean) {
     threw = errText(e)
   }
   const to = CONFIG.ratchetChain === 'robinhood' ? 'Robinhood Chain' : 'Elysium'
+  // what the hub passes on to Robinhood Chain at once, so it keeps the coming ETH aside from the moment
+  // the deposit leaves (Relay pays a second or so later), not at the next minute's report
+  const view = () => ({ requestId: rec.requestId, status: rec.status, depositTx: rec.depositTx, depositId: rec.depositId, quotedOutWei: rec.quotedOutWei, minOutWei: rec.minOutWei, outUsd: rec.outUsd, sentUsd: rec.sentUsd, at: rec.at })
   if (r?.ok) {
     rec.status = 'sent'
     rec.depositTx = r.hashes.at(-1)
     rec.depositId = depositOf(r.calls.at(-1)?.logs ?? [])?.depositId
     event({ kind: 'buyback', title: `Sent ${usd(q.inUsd)} of fees to the bridge`, detail: `Fees earned on ${NET.name}, bridged through Relay to the treasury on ${to} (about ${usd(q.outUsd)} arrives)${auto ? ' by the automatic burn-all' : ''}. They burn there once Relay and both chains confirm the fill.`, tx: rec.depositTx }, t)
-    return { ok: true, hashes: r.hashes, plan, feeVault: eth(st.feeEth) }
+    return { ok: true, hashes: r.hashes, plan, bridge: view(), feeVault: eth(st.feeEth) }
   }
   if (rec.hashes.length && (threw || r?.unsettled)) {
     event({ kind: 'buyback', title: 'Bridge deposit sent, outcome not known yet', detail: `${threw || r?.error || 'no receipt'}. The fees stay out of the vault until the chain says what became of the deposit; if it never lands they go back.`, tx: rec.hashes.at(-1) }, t)
-    return { ok: false, pending: true, error: threw || r?.error, hashes: rec.hashes, plan }
+    return { ok: false, pending: true, error: threw || r?.error, hashes: rec.hashes, plan, bridge: view() }
   }
   rec.status = 'failed'
   rec.doneAt = now()
   st.feeEth = (BigInt(st.feeEth) + value).toString()
   event({ kind: 'buyback', title: 'Bridging fees failed', detail: `${threw || r?.error || 'unknown error'}. Nothing left the treasury; the fees are back in the vault.`, tx: rec.hashes.at(-1) }, t)
-  return { ok: false, error: threw || r?.error, hashes: rec.hashes, plan }
+  return { ok: false, error: threw || r?.error, hashes: rec.hashes, plan, bridge: undefined }
 }
 
 // ---------------------------------------------------------------- the automatic burn-all
@@ -1624,32 +1672,55 @@ export function setStableKept(read: () => bigint) {
   stableKept = read
 }
 
+/** Whether a failed read is the node's positive answer "no such transaction" (`kind`), as opposed to a
+ *  read that failed (a 429, a timeout, a node behind): only the first is evidence about a send. */
+const notFound = (e: unknown, kind: typeof TransactionReceiptNotFoundError | typeof TransactionNotFoundError) =>
+  e instanceof kind || (e instanceof BaseError && Boolean(e.walk((x) => x instanceof kind)))
+
 /** What the chain says about a send written down before its broadcast (feeBooks.ts sendOutcome), and
- *  the successful hash and its logs when it landed. */
-async function outcomeOf(hashes: string[], nonce: number | undefined, at: number) {
-  const receipts: ('success' | 'reverted' | null)[] = []
+ *  the successful hash and its logs when it landed. Every read keeps a failure apart from a "not found":
+ *  a receipt read that failed counts as 'error' and makes the outcome pending, never failed, since a
+ *  failed send puts its money back in the vault. `gone`: its nonce is taken by another transaction and
+ *  the node positively knows no receipt for any of its hashes (read again after the nonce was seen
+ *  taken); the caller keeps the time this was first seen (`goneAt`) and it counts only once it has
+ *  held for a few minutes. */
+async function outcomeOf(hashes: string[], nonce: number | undefined, at: number, goneAt?: number) {
+  const receipts: SendRead[] = []
   let landed: { hash: string; logs: { address: string; topics: readonly string[]; data: string }[] } | undefined
   const read = async () => {
     receipts.length = 0
     for (const h of hashes) {
-      const rc = await pub.getTransactionReceipt({ hash: h as Hex }).catch(() => undefined)
-      receipts.push(rc ? (rc.status === 'success' ? 'success' : 'reverted') : null)
-      if (rc?.status === 'success') landed = { hash: h, logs: rc.logs }
+      try {
+        const rc = await pub.getTransactionReceipt({ hash: h as Hex })
+        receipts.push(rc.status === 'success' ? 'success' : 'reverted')
+        if (rc.status === 'success') landed = { hash: h, logs: rc.logs }
+      } catch (e) {
+        receipts.push(notFound(e, TransactionReceiptNotFoundError) ? null : 'error')
+      }
     }
   }
   await read()
-  let nonceUsed = false
-  let known = false
-  if (hashes.length && !landed && receipts.some((x) => x === null)) {
+  let gone = false
+  let known: boolean | undefined = false
+  if (hashes.length && !landed && receipts.some((x) => x === null || x === 'error')) {
     const used = await pub.getTransactionCount({ address: actor(), blockTag: 'latest' }).catch(() => undefined)
     if (used !== undefined && nonce !== undefined && used > nonce) {
-      // it may have landed between the two reads
+      // it may have landed between the two reads; read after the nonce was seen taken, every hash must
+      // be positively unknown (or reverted) for the nonce to count as gone
       await read()
-      nonceUsed = !landed
+      gone = !landed && receipts.every((x) => x === null || x === 'reverted')
     }
-    for (const h of hashes) if (await pub.getTransaction({ hash: h as Hex }).then(() => true, () => false)) known = true
+    for (const h of hashes) {
+      try {
+        await pub.getTransaction({ hash: h as Hex })
+        known = true
+      } catch (e) {
+        if (!notFound(e, TransactionNotFoundError) && known === false) known = undefined
+      }
+    }
   }
-  return { out: sendOutcome({ hashes: hashes.length, receipts, nonceUsed, known, ageMs: now() - at }), landed }
+  const firstGone = gone ? (goneAt ?? now()) : undefined
+  return { out: sendOutcome({ hashes: hashes.length, receipts, nonceUsed: gone, nonceGoneMs: firstGone !== undefined ? now() - firstGone : 0, known, ageMs: now() - at }), landed, goneAt: firstGone }
 }
 
 /** After a restart (and before every burn-all), settles the sends written down before their broadcast
@@ -1660,7 +1731,9 @@ export async function resolveSends() {
   const st = s()
   if (!isLive() || !st.sends?.length) return
   for (const rec of [...st.sends]) {
-    const { out, landed } = await outcomeOf(rec.hashes, rec.nonce, rec.at)
+    if (agent.stopping) return
+    const { out, landed, goneAt } = await outcomeOf(rec.hashes, rec.nonce, rec.at, rec.goneAt)
+    rec.goneAt = goneAt
     if (out === 'pending') continue
     st.sends = (st.sends ?? []).filter((x) => x !== rec)
     const t = now()
@@ -1685,8 +1758,10 @@ export async function resolveSends() {
         event({ kind: 'buyback', title: 'Changing dollar-pick fees did not land', detail: 'Nothing changed hands; the fees stay in the treasury\'s dollars for the next burn-all.', tx: rec.hashes.at(-1) }, t)
         continue
       }
-      // its least is booked; anything above it stays with the treasury
-      const got = BigInt(rec.minOutWei ?? '0')
+      // what its own Swap log paid (never what else reached the wallet); with no such log, its least
+      const least = BigInt(rec.minOutWei ?? '0')
+      const paid = rec.poolId ? swapOutOf(landed!.logs, ADDR.poolManager, rec.poolId, false) : undefined
+      const got = paid !== undefined && paid >= least ? paid : least
       st.feeEth = (BigInt(st.feeEth) + got).toString()
       const g = st.propGiven?.picks
       if (rec.startedAt !== undefined) st.propGiven = { ...st.propGiven, picks: { startedAt: rec.startedAt, usd: (g && g.startedAt === rec.startedAt ? g.usd : 0) + (rec.usd ?? 0) } }
@@ -1705,7 +1780,9 @@ export async function resolveBridges() {
   for (const b of st.bridges ?? []) {
     const t = now()
     if (b.status === 'sending') {
-      const { out, landed } = await outcomeOf(b.hashes, b.nonce, b.at)
+      if (agent.stopping) return
+      const { out, landed, goneAt } = await outcomeOf(b.hashes, b.nonce, b.at, b.goneAt)
+      b.goneAt = goneAt
       if (out === 'landed') {
         b.status = 'sent'
         b.depositTx = landed!.hash
@@ -1750,25 +1827,62 @@ export function markBridgesCredited(ids: string[]) {
   }
 }
 
+/** A bridge Elysium sent, as the hub passes it on from Elysium's own books (or from Elysium's answer the
+ *  moment its deposit went out), checked: a Relay request id, still on its way, amounts that make sense.
+ *  Undefined for anything else. */
+function expectedOf(b: { requestId?: string; status?: string; depositTx?: string; depositId?: string; quotedOutWei?: string; minOutWei?: string; outUsd?: number; at?: number; fillTx?: string }): NonNullable<AgentState['bridgesExpected']>[string] | undefined {
+  const st = s()
+  const id = String(b.requestId ?? '').toLowerCase()
+  if (!/^0x[0-9a-f]{64}$/.test(id) || !['sending', 'sent', 'arrived'].includes(String(b.status))) return undefined
+  // credited already, under its request id or by its fill (an owner's booking)
+  if (Object.values(st.bridgedIn ?? {}).some((c) => c.requestId?.toLowerCase() === id)) return undefined
+  if (typeof b.fillTx === 'string' && st.bridgedIn?.[b.fillTx.toLowerCase()]) return undefined
+  try {
+    const quoted = BigInt(String(b.quotedOutWei))
+    const least = BigInt(String(b.minOutWei))
+    if (quoted <= 0n || least <= 0n || least > quoted) return undefined
+    return { requestId: id, depositTx: typeof b.depositTx === 'string' && /^0x[0-9a-fA-F]{64}$/.test(b.depositTx) ? b.depositTx : undefined, depositId: typeof b.depositId === 'string' ? b.depositId : undefined, quotedOutWei: quoted.toString(), minOutWei: least.toString(), outUsd: Number(b.outUsd) || 0, at: Number(b.at) || now(), note: st.bridgesExpected?.[id]?.note }
+  } catch {
+    return undefined
+  }
+}
+
+/** How long a bridge pushed the moment its deposit went out is kept aside while Elysium's next report
+ *  does not list it yet (Elysium reports after its next tick). */
+const PUSHED_GRACE_MS = 10 * 60_000
+
 /** Robinhood Chain: the bridges Elysium has sent and Robinhood Chain has not credited, as the hub passes
- *  them on from Elysium's own books (never from an admin request). Their ETH is kept out of every book's
- *  reach until the credit, and only these can be credited (creditBridge). */
-export function setBridgesExpected(list: { requestId?: string; status?: string; depositTx?: string; depositId?: string; quotedOutWei?: string; minOutWei?: string; outUsd?: number; at?: number }[]) {
+ *  them on from Elysium's own books every minute (never from an admin request). Their ETH is kept out of
+ *  every book's reach until the credit, and only these can be credited (creditBridge). A bridge the hub
+ *  pushed a moment ago (addBridgeExpected) stays while Elysium's report has not caught up with it. */
+export function setBridgesExpected(list: { requestId?: string; status?: string; depositTx?: string; depositId?: string; quotedOutWei?: string; minOutWei?: string; outUsd?: number; at?: number; fillTx?: string }[]) {
   const st = s()
   if (!CONFIG.ratchetAddress) return
-  const credited = new Set(Object.values(st.bridgedIn ?? {}).map((c) => c.requestId?.toLowerCase()).filter(Boolean))
   const next: NonNullable<AgentState['bridgesExpected']> = {}
+  const listed = new Set<string>()
   for (const b of list) {
-    const id = String(b.requestId ?? '').toLowerCase()
-    if (!/^0x[0-9a-f]{64}$/.test(id) || credited.has(id) || !['sending', 'sent', 'arrived'].includes(String(b.status))) continue
-    try {
-      const quoted = BigInt(String(b.quotedOutWei))
-      const least = BigInt(String(b.minOutWei))
-      if (quoted <= 0n || least <= 0n || least > quoted) continue
-      next[id] = { requestId: id, depositTx: typeof b.depositTx === 'string' && /^0x[0-9a-fA-F]{64}$/.test(b.depositTx) ? b.depositTx : undefined, depositId: typeof b.depositId === 'string' ? b.depositId : undefined, quotedOutWei: quoted.toString(), minOutWei: least.toString(), outUsd: Number(b.outUsd) || 0, at: Number(b.at) || now(), note: st.bridgesExpected?.[id]?.note }
-    } catch {}
+    listed.add(String(b.requestId ?? '').toLowerCase())
+    const e = expectedOf(b)
+    if (e) next[e.requestId] = e
+  }
+  for (const [id, e] of Object.entries(st.bridgesExpected ?? {})) {
+    // Elysium's report lists it (on its way or not any more): the report decides
+    if (listed.has(id) || e.pushedAt === undefined || now() - e.pushedAt > PUSHED_GRACE_MS) continue
+    if (expectedOf({ ...e, status: 'sent' })) next[id] = e
   }
   st.bridgesExpected = next
+}
+
+/** Robinhood Chain: one bridge whose deposit just went out on Elysium, pushed by the hub from Elysium's
+ *  answer: its ETH is kept aside at once, before the minute's report (Relay fills about a second after
+ *  the deposit). Only the hub sends it. */
+export function addBridgeExpected(b: { requestId?: string; status?: string; depositTx?: string; depositId?: string; quotedOutWei?: string; minOutWei?: string; outUsd?: number; at?: number }) {
+  const st = s()
+  if (!CONFIG.ratchetAddress) return
+  const e = expectedOf(b)
+  if (!e) return
+  const old = st.bridgesExpected?.[e.requestId]
+  st.bridgesExpected = { ...st.bridgesExpected, [e.requestId]: { ...e, depositTx: e.depositTx ?? old?.depositTx, depositId: e.depositId ?? old?.depositId, pushedAt: now() } }
 }
 
 /** Elysium's chain, read from Robinhood Chain to check who sent a bridge deposit (Relay's status does
@@ -1807,7 +1921,7 @@ async function creditBridge(args: { requestId?: string; send?: boolean }) {
   if (!c.ok) {
     if (c.final && exp.note !== c.why) {
       exp.note = c.why
-      event({ kind: 'reject', title: 'Bridged fees not credited', detail: `${c.why}. The request ${exp.requestId} needs an owner (feesArrived or feesArrivedOverride with the fill's hash).` })
+      event({ kind: 'reject', title: 'Bridged fees not credited', detail: `${c.why}. An owner should check the request ${exp.requestId}; if its fill did pay this treasury, book it with feesArrived (or feesArrivedOverride for a fill paid through a contract) giving the fill's hash and "requestId": "${exp.requestId}", which also closes the bridge on Elysium.` })
     }
     return { credited: false, why: c.why, final: Boolean(c.final) }
   }
@@ -1816,70 +1930,120 @@ async function creditBridge(args: { requestId?: string; send?: boolean }) {
     // checked again with the agent to itself: a fill is booked once
     const again = check()
     if (!again.ok || !st.bridgesExpected?.[id]) return { credited: false, why: again.ok ? 'credited already' : again.why }
-    st.feeEth = (BigInt(st.feeEth) + again.wei).toString()
-    st.bridgedIn = { ...st.bridgedIn, [again.fillTx.toLowerCase()]: { requestId: exp.requestId, fillTx: again.fillTx, wei: again.wei.toString(), at: now(), depositTx: exp.depositTx } }
+    // Only what the wallet still holds of it is booked. Relay pays about a second after the deposit and
+    // the coin is kept aside only from when the hub passes the bridge on: another book may have spent it
+    // in between, and booking it anyway would make the buyback burn treasury capital.
+    agent.walletWei = await walletEth()
+    const others = expectedWei() - BigInt(exp.quotedOutWei)
+    const kept = BigInt(st.feeEth) + reservedNative() + spareNativeWei() + unbookedFeeWei() + (others > 0n ? others : 0n)
+    const wei = bridgeCreditable({ fillWei: again.wei, walletWei: agent.walletWei, floorWei: feeFloorWei(), keptWei: kept })
+    const short = again.wei - wei
+    st.feeEth = (BigInt(st.feeEth) + wei).toString()
+    st.bridgedIn = { ...st.bridgedIn, [again.fillTx.toLowerCase()]: { requestId: exp.requestId, fillTx: again.fillTx, wei: wei.toString(), at: now(), depositTx: exp.depositTx, ...(short > 0n ? { shortWei: short.toString() } : {}) } }
     delete st.bridgesExpected![id]
-    event({ kind: 'buyback', title: `${usd(eth(again.wei) * st.ethUsd)} of bridged fees arrived`, detail: 'Fees earned on Elysium, bridged through Relay; Relay and both chains confirmed the fill. They burn with the next buyback.', tx: again.fillTx })
+    const shortNote = short > 0n ? ` Only ${usd(eth(wei) * st.ethUsd)} of the ${usd(eth(again.wei) * st.ethUsd)} it paid is still in the wallet beside what every book keeps there: the rest was spent before it could be kept aside, so it is not booked (the buyback never burns the treasury's own ETH).` : ''
+    event({ kind: 'buyback', title: `${usd(eth(wei) * st.ethUsd)} of bridged fees arrived`, detail: `Fees earned on Elysium, bridged through Relay; Relay and both chains confirmed the fill. They burn with the next buyback.${shortNote}`, tx: again.fillTx })
     saveState(st)
-    return { credited: true, wei: again.wei.toString(), eth: eth(again.wei), fillTx: again.fillTx, feeVault: eth(st.feeEth) }
+    return { credited: true, wei: wei.toString(), eth: eth(wei), ...(short > 0n ? { shortWei: short.toString() } : {}), fillTx: again.fillTx, feeVault: eth(st.feeEth) }
   })
+}
+
+/** What each part a burn-all could move holds now (dollars by part name), as the worker counts it for the
+ *  hub (server/worker.ts); saved when a burn-all ends (st.burnAllLeft), see feeBooks.ts clearableNow. */
+let burnParts: () => Record<string, number> = () => ({})
+export function setBurnParts(f: () => Record<string, number>) {
+  burnParts = f
+}
+/** A burn-all ran to its end: what every part still holds is written down, so a part it could not move
+ *  counts toward the next one only once new fees grow it. */
+function noteBurnAllLeft(t: number) {
+  try {
+    s().burnAllLeft = { at: t, parts: burnParts() }
+  } catch (e) {
+    console.error('[agent] could not note what the burn-all left:', errText(e).slice(0, 200))
+  }
+}
+/** Why a burn-all under way must stop before its next step, or '': the server shutting down, the owner's
+ *  switch (burnAllOff, set while it runs: the admin action does not wait for it), BURN_ALL_USD=0, or the
+ *  agent paused. */
+function burnAllHalt() {
+  const st = s()
+  if (agent.stopping) return 'the server is shutting down'
+  if (st.burnAllOff) return `switched off by an owner: ${st.burnAllOff.why}`
+  if (!(CONFIG.burnAllUsd > 0)) return 'the automatic burn-all is off (BURN_ALL_USD=0)'
+  if (st.paused) return 'the agent was paused'
+  return ''
 }
 
 /** Robinhood Chain: the automatic burn-all, sent by the hub once what waits to be burned on every chain
  *  passes CONFIG.burnAllUsd (or by the operator with "send": true). With the agent to itself, step by
- *  step, stopping between steps when the server shuts down: settle any send left open by a restart;
- *  collect every position's fees and sell their fee tokens worth CONFIG.burnAllStepMinUsd each; collect
- *  the $RATCHET market making's fees; set the fee books aside (the dollar picks' fees changed from their
- *  dollars); then one buyback of the whole vault, burned to the dead address. A buyback that cannot
- *  finish now stays pending (maybeBuyback tries again every 15 minutes). At most one an hour. */
+ *  step, stopping between steps when the server shuts down or the owner switches it off: settle any send
+ *  left open by a restart; collect every position's fees and sell their fee tokens worth
+ *  CONFIG.burnAllStepMinUsd each; collect the $RATCHET market making's fees; set the fee books aside (the
+ *  dollar picks' fees changed from their dollars); then one buyback of the whole vault, burned to the
+ *  dead address. A buyback that cannot finish now stays pending (maybeBuyback tries again every 15
+ *  minutes). At most one an hour. */
 async function burnAll(args: { send?: boolean }) {
   const st = s()
   if (!CONFIG.ratchetAddress) throw new Error(`$RATCHET does not trade on ${NET.name}: its burn-all is burnAllSweep (collect and bridge)`)
   if (!isLive()) throw new Error('the burn-all runs only live')
+  if (!(CONFIG.burnAllUsd > 0)) throw new Error('the automatic burn-all is off (BURN_ALL_USD=0)')
   if (st.burnAllOff) throw new Error(`the automatic burn-all is off: ${st.burnAllOff.why} (burnAllOn switches it back on)`)
   if (st.paused) throw new Error('the agent is paused: no buyback until it resumes')
   if (args.send !== true) return { plan: 'collect every fee worth $0.25 or more, set the fee books aside, change the dollar picks\' fees into ETH, then buy back and burn the whole fee vault', feeVaultUsd: eth(st.feeEth) * st.ethUsd, lastBurnAll: st.lastBurnAll ?? null, note: 'Add "send": true to run it now.' }
   return alone(async () => {
     const t = now()
     if (st.lastBurnAll && t - st.lastBurnAll < HOUR) throw new Error('the last burn-all started less than an hour ago')
+    const why0 = burnAllHalt()
+    if (why0) throw new Error(`the burn-all did not start: ${why0}`)
     st.lastBurnAll = t
+    // a new burn-all replaces any earlier pending one, and its spike-check refusals count from its own
+    endBurnAll()
     saveState(st)
     const steps: string[] = []
     const vaultUsd = () => eth(st.feeEth) * st.ethUsd
+    const stop = (why: string) => {
+      steps.push(`stopped: ${why}`)
+      return { ok: false, stopped: true, why, steps, feeVaultUsd: vaultUsd() }
+    }
     await resolveSends()
     if (st.sends?.length) steps.push(`${st.sends.length} earlier send(s) still settling`)
-    if (agent.stopping) return { stopped: true, steps }
+    if (burnAllHalt()) return stop(burnAllHalt())
     agent.walletWei = await walletEth()
     const v0 = vaultUsd()
     await maybeCollect(true)
     steps.push(`positions collected: vault ${usd(v0)} -> ${usd(vaultUsd())}`)
-    if (agent.stopping) return { stopped: true, steps }
+    if (burnAllHalt()) return stop(burnAllHalt())
     const rlp = await collectForBurn(CONFIG.burnAllStepMinUsd).catch((e: Error) => ({ ok: false, usd: 0, error: errText(e) }))
     if (rlp) steps.push(`$RATCHET market making ${rlp.ok ? `collected ${usd(rlp.usd)}` : 'collect failed'}`)
-    if (agent.stopping) return { stopped: true, steps }
+    if (burnAllHalt()) return stop(burnAllHalt())
     const v1 = vaultUsd()
     await maybeBookPropProfit(true)
     steps.push(`fee books set aside: vault ${usd(v1)} -> ${usd(vaultUsd())}`)
-    if (agent.stopping) return { stopped: true, steps }
+    if (burnAllHalt()) return stop(burnAllHalt())
     if (vaultUsd() < CONFIG.burnAllStepMinUsd) {
       steps.push(`the vault holds ${usd(vaultUsd())}, under ${usd(CONFIG.burnAllStepMinUsd)}: nothing to buy back`)
+      noteBurnAllLeft(t)
       return { ok: true, steps, feeVaultUsd: vaultUsd() }
     }
     st.burnAllPending = { since: t, lastTry: t, tries: 1 }
     const b = await buyback(t, 'auto')
     steps.push(b.ok ? `bought back and burned ${fmt(b.burned ?? 0)} RATCHET with ${usd(b.spentUsd ?? 0)}` : `buyback waits: ${b.error}`)
-    if (!b.ok && !b.pending) st.burnAllPending = undefined
-    if (b.ok && vaultUsd() < CONFIG.burnAllStepMinUsd) st.burnAllPending = undefined
+    if (!b.ok && !b.pending) endBurnAll()
+    if (b.ok && vaultUsd() < CONFIG.burnAllStepMinUsd) endBurnAll()
+    noteBurnAllLeft(t)
     return { ok: b.ok, steps, burned: b.burned ?? 0, tx: b.tx ?? null, feeVaultUsd: vaultUsd(), pending: Boolean(st.burnAllPending) }
   })
 }
 
 /** Elysium: its part of the burn-all, sent by the hub before Robinhood Chain's: settle the bridges, collect
  *  every fee worth CONFIG.burnAllStepMinUsd, set the fee books aside, then bridge the vault to Robinhood
- *  Chain once it holds CONFIG.bridgeMinUsd (unless AUTO_BRIDGE=off or the owner's bridgeOff). */
+ *  Chain once it holds CONFIG.bridgeMinUsd (unless AUTO_BRIDGE=off or the owner's bridgeOff). It stops
+ *  between steps like burnAll; the owner's bridgeOff is read again right before the bridge. */
 async function burnAllSweep(args: { send?: boolean }) {
   const st = s()
   bridgeEnds()
+  if (!(CONFIG.burnAllUsd > 0)) throw new Error('the automatic burn-all is off (BURN_ALL_USD=0)')
   if (st.burnAllOff) throw new Error(`the automatic burn-all is off on ${NET.name}: ${st.burnAllOff.why}`)
   if (args.send !== true) return { plan: `collect every fee worth $0.25 or more, set the fee books aside, then bridge the vault to Robinhood Chain once it holds ${usd(CONFIG.bridgeMinUsd)}`, feeVaultUsd: eth(st.feeEth) * st.ethUsd, autoBridge: CONFIG.autoBridge && !st.bridgeOff, note: 'Add "send": true to run it now.' }
   return alone(async () => {
@@ -1888,23 +2052,31 @@ async function burnAllSweep(args: { send?: boolean }) {
     st.lastBurnAll = t
     saveState(st)
     const steps: string[] = []
+    const stop = (why: string) => {
+      steps.push(`stopped: ${why}`)
+      return { ok: false, stopped: true, why, bridged: false, steps, feeVaultUsd: eth(st.feeEth) * st.ethUsd }
+    }
+    // pausing holds new positions only; the sweep moves fees, so it does not stop for a pause
+    const halt = () => (burnAllHalt() === 'the agent was paused' ? '' : burnAllHalt())
     await resolveBridges()
-    if (agent.stopping) return { stopped: true, steps }
+    if (halt()) return stop(halt())
     agent.walletWei = await walletEth()
     await maybeCollect(true)
-    if (agent.stopping) return { stopped: true, steps }
+    if (halt()) return stop(halt())
     await maybeBookPropProfit(true)
-    if (agent.stopping) return { stopped: true, steps }
+    if (halt()) return stop(halt())
     const vaultUsd = eth(st.feeEth) * st.ethUsd
     steps.push(`fees collected and set aside: vault ${usd(vaultUsd)}`)
     const due = bridgeDue({ vaultUsd, minUsd: CONFIG.bridgeMinUsd, on: CONFIG.autoBridge && !st.bridgeOff, bridges: st.bridges ?? [] })
     if (!due.go) {
       steps.push(`no bridge: ${due.why}`)
+      noteBurnAllLeft(t)
       return { ok: true, bridged: false, steps, feeVaultUsd: vaultUsd }
     }
     const r = await bridgeOut(BigInt(st.feeEth), t, true)
     steps.push(r.ok ? `bridged ${usd(r.plan.sentUsd)}, about ${usd(r.plan.arrivesUsd)} arrives` : `bridge ${r.pending ? 'sent, outcome not known yet' : `failed: ${r.error}`}`)
-    return { ok: r.ok, bridged: r.ok, requestId: r.plan.requestId, steps, feeVaultUsd: eth(st.feeEth) * st.ethUsd }
+    noteBurnAllLeft(t)
+    return { ok: r.ok, bridged: r.ok, requestId: r.plan.requestId, bridge: r.bridge ?? null, steps, feeVaultUsd: eth(st.feeEth) * st.ethUsd }
   })
 }
 
@@ -1925,6 +2097,8 @@ export function burnAllView() {
     sends: (st.sends ?? []).map((x) => ({ kind: x.kind, at: x.at, hashes: x.hashes })),
     bridges: [...open, ...(st.bridges ?? []).filter((b) => !open.includes(b)).slice(-10)],
     credited: Object.values(st.bridgedIn ?? {}).map((c) => c.requestId).filter((x): x is string => Boolean(x)),
+    // every fill booked, by hash: a bridge credited by its fill alone (an owner's booking) is closed too
+    creditedFills: Object.keys(st.bridgedIn ?? {}),
     expected: Object.keys(st.bridgesExpected ?? {}),
   }
 }
@@ -1949,7 +2123,9 @@ export async function adminAction(action: string, args: { amount?: number; id?: 
   if (action === 'burnAllOff' || action === 'burnAllOn') {
     const why = typeof args.why === 'string' && args.why ? args.why.slice(0, 200) : 'switched off by an owner'
     st.burnAllOff = action === 'burnAllOff' ? { at: now(), why } : undefined
-    if (action === 'burnAllOff') st.burnAllPending = undefined
+    // either way a pending burn-all and its run of spike-check refusals are over: switched back on, the
+    // next burn-all waits its own 6 hours of refusals before it may skip the spike check
+    endBurnAll()
     event({ kind: action === 'burnAllOff' ? 'reject' : 'enter', title: action === 'burnAllOff' ? 'Automatic burn-all switched off' : 'Automatic burn-all switched on', detail: action === 'burnAllOff' ? `${why}. Fees keep waiting; the ordinary buyback still runs every few hours.` : `What waits to be burned is burned by itself once it passes ${usd(CONFIG.burnAllUsd)}.` })
     saveState(st)
     return { burnAllOff: st.burnAllOff ?? null }
@@ -1961,6 +2137,23 @@ export async function adminAction(action: string, args: { amount?: number; id?: 
     event({ kind: action === 'bridgeOff' ? 'reject' : 'enter', title: action === 'bridgeOff' ? 'Automatic bridge switched off' : 'Automatic bridge switched on', detail: action === 'bridgeOff' ? `${why}. Fees stay in the vault on ${NET.name}.` : `The fee vault crosses to Robinhood Chain by itself once it holds ${usd(CONFIG.bridgeMinUsd)}${CONFIG.autoBridge ? '' : ' (but AUTO_BRIDGE=off is set)'}.` })
     saveState(st)
     return { bridgeOff: st.bridgeOff ?? null, autoBridge: CONFIG.autoBridge }
+  }
+  if (action === 'bridgeClose') {
+    // An owner action on Elysium: a bridge Robinhood Chain booked without this chain hearing of it (a
+    // fill booked there before bookings carried the request id, say) is closed by hand as credited, so it
+    // stops counting as on its way and the next bridge may go. Money does not move. Only a bridge whose
+    // deposit landed can be closed this way; one still "sending" is settled from the chain by itself.
+    bridgeEnds()
+    const b = (st.bridges ?? []).find((x) => x.requestId.toLowerCase() === String(args.requestId ?? '').toLowerCase())
+    if (!b || !(b.status === 'sent' || b.status === 'arrived')) throw new Error('no bridge with that request id whose deposit landed and that is not closed yet (sent or arrived)')
+    if (args.send !== true) return { bridge: b, note: 'Add "send": true to close it as credited on Robinhood Chain. Do this only once its fill is booked there.' }
+    const why = typeof args.why === 'string' && args.why ? args.why.slice(0, 200) : 'closed by an owner'
+    b.status = 'credited'
+    b.doneAt = now()
+    b.note = why
+    event({ kind: 'buyback', title: `Bridge of ${usd(b.sentUsd)} of fees closed by an owner`, detail: `${why}. It no longer counts as on its way; its fees are booked on Robinhood Chain.` })
+    saveState(st)
+    return { bridge: b }
   }
   if (action === 'bridgeRefundBooked') {
     // an owner action: a bridge Relay refunded came back on this chain; once its coins are native coin
@@ -2008,6 +2201,9 @@ export async function adminAction(action: string, args: { amount?: number; id?: 
     // owner names the fill. feesArrived takes only a plain payment to the treasury, for its own amount;
     // feesArrivedOverride (an owner action) books a fill paid another way (through a contract), for the
     // amount given. Either way a fill is booked once, whoever booked it first.
+    // The fill is booked with the Relay request it pays (`requestId`, or found from the bridges on their
+    // way: feeBooks.ts bridgeOfFill), so the bridge closes on Elysium too and its ETH stops being kept
+    // aside here. A fill of no known bridge (an older one sent by hand) is booked with none.
     const hash = String(args.tx ?? '')
     if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error('give "tx": the hash of the transaction that paid the fees into the treasury')
     if (st.bridgedIn?.[hash.toLowerCase()]) throw new Error(`the fill ${hash} was credited already`)
@@ -2029,18 +2225,35 @@ export async function adminAction(action: string, args: { amount?: number; id?: 
     }
     if (wei <= 0n) throw new Error('the transaction paid nothing')
     if (isLive() && wei > agent.walletWei) throw new Error(`the wallet only holds ${eth(agent.walletWei)} ${NET.native}`)
-    if (args.send !== true) return { wouldBook: eth(wei), wouldBookUsd: eth(wei) * st.ethUsd, tx: hash, note: 'Add "send": true to book it in the fee vault.' }
+    const match = bridgeOfFill(Object.values(st.bridgesExpected ?? {}), { value: wei, input: f?.input }, args.requestId !== undefined && args.requestId !== '' ? String(args.requestId) : undefined)
+    if (match.error) throw new Error(match.error)
+    const rid = match.requestId
+    if (rid && Object.values(st.bridgedIn ?? {}).some((c) => c.requestId?.toLowerCase() === rid)) throw new Error(`the request ${rid} was credited already`)
+    if (args.send !== true) return { wouldBook: eth(wei), wouldBookUsd: eth(wei) * st.ethUsd, tx: hash, requestId: rid ?? null, note: `Add "send": true to book it in the fee vault${rid ? ` and close the bridge ${rid}` : ''}.` }
     return alone(async () => {
       if (st.bridgedIn?.[hash.toLowerCase()]) throw new Error(`the fill ${hash} was credited already`)
+      if (rid && Object.values(st.bridgedIn ?? {}).some((c) => c.requestId?.toLowerCase() === rid)) throw new Error(`the request ${rid} was credited already`)
       st.feeEth = (BigInt(st.feeEth) + wei).toString()
       if (!isLive()) st.paperEth = (BigInt(st.paperEth) + wei).toString()
-      st.bridgedIn = { ...st.bridgedIn, [hash.toLowerCase()]: { fillTx: hash, wei: wei.toString(), at: now(), manual: true } }
-      event({ kind: 'buyback', title: `${usd(eth(wei) * st.ethUsd)} of bridged fees arrived`, detail: 'Fees earned on the other chain, booked by an owner; they burn with the next buyback.', tx: hash })
-      return { feeVault: eth(st.feeEth) }
+      st.bridgedIn = { ...st.bridgedIn, [hash.toLowerCase()]: { fillTx: hash, wei: wei.toString(), at: now(), manual: true, ...(rid ? { requestId: rid } : {}) } }
+      // the bridge it pays is closed here at once; the hub tells Elysium (burnAllView credited)
+      if (rid && st.bridgesExpected?.[rid]) {
+        const { [rid]: _done, ...rest } = st.bridgesExpected
+        st.bridgesExpected = rest
+      }
+      event({ kind: 'buyback', title: `${usd(eth(wei) * st.ethUsd)} of bridged fees arrived`, detail: `Fees earned on the other chain, booked by an owner${rid ? ` for the bridge ${rid}` : ''}; they burn with the next buyback.`, tx: hash })
+      return { feeVault: eth(st.feeEth), requestId: rid ?? null }
     })
   }
   if (action === 'pause') { st.paused = true; event({ kind: 'reject', title: 'Agent paused', detail: 'No new positions until resumed. Exits still run.' }); return { paused: true } }
-  if (action === 'resume') { st.paused = false; event({ kind: 'enter', title: 'Agent resumed', detail: 'Looking for new pools again.' }); return { paused: false } }
+  if (action === 'resume') {
+    st.paused = false
+    // the hours paused are no spike-check refusals: a pending burn-all's count starts again
+    st.spikeSince = undefined
+    st.spikeLast = undefined
+    event({ kind: 'enter', title: 'Agent resumed', detail: 'Looking for new pools again.' })
+    return { paused: false }
+  }
   if (action === 'exit') {
     // Close one position and sell its tokens; the agent keeps running. Its pool is dropped, so the
     // agent does not walk back in.

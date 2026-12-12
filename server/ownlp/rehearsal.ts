@@ -968,7 +968,31 @@ await lp.stop()
 
 // ------------------------------------------------------------------ 18. Robinhood Chain: quoting and the pool arbitrage off by default
 await step('Robinhood Chain with no setting: the quoter posts nothing and the pool arbitrage is off; only the chain\'s own setting turns them on; Elysium unchanged')
-const inv0 = (await pub.readContract({ address: HOOK, abi: hookAbi, functionName: 'inventory' })) as [bigint, bigint]
+{
+  // The hook on mainnet is empty since the Safe withdrew its coins (December 2026). On the fork the Safe
+  // (impersonated, its owners' signatures not needed here) puts a little back first, so this step reads
+  // parked coins and step 19 has both coins to withdraw. Nothing of the treasury's moves.
+  const [n0, s0] = (await pub.readContract({ address: HOOK, abi: hookAbi, functionName: 'inventory' })) as [bigint, bigint]
+  if (n0 === 0n || s0 === 0n) {
+    const addN = n0 === 0n ? 10n ** 16n : 0n // 0.01 ETH
+    const addS = s0 === 0n ? 25n * 10n ** 6n : 0n // $25
+    await fork('anvil_impersonateAccount', [SAFE_ADDRESS])
+    await fork('anvil_setBalance', [SAFE_ADDRESS, toHex((await pub.getBalance({ address: SAFE_ADDRESS })) + addN + 10n ** 17n)])
+    const send = async (to: Address, data: Hex, value = 0n) => {
+      const rc = await receipt(await fork('eth_sendTransaction', [{ from: SAFE_ADDRESS, to, data, value: toHex(value), gas: toHex(600_000), gasPrice: RH_GAS }]))
+      if (rc.status !== '0x1') throw new Error(`funding the hook on the fork reverted (${to})`)
+    }
+    if (addS > 0n) {
+      await deal(USDG, SAFE_ADDRESS, (await tok(USDG, SAFE_ADDRESS)) + addS)
+      await send(USDG, encodeFunctionData({ abi: erc20Abi, functionName: 'approve', args: [HOOK, addS] }))
+      await send(HOOK, encodeFunctionData({ abi: hookAbi, functionName: 'deposit', args: [USDG, addS] }))
+    }
+    if (addN > 0n) await send(HOOK, encodeFunctionData({ abi: hookAbi, functionName: 'deposit', args: ['0x0000000000000000000000000000000000000000', addN] }), addN)
+    await fork('anvil_stopImpersonatingAccount', [SAFE_ADDRESS])
+    console.log(`  the hook was empty on mainnet: the Safe put ${Number(addN) / 1e18} ETH and $${Number(addS) / 1e6} back on the fork`)
+  }
+}
+const inv0 =(await pub.readContract({ address: HOOK, abi: hookAbi, functionName: 'inventory' })) as [bigint, bigint]
 const hookPaused0 = (await pub.readContract({ address: HOOK, abi: hookAbi, functionName: 'paused' })) as boolean
 const quote0 = JSON.stringify(await pub.readContract({ address: HOOK, abi: hookAbi, functionName: 'quote' }), (_, x) => (typeof x === 'bigint' ? x.toString() : x))
 check(PROP.mode === 'off' && PROP.takerMode === 'off' && !PROP.taker, `with no PROPAMM setting at all the Robinhood quoter is ${PROP.mode} and its pool arbitrage ${PROP.takerMode}`)

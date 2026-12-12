@@ -70,7 +70,7 @@ export function CapitalReview({ rows, idleUsd, now }: { rows: ReviewRow[]; idleU
       <p className="px-5 pt-4 text-[13px] leading-relaxed text-muted">
         Live: each open position by the money in it, the fees it made a day since it opened, and that as a yearly rate on its money. A position is flagged <span className="text-down">low yield for its size</span> when it holds more than an even share of the money in positions and its fee rate is in the bottom third. Fees are the earnings only: the result column is the principal's change, fees aside.
       </p>
-      <div className="mt-3 overflow-x-auto">
+      <div className="mt-3 max-w-full overflow-x-auto">
         <table className="w-full min-w-[760px] text-left text-[13px]">
           <thead>
             <tr className="label border-y border-white/[0.06] !text-[10px]">
@@ -134,13 +134,13 @@ export function CapitalReview({ rows, idleUsd, now }: { rows: ReviewRow[]; idleU
         <p className="mt-2 text-[13px] leading-relaxed text-muted">
           Each pool's recent real swaps replayed at the position's own size, in dollars a day: fees earned, gas and impermanent loss apart, then the net, and the net again at a tenth of the volume. Replays of a few days of swaps are estimates, not promises; a meme coin's next week can look nothing like its last.
         </p>
-        <div className="mt-4 grid gap-3 lg:grid-cols-2">
+        <div className="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
           {REVIEW.map((x) => {
             const v = VERDICT[x.verdict]
             return (
-              <div key={x.name} className="rounded-[12px] border border-white/[0.06] bg-black/30 p-4">
-                <div className="flex items-start justify-between gap-3">
-                  <span className="min-w-0">
+              <div key={x.name} className="min-w-0 rounded-[12px] border border-white/[0.06] bg-black/30 p-4">
+                <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+                  <span className="min-w-0 break-words">
                     <span className="block font-semibold">{x.name}</span>
                     <span className="block font-mono text-[10px] uppercase tracking-[0.08em] text-dim">
                       {x.where} · {usd(x.inUsd)}
@@ -149,7 +149,7 @@ export function CapitalReview({ rows, idleUsd, now }: { rows: ReviewRow[]; idleU
                   <Tag tone={v.tone}>{v.text}</Tag>
                 </div>
                 {x.replay && (
-                  <div className="mt-3 grid grid-cols-5 gap-2 font-mono text-[11px]">
+                  <div className="mt-3 grid grid-cols-3 gap-2 font-mono text-[11px] sm:grid-cols-5">
                     {(
                       [
                         ['Fees', `+${usd(x.replay.feesUsd)}`, 'text-up'],

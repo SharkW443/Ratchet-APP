@@ -2,7 +2,7 @@
 // coin is free for it, which refusals apply, and the books of the addition. Pure: no chain, so the unit
 // tests check it directly (npm run unit-test).
 import { holdOf } from './feeBooks.ts'
-import type { PosRec } from './state.ts'
+import type { CapitalHold, CapitalTransfer, PosRec } from './state.ts'
 
 const toNum = (wei: bigint) => Number(wei) / 1e18
 const toWei = (x: number) => BigInt(Math.round(x * 1e9)) * 10n ** 9n
@@ -86,11 +86,74 @@ export function addToPick(pos: PosRec, wei: bigint, priceUsd: number): { before:
   return { before, after: booksOf(pos) }
 }
 
-/** What a held amount of incoming capital becomes once `usedWei` of it went into a pick: the rest, or
- *  nothing once what remains is worth under a dollar (Relay's fees make the arrival a little smaller than
- *  the dollars held for it). */
-export function capitalLeft(heldWei: bigint, usedWei: bigint, priceUsd: number): bigint {
-  const left = heldWei - usedWei
-  if (left <= 0n) return 0n
-  return toNum(left) * priceUsd < 1 ? 0n : left
+// ---------------------------------------------------------------- the holds on capital coming in
+
+/** The native coin every hold keeps, in wei. */
+export const holdsWei = (holds: Pick<CapitalHold, 'wei'>[] | undefined) => (holds ?? []).reduce((a, h) => a + BigInt(h.wei), 0n)
+
+/** The holds once `usedWei` of them went into a pick: filled moves first, then the oldest. A hold left
+ *  worth under a dollar goes (Relay's fees make an arrival a little smaller than the dollars held for it). */
+export function useHolds(holds: CapitalHold[], usedWei: bigint, priceUsd: number): CapitalHold[] {
+  let left = usedWei
+  const order = [...holds].sort((a, b) => Number(!!b.filled) - Number(!!a.filled) || a.at - b.at)
+  const out: CapitalHold[] = []
+  for (const h of order) {
+    const take = left < BigInt(h.wei) ? left : BigInt(h.wei)
+    left -= take
+    const rest = BigInt(h.wei) - take
+    if (rest > 0n && toNum(rest) * priceUsd >= 1) out.push({ ...h, wei: rest.toString(), usd: toNum(rest) * priceUsd })
+  }
+  return out.sort((a, b) => a.at - b.at)
+}
+
+// ---------------------------------------------------------------- sending capital (bridgeCapital)
+
+/** No second move while one is unsettled or was sent in the last half hour, unless the owners say so
+ *  ("again": true): a retry after an unclear answer must never move the money twice. */
+export const CAPITAL_RESEND_MS = 30 * 60_000
+
+export function capitalSendRefusal(list: Pick<CapitalTransfer, 'status' | 'createdAt' | 'requestId' | 'amountInUsd'>[], nowMs: number, again: boolean): string | null {
+  if (again) return null
+  const usd = (x: number) => `$${x.toFixed(2)}`
+  const open = list.find((c) => c.status === 'sending' || c.status === 'pending')
+  if (open) return `a move of ${usd(open.amountInUsd)} (Relay ${open.requestId}) is ${open.status === 'sending' ? 'still being sent and its outcome is not known yet' : 'still on its way'}: check it with {"check": true}; add "again": true only to send another on purpose`
+  const recent = list.filter((c) => c.status !== 'unsent' && nowMs - c.createdAt < CAPITAL_RESEND_MS).at(-1)
+  if (recent) return `a move of ${usd(recent.amountInUsd)} (Relay ${recent.requestId}) was sent ${Math.round((nowMs - recent.createdAt) / 60_000)} min ago: add "again": true only to send another on purpose`
+  return null
+}
+
+/** What became of an approval then a deposit (Exec.step's result): the deposit sent (true), sent with no
+ *  receipt yet ('unknown'), or surely not sent (false: refused before sending, the approval or the deposit
+ *  reverted on chain, or the approval never settled so the deposit was never signed); and whether the
+ *  approval landed (an allowance to take back when the deposit did not go). */
+export function depositOutcome(r: { ok: boolean; unsettled?: boolean; hashes: string[]; calls: { status: boolean }[] }): { sent: boolean | 'unknown'; approved: boolean | 'unknown' } {
+  const approved = r.hashes.length === 0 ? false : r.calls[0] ? r.calls[0].status : 'unknown'
+  if (r.hashes.length >= 2) {
+    if (r.ok) return { sent: true, approved: true }
+    if (r.unsettled) return { sent: 'unknown', approved: true }
+    return { sent: false, approved }
+  }
+  return { sent: false, approved }
+}
+
+/** Why what arrived is for the owners to check, or null: it must be measured on the fill alone, at
+ *  least what Relay guaranteed and at most 1% over what it quoted. */
+export function arrivalFlag(raw: bigint, minOut: bigint, expectedOut: bigint, exact: boolean): string | null {
+  if (!exact) return 'the fill could not be measured on its own'
+  if (raw < minOut) return `${raw} arrived, under the ${minOut} Relay guaranteed`
+  if (raw * 100n > expectedOut * 101n) return `${raw} arrived, more than 1% over the ${expectedOut} Relay quoted`
+  return null
+}
+
+/** After bridgeCapital (the hub): the HYPE held on Elysium for the move goes only when Robinhood Chain
+ *  surely sent nothing (it answered "sent": false, an error marked "Nothing was sent.", or its agent was
+ *  not running); otherwise it stays, named by Relay's request id when known, so Elysium lets it go by
+ *  itself if Relay refunds the move. An answer that never came, or any other error, keeps it (an owner
+ *  lets it go with capitalIncoming {"release": true, "key": ...} once they know). */
+export function holdVerdict(r: Record<string, unknown> | undefined): { release: boolean; requestId?: string } {
+  if (!r) return { release: false }
+  if (r.sent === false) return { release: true }
+  if (typeof r.error === 'string' && (/Nothing was sent\.?$/.test(r.error) || r.error === 'agent is restarting')) return { release: true }
+  const t = r.transfer as Record<string, unknown> | undefined
+  return { release: false, requestId: typeof t?.requestId === 'string' ? t.requestId : undefined }
 }

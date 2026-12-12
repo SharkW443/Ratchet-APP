@@ -102,6 +102,11 @@ const transferEvent = parseAbi(['event Transfer(address indexed from, address in
 
 export interface RelayCapitalDeposit {
   requestId: string
+  /** The order the deposit pays for (protocol.v2.orderId): the depositErc20 id, and what Relay's fill
+   *  carries as its calldata on the other chain. */
+  orderId: Hex
+  /** Where Relay may send the money back if it cannot fill (the order's refund routes). */
+  refunds: { chainId: string; recipient: Address; currency: Address }[]
   approve: { to: Address; data: Hex; value: 0n }
   deposit: { to: Address; data: Hex; value: 0n }
   amountIn: bigint
@@ -124,7 +129,18 @@ export interface RelayCapitalQuote {
   steps?: { id?: string; kind?: string; requestId?: string; items?: { data?: Record<string, unknown> }[] }[]
   fees?: Record<string, { amountUsd?: string } | undefined>
   details?: { sender?: string; recipient?: string; timeEstimate?: number; currencyIn?: Amount; currencyOut?: Amount }
+  /** The order the deposit binds: hashed into the deposit's id, and what the solver settles against. */
+  protocol?: { v2?: { orderId?: string; orderData?: RelayOrderData; paymentDetails?: { chainId?: string | number; depository?: string; currency?: string; amount?: string } } }
 }
+interface RelayOrderData {
+  inputs?: { payment?: { chainId?: string | number; currency?: string; amount?: string }; refunds?: { chainId?: string | number; recipient?: string; currency?: string }[] }[]
+  output?: { chainId?: string | number; payments?: { recipient?: string; currency?: string; minimumAmount?: string; expectedAmount?: string }[]; calls?: unknown[] }
+}
+
+/** Relay names chains in its orders ("robinhood", "elysium"); either that name or the id is accepted. */
+const CHAIN_NAMES: Record<number, string> = { 4663: 'robinhood', 99901: 'elysium' }
+const sameChain = (x: unknown, chainId: number) => String(x) === String(chainId) || String(x).toLowerCase() === CHAIN_NAMES[chainId]
+const chainIdOf = (x: unknown) => Number(Object.keys(CHAIN_NAMES).find((k) => sameChain(x, Number(k))) ?? NaN)
 
 /** The two treasuries a capital move may join, origin first: only Robinhood Chain to Elysium. */
 function capitalRoute(fromChainId: number, toChainId: number) {
@@ -168,6 +184,30 @@ export function checkRelayCapitalQuote(q: RelayCapitalQuote, want: { fromChainId
   let dd
   try { dd = decodeFunctionData({ abi: depositoryAbi, data: dep.data }) } catch { throw new Error("Relay's deposit is not a depositErc20 call") }
   if (!same(dd.args[0], from) || !same(dd.args[1], tokenIn) || dd.args[2] !== want.amountIn) throw new Error(`Relay's deposit is ${String(dd.args[2])} of ${String(dd.args[1])} for ${String(dd.args[0])}, not exactly ${want.amountIn} of USDG for the treasury`)
+  // the order the deposit pays for: its id is in the deposit, and the solver settles against its data,
+  // so that order (not only the details shown beside it) must pay our treasury and refund to ours
+  const v2 = q.protocol?.v2 ?? {}
+  const orderId = String(v2.orderId ?? '')
+  if (!/^0x[0-9a-fA-F]{64}$/.test(orderId)) throw new Error('Relay quote has no order id')
+  if (!same(dd.args[3], orderId)) throw new Error(`Relay's deposit pays for order ${String(dd.args[3])}, not the quoted order ${orderId}`)
+  const pd = v2.paymentDetails ?? {}
+  if (!sameChain(pd.chainId, want.fromChainId) || !same(pd.depository, depository) || !same(pd.currency, tokenIn) || String(pd.amount) !== want.amountIn.toString()) throw new Error(`Relay's payment details (${String(pd.amount)} of ${String(pd.currency)} to ${String(pd.depository)} on ${String(pd.chainId)}) are not exactly ${want.amountIn} of USDG to its depository on chain ${want.fromChainId}`)
+  const od = v2.orderData ?? {}
+  const ins = od.inputs ?? []
+  if (ins.length !== 1 || !sameChain(ins[0].payment?.chainId, want.fromChainId) || !same(ins[0].payment?.currency, tokenIn) || String(ins[0].payment?.amount) !== want.amountIn.toString()) throw new Error(`Relay's order does not take exactly ${want.amountIn} of USDG on chain ${want.fromChainId}`)
+  const refunds = (ins[0].refunds ?? []).map((r) => ({ chainId: String(r.chainId), recipient: String(r.recipient) as Address, currency: String(r.currency) as Address }))
+  if (!refunds.length) throw new Error("Relay's order has no refund route")
+  for (const r of refunds) {
+    const id = chainIdOf(r.chainId)
+    const ours = id === TREASURIES.robinhood.chainId ? from : id === TREASURIES.elysium.chainId ? to : undefined
+    if (!ours || !same(r.recipient, ours)) throw new Error(`Relay's order would refund to ${r.recipient} on ${r.chainId}, not one of the treasuries`)
+  }
+  const op = od.output ?? {}
+  const pays = op.payments ?? []
+  if (!sameChain(op.chainId, want.toChainId)) throw new Error(`Relay's order pays on ${String(op.chainId)}, not chain ${want.toChainId}`)
+  if (pays.length !== 1 || (op.calls ?? []).length !== 0) throw new Error(`Relay's order makes ${pays.length} payments and ${(op.calls ?? []).length} calls; only one payment to the treasury is accepted`)
+  if (!same(pays[0].recipient, to)) throw new Error(`Relay's order would pay ${String(pays[0].recipient)}, not the treasury ${to}`)
+  if (!same(pays[0].currency, tokenOut)) throw new Error(`Relay's order would pay ${String(pays[0].currency)}, not ${want.out === 'usdc' ? `USDC ${tokenOut}` : 'native HYPE'}`)
   const det = q.details ?? {}
   if (!same(det.sender, from)) throw new Error(`Relay's sender is ${String(det.sender)}, not the treasury ${from}`)
   if (!same(det.recipient, to)) throw new Error(`Relay would pay ${String(det.recipient)}, not the treasury ${to}`)
@@ -183,7 +223,11 @@ export function checkRelayCapitalQuote(q: RelayCapitalQuote, want: { fromChainId
   const inUsd = Number(ci.amountUsd ?? NaN)
   const outUsd = Number(co.amountUsd ?? NaN)
   if (!(inUsd > 0) || !(outUsd > 0) || outRaw <= 0n) throw new Error('Relay quote has no amounts')
-  if (minOutRaw < (outRaw * BigInt(Math.round(RELAY_CAPITAL_MIN_OUT_SHARE * 1000))) / 1000n) throw new Error(`Relay guarantees only ${minOutRaw} of the ${outRaw} it quotes, under ${RELAY_CAPITAL_MIN_OUT_SHARE * 100}%`)
+  // Relay rounds its minimum down a unit or two (839108922840297142 quoted, 834913378226095655 guaranteed
+  // at 0.5%): one part in a million under 99.5% is still 99.5%
+  const floor = (outRaw * BigInt(Math.round(RELAY_CAPITAL_MIN_OUT_SHARE * 1000))) / 1000n
+  if (minOutRaw * 1_000_000n < floor * 999_999n) throw new Error(`Relay guarantees only ${minOutRaw} of the ${outRaw} it quotes, under ${RELAY_CAPITAL_MIN_OUT_SHARE * 100}%`)
+  if (String(pays[0].minimumAmount) !== minOutRaw.toString()) throw new Error(`Relay's order guarantees ${String(pays[0].minimumAmount)}, not the ${minOutRaw} its details show`)
   // "relayer" already holds relayerGas and relayerService: counted once
   const fee = (k: string) => Number(q.fees?.[k]?.amountUsd ?? 0)
   const feeUsd = fee('gas') + fee('relayer') + fee('app')
@@ -193,7 +237,7 @@ export function checkRelayCapitalQuote(q: RelayCapitalQuote, want: { fromChainId
   if (feeUsd > cap || lostUsd > cap) throw new Error(`Relay's fees ($${feeUsd.toFixed(4)}) or the dollars lost ($${lostUsd.toFixed(4)}) are over ${RELAY_CAPITAL_MAX_FEE_SHARE * 100}% of the $${inUsd.toFixed(2)} sent`)
   const requestId = String(steps[1].requestId ?? '')
   if (!/^0x[0-9a-fA-F]{64}$/.test(requestId) || steps[0].requestId !== requestId) throw new Error('Relay quote has no single request id')
-  return { requestId, approve: { ...a, value: 0n }, deposit: { ...dep, value: 0n }, amountIn: want.amountIn, currencyOut: tokenOut as Address, outDecimals: Number(co.currency?.decimals ?? (want.out === 'usdc' ? 6 : 18)), outRaw, minOutRaw, inUsd, outUsd, feeUsd, lostUsd, seconds: Number(det.timeEstimate ?? 0), status: `${RELAY_API}/intents/status/v3?requestId=${requestId}` }
+  return { requestId, orderId: orderId as Hex, refunds, approve: { ...a, value: 0n }, deposit: { ...dep, value: 0n }, amountIn: want.amountIn, currencyOut: tokenOut as Address, outDecimals: Number(co.currency?.decimals ?? (want.out === 'usdc' ? 6 : 18)), outRaw, minOutRaw, inUsd, outUsd, feeUsd, lostUsd, seconds: Number(det.timeEstimate ?? 0), status: `${RELAY_API}/intents/status/v3?requestId=${requestId}` }
 }
 
 /** Asks Relay to move `amountIn` of USDG from the Robinhood Chain treasury to the Elysium treasury, paid
@@ -212,13 +256,25 @@ export async function relayCapitalQuote(amountIn: bigint, out: 'hype' | 'usdc'):
   return checkRelayCapitalQuote(body, { fromChainId, toChainId, amountIn, out })
 }
 
-/** Where a Relay request stands (GET /intents/status/v3): only "success" and "refund" are final; on
- *  success `txHashes` holds the fill on the destination chain. */
-export async function relayStatusV3(requestId: string): Promise<{ status: string; inTxHashes: string[]; txHashes: string[]; failReason?: string }> {
+/** Where a Relay request stands (GET /intents/status/v3): only "success" and "refund" are final, and a
+ *  "failure" with refundFailReason (no refund will follow). On success `txHashes` holds the fill on the
+ *  destination chain; on a refund, the refund. */
+export async function relayStatusV3(requestId: string): Promise<{ status: string; inTxHashes: string[]; txHashes: string[]; failReason?: string; refundFailReason?: string }> {
   const res = await fetch(`${RELAY_API}/intents/status/v3?requestId=${requestId}`, { signal: AbortSignal.timeout(15_000) })
-  const j = (await res.json().catch(() => ({}))) as { status?: string; inTxHashes?: unknown; txHashes?: unknown; failReason?: string }
+  const j = (await res.json().catch(() => ({}))) as { status?: string; inTxHashes?: unknown; txHashes?: unknown; failReason?: string; refundFailReason?: string }
   const list = (x: unknown) => (Array.isArray(x) ? x.map(String).filter((h) => /^0x[0-9a-fA-F]{64}$/.test(h)) : [])
-  return { status: res.ok ? String(j.status ?? 'unknown') : 'unknown', inTxHashes: list(j.inTxHashes), txHashes: list(j.txHashes), failReason: j.failReason }
+  return { status: res.ok ? String(j.status ?? 'unknown') : 'unknown', inTxHashes: list(j.inTxHashes), txHashes: list(j.txHashes), failReason: j.failReason ?? undefined, refundFailReason: j.refundFailReason ?? undefined }
+}
+
+/** Where a capital move stands, from Relay's status: 'filled' (paid on the other chain), 'refunded', 'failed'
+ *  (a failure Relay will not refund on its own: the owners must ask Relay), 'seen' (Relay has the deposit
+ *  and is filling it) or 'unseen' (Relay has no deposit for it yet). */
+export function capitalStage(r: { status: string; refundFailReason?: string }): 'filled' | 'refunded' | 'failed' | 'seen' | 'unseen' {
+  if (r.status === 'success') return 'filled'
+  if (r.status === 'refund') return 'refunded'
+  if (r.status === 'failure' && r.refundFailReason) return 'failed'
+  if (['depositing', 'pending', 'submitted', 'failure'].includes(r.status)) return 'seen'
+  return 'unseen'
 }
 
 /** A read-only client for a treasury chain, for checking what arrived on the other side. */
@@ -227,23 +283,36 @@ export function readerFor(chainId: number) {
   return createPublicClient({ transport: http(url, { retryCount: 4, retryDelay: 1500, timeout: 30_000, fetchOptions: { headers: { 'user-agent': 'curl/8.5.0' } } }) })
 }
 
-/** What a Relay fill paid `recipient`, measured on the destination chain: a token's Transfer logs to it in
- *  the fill, or, for the native coin, the recipient's balance after the fill's block less before it (with
- *  what the recipient itself sent in that block added back, if it sent anything there). */
-export async function arrivedOf(client: ReturnType<typeof readerFor>, fillTx: Hex, recipient: Address, currency: Address): Promise<{ raw: bigint; block: bigint; how: string }> {
-  const rc = await client.getTransactionReceipt({ hash: fillTx })
-  if (rc.status !== 'success') throw new Error(`the fill ${fillTx} reverted`)
-  if (!same(currency, NATIVE)) {
-    const logs = parseEventLogs({ abi: transferEvent, logs: rc.logs }).filter((l) => same(l.address, currency) && same(l.args.to, recipient))
-    return { raw: logs.reduce((a, l) => a + l.args.value, 0n), block: rc.blockNumber, how: 'token transfers in the fill' }
+/** What Relay's fill paid `recipient` on the destination chain, measured on each fill transaction alone
+ *  (never the treasury's whole balance, which its own books move too): for a token, its Transfer logs to the
+ *  recipient in the fill; for the native coin, the fill's own value when it pays the recipient directly,
+ *  which is how Relay fills native coin (a transfer to the recipient whose calldata is the order id). A
+ *  native fill that pays any other way cannot be measured without a trace (the node offers none): it is
+ *  reported as not exact, for the owners to check. Reverted fills count for nothing. */
+export async function arrivedOf(client: ReturnType<typeof readerFor>, fills: Hex[], recipient: Address, currency: Address, orderId?: string): Promise<{ raw: bigint; exact: boolean; fills: Hex[]; how: string }> {
+  let raw = 0n
+  let exact = true
+  const landed: Hex[] = []
+  const how: string[] = []
+  for (const h of fills) {
+    const rc = await client.getTransactionReceipt({ hash: h })
+    if (rc.status !== 'success') continue
+    landed.push(h)
+    if (!same(currency, NATIVE)) {
+      const logs = parseEventLogs({ abi: transferEvent, logs: rc.logs }).filter((l) => same(l.address, currency) && same(l.args.to, recipient))
+      raw += logs.reduce((a, l) => a + l.args.value, 0n)
+      how.push('token transfers to the treasury in the fill')
+      continue
+    }
+    const tx = await client.getTransaction({ hash: h })
+    if (same(tx.to, recipient)) {
+      raw += tx.value
+      how.push(orderId && tx.input.toLowerCase().includes(orderId.slice(2).toLowerCase()) ? "the fill's own value, paid to the treasury for this order" : "the fill's own value, paid to the treasury")
+    } else {
+      exact = false
+      how.push(`the fill ${h} pays through ${tx.to}: not measured`)
+    }
   }
-  const [before, after] = await Promise.all([client.getBalance({ address: recipient, blockNumber: rc.blockNumber - 1n }), client.getBalance({ address: recipient, blockNumber: rc.blockNumber })])
-  const blk = await client.getBlock({ blockNumber: rc.blockNumber, includeTransactions: true })
-  let own = 0n
-  for (const t of blk.transactions) {
-    if (typeof t === 'string' || !same(t.from, recipient)) continue
-    const r = await client.getTransactionReceipt({ hash: t.hash })
-    own += t.value + r.gasUsed * r.effectiveGasPrice
-  }
-  return { raw: after - before + own, block: rc.blockNumber, how: own ? 'balance change in the fill block, its own sends added back' : 'balance change in the fill block' }
+  if (!landed.length) throw new Error(`no fill of ${fills.join(', ') || 'none'} has landed`)
+  return { raw, exact, fills: landed, how: [...new Set(how)].join('; ') }
 }

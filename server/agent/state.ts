@@ -203,20 +203,44 @@ export interface AgentState {
   unsettled?: { hash: string; label: string; nonce: number; at: number }[]
   /** Capital the owners moved from this treasury to the other chain's (bridgeCapital), newest last. */
   capital?: CapitalTransfer[]
-  /** Native coin (wei) the owners are moving into this treasury for a pick (bridgeCapital to HYPE):
-   *  held from every book until pickAdd puts it in, or an owner lets it go (capitalIncoming release). */
-  capitalIn?: { wei: string; usd: number; at: number }
+  /** Native coin the owners are moving into this treasury for a pick (bridgeCapital to HYPE), one hold
+   *  per move: held from every book until pickAdd puts it in, Relay refunds the move, or an owner lets
+   *  it go (capitalIncoming release). */
+  capitalHolds?: CapitalHold[]
   seq: number
   cycle: number
   lastError?: string
 }
 
-/** A capital move through Relay: sent here, paid on the other chain. Amounts are raw strings. */
+/** Native coin held for one capital move on its way in (wei). `key` is the hub's name for the move;
+ *  `requestId` is Relay's, once the move was sent, so the hold is let go if Relay refunds it. */
+export interface CapitalHold {
+  key: string
+  wei: string
+  usd: number
+  at: number
+  requestId?: string
+  /** Relay filled it: what arrived waits for pickAdd, nothing more to ask Relay. */
+  filled?: boolean
+}
+
+/** A capital move through Relay: sent here, paid on the other chain. Amounts are raw strings.
+ *  'sending': written before anything is broadcast, so a restart never loses a move; until Relay has
+ *  seen the deposit, its outcome is not known. 'pending': deposited, waiting for the fill. 'arrived':
+ *  filled, with what really arrived. 'check': filled, but what arrived is outside what Relay guaranteed
+ *  and quoted (or could not be measured): for the owners. 'refunded' / 'failed': Relay gave it back, or
+ *  failed with no refund to come. 'unsent': the deposit never left (it reverted or was never sent). */
 export interface CapitalTransfer {
   requestId: string
-  /** The deposit on this chain (the approval before it is approveTx). */
+  /** The order the deposit pays for (its id in the deposit, the fill's calldata). */
+  orderId?: string
+  /** The deposit on this chain (the approval before it is approveTx); empty until it is sent. */
   inTx: string
   approveTx?: string
+  /** The hub's name for the move: the hold on the other chain has the same key. */
+  holdKey?: string
+  /** Where Relay may refund it (the order's refund routes). */
+  refunds?: { chainId: string; recipient: string; currency: string }[]
   /** 'hype': the other treasury's native coin; 'usdc': its dollar. */
   to: 'hype' | 'usdc'
   amountIn: string
@@ -227,7 +251,12 @@ export interface CapitalTransfer {
   expectedOutUsd: number
   feeUsd: number
   createdAt: number
-  status: 'pending' | 'arrived' | 'refunded'
+  status: 'sending' | 'pending' | 'arrived' | 'check' | 'refunded' | 'failed' | 'unsent'
+  /** What went wrong while sending, and why an arrival is for the owners to check. */
+  error?: string
+  flag?: string
+  /** Relay has not seen it for hours: the owners were told once. */
+  unseenTold?: boolean
   /** Relay's last word on it, and when it was asked. */
   relay?: string
   checkedAt?: number

@@ -23,9 +23,9 @@ import { DOLLAR, dollarExitReason, dollarWanted, funding, recentreDue, tokenShar
 import { slimPick, toDollarFeed, toFeed, type DollarFeed } from './agent/pickFeed.ts'
 import { pickTicks } from './agent/trader.ts'
 import { bookFunding, planTrade, swapOut, watchVerdict } from './propamm/takerRules.ts'
-import { checkRelayCapitalQuote, checkRelayQuote, RELAY_DEPOSITORY, RELAY_STABLE, TREASURIES } from './agent/relay.ts'
-import { addAmountWei, addToPick, capitalLeft, freeNative, pickAddRefusal } from './agent/capital.ts'
-import type { PosRec } from './agent/state.ts'
+import { arrivedOf, capitalStage, checkRelayCapitalQuote, checkRelayQuote, RELAY_DEPOSITORY, RELAY_STABLE, TREASURIES } from './agent/relay.ts'
+import { addAmountWei, addToPick, arrivalFlag, CAPITAL_RESEND_MS, capitalSendRefusal, depositOutcome, freeNative, holdsWei, holdVerdict, pickAddRefusal, useHolds } from './agent/capital.ts'
+import type { CapitalHold, PosRec } from './agent/state.ts'
 import { encodeFunctionData, parseAbi } from 'viem'
 import { RATCHET_POOL, reviewedPool } from '../src/lib/reviewedPools.ts'
 import { basePrice, priceChange, toCandles } from './pools/candles.ts'
@@ -682,7 +682,8 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
   const approveAbi = parseAbi(['function approve(address spender, uint256 amount) returns (bool)'])
   const depAbi = parseAbi(['function depositErc20(address depositor, address token, uint256 amount, bytes32 id)'])
   const approveData = (spender: string, amount: bigint) => encodeFunctionData({ abi: approveAbi, functionName: 'approve', args: [spender as `0x${string}`, amount] })
-  const depositData = (amount: bigint, token: string = USDG) => encodeFunctionData({ abi: depAbi, functionName: 'depositErc20', args: [RH.address, token as `0x${string}`, amount, '0x1de775ba40afe8d18ed8b2db27cc7541a490a6ce06cfb34b49136576468ae5db'] })
+  const OID = '0x5c3010329afdc2854e008817f02c303391688c800890724baa816829ca7a774c'
+  const depositData = (amount: bigint, token: string = USDG, id: string = OID) => encodeFunctionData({ abi: depAbi, functionName: 'depositErc20', args: [RH.address, token as `0x${string}`, amount, id as `0x${string}`] })
   // the shape and numbers of a real quote for $50 of USDG to HYPE (12 December 2026)
   const quote = () => ({
     steps: [
@@ -695,14 +696,29 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
       currencyIn: { currency: { chainId: 4663, address: USDG, decimals: 6 }, amount: '50000000', amountUsd: '49.995750' },
       currencyOut: { currency: { chainId: 99901, address: NATIVE, decimals: 18 }, amount: '840674104699131944', amountUsd: '49.883986', minimumAmount: '836470734175636284' },
     },
+    // the order the deposit pays for, as Relay returns it (protocol.v2): refunds to either treasury
+    protocol: {
+      v2: {
+        orderId: OID,
+        orderData: {
+          inputs: [{
+            payment: { chainId: 'robinhood', currency: USDG, amount: '50000000' },
+            refunds: [{ chainId: 'robinhood', recipient: RH.address, currency: USDG }, { chainId: 'elysium', recipient: ELY.address, currency: USDC }],
+          }],
+          output: { chainId: 'elysium', payments: [{ recipient: ELY.address, currency: NATIVE, minimumAmount: '836470734175636284', expectedAmount: '840674104699131944' }], calls: [] as unknown[] },
+        },
+        paymentDetails: { chainId: 'robinhood', depository: DEP, currency: USDG, amount: '50000000' },
+      },
+    },
   })
   type Q = ReturnType<typeof quote>
   const want = { fromChainId: 4663, toChainId: 99901, amountIn: AMT, out: 'hype' as const }
   const ok = checkRelayCapitalQuote(quote(), want)
-  check('capital: a good Relay quote is accepted, its approval and deposit kept as sent', ok.requestId === RID && ok.approve.to.toLowerCase() === USDG && ok.deposit.to.toLowerCase() === DEP && ok.outRaw === 840674104699131944n && ok.minOutRaw === 836470734175636284n, `${ok.outRaw} out, at least ${ok.minOutRaw}`)
+  check('capital: a good Relay quote is accepted, its approval and deposit kept as sent', ok.requestId === RID && ok.orderId === OID && ok.refunds.length === 2 && ok.approve.to.toLowerCase() === USDG && ok.deposit.to.toLowerCase() === DEP && ok.outRaw === 840674104699131944n && ok.minOutRaw === 836470734175636284n, `${ok.outRaw} out, at least ${ok.minOutRaw}`)
   check('capital: its fees are counted once (relayer already holds its gas and service)', Math.abs(ok.feeUsd - 0.127579) < 1e-9 && Math.abs(ok.lostUsd - 0.111764) < 1e-6, `$${ok.feeUsd.toFixed(6)} fees, $${ok.lostUsd.toFixed(6)} lost`)
   const usdc = quote()
   usdc.details.currencyOut = { currency: { chainId: 99901, address: USDC, decimals: 6 }, amount: '49890000', amountUsd: '49.89', minimumAmount: '49640550' }
+  usdc.protocol.v2.orderData.output.payments = [{ recipient: ELY.address, currency: USDC, minimumAmount: '49640550', expectedAmount: '49890000' }]
   check('capital: the same move paid in USDC is accepted when USDC is asked', checkRelayCapitalQuote(usdc, { ...want, out: 'usdc' }).outRaw === 49890000n)
   const refuses = (label: string, f: (q: Q) => void, re: RegExp, w: Parameters<typeof checkRelayCapitalQuote>[1] = want) => {
     const q = quote()
@@ -733,7 +749,103 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
   refuses('a deposit of another amount', (q) => { q.steps[1].items[0].data.data = depositData(AMT - 1n) }, /not exactly 50000000 of USDG/)
   refuses('a deposit that sends native coin', (q) => { q.steps[1].items[0].data.value = '1' }, /sends native coin/)
   refuses('an extra step', (q) => { q.steps.push(q.steps[1]) }, /only an approval then a deposit/)
+  // a real quote at 0.5% slippage: Relay rounds its minimum a unit under 99.5%, which is still 99.5%
+  const rounded = quote()
+  rounded.details.currencyOut.amount = rounded.protocol.v2.orderData.output.payments[0].expectedAmount = '839108922840297142'
+  rounded.details.currencyOut.minimumAmount = rounded.protocol.v2.orderData.output.payments[0].minimumAmount = '834913378226095655'
+  check("capital: Relay's minimum rounded down a unit under 99.5% is accepted", checkRelayCapitalQuote(rounded, want).minOutRaw === 834913378226095655n)
+  rounded.details.currencyOut.minimumAmount = rounded.protocol.v2.orderData.output.payments[0].minimumAmount = '834900000000000000'
+  let under = ''
+  try { checkRelayCapitalQuote(rounded, want) } catch (e) { under = (e as Error).message }
+  check('capital: a minimum really under 99.5% is still refused', /under 99.5%/.test(under), under)
   refuses('two request ids', (q) => { q.steps[0].requestId = RID.replace(/2$/, '3') }, /single request id/)
+  // the order the deposit binds, not only the details shown beside it
+  const OTHER_ID = '0x' + '11'.repeat(32)
+  refuses('a deposit that pays for another order', (q) => { q.steps[1].items[0].data.data = depositData(AMT, USDG, OTHER_ID) }, /pays for order 0x1111.*not the quoted order/)
+  refuses('a quote with no order', (q) => { (q as { protocol?: unknown }).protocol = undefined }, /no order id/)
+  refuses('an order paying someone else', (q) => { q.protocol.v2.orderData.output.payments[0].recipient = OTHER }, /order would pay 0x0+dEaD, not the treasury/)
+  refuses('an order paying another coin', (q) => { q.protocol.v2.orderData.output.payments[0].currency = USDC }, /order would pay 0x[0-9a-f]+, not native HYPE/i)
+  refuses('an order guaranteeing less than its details show', (q) => { q.protocol.v2.orderData.output.payments[0].minimumAmount = '1' }, /guarantees 1, not the 836470734175636284/)
+  refuses('an order paying on another chain', (q) => { q.protocol.v2.orderData.output.chainId = 'base' }, /pays on base, not chain 99901/)
+  refuses('an order with a second payment', (q) => { q.protocol.v2.orderData.output.payments.push({ ...q.protocol.v2.orderData.output.payments[0], recipient: OTHER }) }, /makes 2 payments/)
+  refuses('an order with calls on the other chain', (q) => { q.protocol.v2.orderData.output.calls = [{ to: OTHER }] }, /1 calls/)
+  refuses('an order refunding to someone else', (q) => { q.protocol.v2.orderData.inputs[0].refunds[1].recipient = OTHER }, /refund to 0x0+dEaD on elysium, not one of the treasuries/)
+  refuses("an order refunding to the other chain's treasury on the wrong chain", (q) => { q.protocol.v2.orderData.inputs[0].refunds[0].recipient = ELY.address }, /not one of the treasuries/)
+  refuses('an order taking another amount', (q) => { q.protocol.v2.orderData.inputs[0].payment.amount = '60000000' }, /does not take exactly 50000000/)
+  refuses('payment details to another depository', (q) => { q.protocol.v2.paymentDetails.depository = OTHER }, /payment details/)
+  refuses('payment details of another amount', (q) => { q.protocol.v2.paymentDetails.amount = '1' }, /payment details/)
+}
+
+// ---------------------------------------------------------------- capital: one move at a time, what became of it, what arrived
+
+{
+  const T = 1_800_000_000_000
+  const tr = (status: string, ago: number) => ({ status, createdAt: T - ago, requestId: '0xabc', amountInUsd: 50 }) as Parameters<typeof capitalSendRefusal>[0][number]
+  check('capital: a first move is allowed', capitalSendRefusal([], T, false) === null)
+  check('capital: no second move while one is being sent (outcome not known)', /still being sent/.test(capitalSendRefusal([tr('sending', 7 * 3_600_000)], T, false) ?? ''))
+  check('capital: no second move while one is on its way', /still on its way/.test(capitalSendRefusal([tr('pending', 2 * 3_600_000)], T, false) ?? ''))
+  check('capital: no second move within half an hour of the last, even if it arrived', /sent 10 min ago/.test(capitalSendRefusal([tr('arrived', 10 * 60_000)], T, false) ?? ''))
+  check('capital: a move that never left does not block the next', capitalSendRefusal([tr('unsent', 60_000)], T, false) === null)
+  check('capital: after half an hour, with the last one settled, another is allowed', capitalSendRefusal([tr('arrived', CAPITAL_RESEND_MS + 1)], T, false) === null)
+  check('capital: "again" sends another on purpose', capitalSendRefusal([tr('pending', 60_000)], T, true) === null)
+  const ok = { status: true }, bad = { status: false }
+  const o = (x: Parameters<typeof depositOutcome>[0]) => JSON.stringify(depositOutcome(x))
+  check('capital: approval and deposit landed: sent', o({ ok: true, hashes: ['a', 'd'], calls: [ok, ok] }) === '{"sent":true,"approved":true}')
+  check('capital: the deposit reverted on chain: not sent, the approval to take back', o({ ok: false, hashes: ['a', 'd'], calls: [ok, bad] }) === '{"sent":false,"approved":true}')
+  check('capital: the deposit has no receipt: outcome unknown, kept as on its way', o({ ok: false, unsettled: true, hashes: ['a', 'd'], calls: [ok] }) === '{"sent":"unknown","approved":true}')
+  check('capital: the approval reverted: not sent, nothing approved', o({ ok: false, hashes: ['a'], calls: [bad] }) === '{"sent":false,"approved":false}')
+  check('capital: the approval has no receipt: the deposit was never signed', o({ ok: false, unsettled: true, hashes: ['a'], calls: [] }) === '{"sent":false,"approved":"unknown"}')
+  check('capital: refused before sending: not sent', o({ ok: false, hashes: [], calls: [] }) === '{"sent":false,"approved":false}')
+  check("capital: Relay's statuses: success filled, refund refunded", capitalStage({ status: 'success' }) === 'filled' && capitalStage({ status: 'refund' }) === 'refunded')
+  check("capital: a failure is retried by Relay, unless it says no refund will follow", capitalStage({ status: 'failure' }) === 'seen' && capitalStage({ status: 'failure', refundFailReason: 'AMOUNT_TOO_LOW_TO_REFUND' }) === 'failed')
+  check("capital: waiting means Relay has no deposit yet", capitalStage({ status: 'waiting' }) === 'unseen' && capitalStage({ status: 'unknown' }) === 'unseen' && capitalStage({ status: 'pending' }) === 'seen')
+  const MIN = 834913378226095655n, EXP = 839108922840297142n
+  check('capital: an arrival between the minimum and the quote is booked', arrivalFlag(838000000000000000n, MIN, EXP, true) === null && arrivalFlag(EXP, MIN, EXP, true) === null)
+  check('capital: an arrival under the minimum is for the owners', /under the/.test(arrivalFlag(MIN - 1n, MIN, EXP, true) ?? ''))
+  check('capital: an arrival over 1% above the quote is for the owners (something else was counted)', /over the/.test(arrivalFlag((EXP * 102n) / 100n, MIN, EXP, true) ?? ''))
+  check('capital: an arrival that could not be measured on the fill alone is for the owners', /could not be measured/.test(arrivalFlag(EXP, MIN, EXP, false) ?? ''))
+  check('capital: nothing arrived is for the owners', arrivalFlag(0n, MIN, EXP, true) !== null)
+  // the hub: the HYPE held on Elysium goes only when surely nothing was sent
+  check('capital hold: kept when Robinhood Chain did not answer', holdVerdict({ error: 'the robinhood agent did not answer' }).release === false && holdVerdict(undefined).release === false)
+  check('capital hold: kept when the agent restarted mid-send, or any unmarked error', holdVerdict({ error: 'agent restarted' }).release === false && holdVerdict({ error: 'HTTP request failed' }).release === false)
+  check('capital hold: let go when Robinhood Chain refused before sending', holdVerdict({ error: 'a move of $50.00 (Relay 0xabc) is still on its way: ... Nothing was sent.' }).release === true && holdVerdict({ error: 'agent is restarting' }).release === true)
+  check('capital hold: let go when the deposit did not go (reverted)', holdVerdict({ ok: false, sent: false, error: 'move $50.00 of USDG reverted on chain' }).release === true)
+  check('capital hold: kept and named by the request when sent or unclear', JSON.stringify(holdVerdict({ ok: true, sent: true, transfer: { requestId: '0xabc' } })) === '{"release":false,"requestId":"0xabc"}' && JSON.stringify(holdVerdict({ ok: false, sent: 'unknown', transfer: { requestId: '0xdef' } })) === '{"release":false,"requestId":"0xdef"}')
+}
+
+// ---------------------------------------------------------------- capital: what arrived, measured on the fill alone (relay.ts arrivedOf)
+
+{
+  const ELY = TREASURIES.elysium.address
+  const NATIVE = '0x0000000000000000000000000000000000000000' as const
+  const USDC = RELAY_STABLE[99901]
+  const OID = '5c3010329afdc2854e008817f02c303391688c800890724baa816829ca7a774c'
+  const H = (n: number) => `0x${n.toString(16).padStart(64, '0')}` as `0x${string}`
+  const pad = (a: string) => '0x' + a.slice(2).toLowerCase().padStart(64, '0')
+  const txs: Record<string, { status: string; to: string; value: bigint; input: string; logs?: unknown[] }> = {
+    [H(1)]: { status: 'success', to: ELY, value: 838000000000000000n, input: '0x' + OID },
+    [H(2)]: { status: 'reverted', to: ELY, value: 5n * 10n ** 18n, input: '0x' },
+    [H(3)]: { status: 'success', to: '0x000000000000000000000000000000000000beef', value: 0n, input: '0x' },
+    [H(4)]: { status: 'success', to: USDC, value: 0n, input: '0x', logs: [
+      { address: USDC, topics: ['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', pad('0x000000000000000000000000000000000000beef'), pad(ELY)], data: '0x' + (49800000n).toString(16).padStart(64, '0'), blockNumber: 1n, transactionHash: H(4), logIndex: 0, blockHash: H(9), transactionIndex: 0, removed: false },
+      { address: USDC, topics: ['0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', pad(ELY), pad('0x000000000000000000000000000000000000beef')], data: '0x' + (7n).toString(16).padStart(64, '0'), blockNumber: 1n, transactionHash: H(4), logIndex: 1, blockHash: H(9), transactionIndex: 0, removed: false },
+    ] },
+  }
+  const client = {
+    getTransactionReceipt: async ({ hash }: { hash: string }) => ({ status: txs[hash].status, logs: txs[hash].logs ?? [], blockNumber: 1n }),
+    getTransaction: async ({ hash }: { hash: string }) => ({ to: txs[hash].to, value: txs[hash].value, input: txs[hash].input }),
+  } as unknown as Parameters<typeof arrivedOf>[0]
+  const a = await arrivedOf(client, [H(1)], ELY, NATIVE, '0x' + OID)
+  check("capital arrival: a native fill is its own value, paid to the treasury (never the block's balance change)", a.raw === 838000000000000000n && a.exact && /for this order/.test(a.how), a.how)
+  const b = await arrivedOf(client, [H(2), H(1)], ELY, NATIVE, '0x' + OID)
+  check('capital arrival: a reverted fill counts for nothing; the next one is used', b.raw === 838000000000000000n && b.fills.length === 1 && b.fills[0] === H(1))
+  const c = await arrivedOf(client, [H(3)], ELY, NATIVE)
+  check('capital arrival: a native fill through a contract is not measured (no trace): for the owners', !c.exact && c.raw === 0n && arrivalFlag(c.raw, 1n, 2n, c.exact) !== null)
+  const d = await arrivedOf(client, [H(4)], ELY, USDC as `0x${string}`)
+  check('capital arrival: a token fill is its transfers to the treasury in the fill', d.raw === 49800000n && d.exact)
+  let threw = ''
+  try { await arrivedOf(client, [H(2)], ELY, NATIVE) } catch (e) { threw = (e as Error).message }
+  check('capital arrival: no fill landed yet: asked again later', /has landed/.test(threw))
 }
 
 // ---------------------------------------------------------------- pickAdd: native coin added to an open pick (server/agent/capital.ts)
@@ -783,7 +895,11 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
   addToPick(old, w(0.5), price)
   check('pickAdd: an estimated holding baseline is written down before the deposit grows', Math.abs(old.hold!.eth - (0.3651 / 2 + 0.5)) < 1e-12 && Math.abs(old.hold!.tokens - 0.3651 / 2 / 0.0032) < 1e-9)
   check('pickAdd: nothing to add is refused', throws(() => addToPick(pos(), 0n, price)))
-  check('pickAdd: the HYPE held for the owners is used by the addition', capitalLeft(w(0.845), w(0.84), price) === 0n && capitalLeft(w(1.9), w(0.84), price) === w(1.9) - w(0.84))
+  const hold = (key: string, x: number, at: number, filled?: boolean): CapitalHold => ({ key, wei: w(x).toString(), usd: x * price, at, filled })
+  check('pickAdd: the HYPE held for the owners is used by the addition (what is left under $1 goes)', useHolds([hold('a', 0.845, 1)], w(0.84), price).length === 0)
+  const left = useHolds([hold('old', 0.5, 1), hold('done', 0.9, 2, true)], w(0.84), price)
+  check('pickAdd: a filled move is used first, then the oldest; the rest stays held', left.length === 2 && holdsWei(left) === w(0.5) + w(0.9) - w(0.84) && left.find((h) => h.key === 'done')!.wei === w(0.06).toString() && left.find((h) => h.key === 'old')!.wei === w(0.5).toString(), JSON.stringify(left))
+  check('pickAdd: holds count together', holdsWei([hold('a', 0.3, 1), hold('b', 0.2, 2)]) === w(0.5) && holdsWei(undefined) === 0n)
 }
 
 // ---------------------------------------------------------------- capital actions need the second step

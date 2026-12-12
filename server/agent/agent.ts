@@ -17,8 +17,8 @@ import { profitDue, type PropBook } from './propProfit.ts'
 import { feeRoom, feeWeiToSet, givenWeiOf, newFees, refundOf } from './feeBooks.ts'
 import { PROP } from '../propamm/config.ts'
 import { quoteExactIn, slot0, type PoolKey, simulate, type Tx } from './v4.ts'
-import { arrivedOf, readerFor, relayCapitalQuote, relayQuote, relayStatusV3, RELAY_STABLE, TREASURIES } from './relay.ts'
-import { addAmountWei, addToPick, capitalLeft, freeNative, pickAddRefusal, type NativeBooks } from './capital.ts'
+import { arrivedOf, capitalStage, readerFor, relayCapitalQuote, relayQuote, relayStatusV3, RELAY_STABLE, TREASURIES } from './relay.ts'
+import { addAmountWei, addToPick, arrivalFlag, capitalSendRefusal, depositOutcome, freeNative, holdsWei, pickAddRefusal, useHolds, type NativeBooks } from './capital.ts'
 
 const HOUR = 3_600_000
 /** Every amount the agent writes down is in US dollars. */
@@ -115,13 +115,13 @@ export function setReservedNative(read: () => bigint) {
 }
 /** Native coin (wei) the agent's own live positions keep in the wallet beside their ranges: what a
  *  mint handed back, which goes back in at the next re-centre. With it, the native coin the owners are
- *  moving in for a pick (capitalIn), held from every book until pickAdd puts it in. */
+ *  moving in for a pick (capitalHolds), held from every book until pickAdd puts it in. */
 function spareNativeWei() {
   let w = capitalInWei()
   for (const p of activePositions()) if (p.spareEth) w += BigInt(p.spareEth)
   return w
 }
-const capitalInWei = () => (isLive() && s().capitalIn ? BigInt(s().capitalIn!.wei) : 0n)
+const capitalInWei = () => (isLive() ? holdsWei(s().capitalHolds) : 0n)
 /** Native coin (wei) that came into the wallet as a book's fees (the $RATCHET market making's
  *  unwrapped ETH) and is not set aside in the vault yet: the burn's from the moment it arrives, so no
  *  entry, pick or other book spends it while it waits for the hourly booking, and the treasury's value
@@ -1401,35 +1401,50 @@ export function setNativeHeld(read: () => bigint) {
 const outName = (to: 'hype' | 'usdc') => (to === 'usdc' ? 'USDC' : 'HYPE')
 const outCurrency = (to: 'hype' | 'usdc') => (to === 'usdc' ? RELAY_STABLE[TREASURIES.elysium.chainId] : ETH) as Address
 
-/** bridgeCapital {usd, to?: 'hype' | 'usdc', send?}: moves `usd` of the Robinhood Chain treasury's USDG to
- *  the Elysium treasury through Relay, paid there in HYPE (the default) or USDC. Capital, not fees: the
- *  fee vault, the fees waiting to be set aside and the burn's books are not touched, and only USDG no
- *  other book keeps is moved. Relay's quote is checked (relay.ts checkRelayCapitalQuote: the two
- *  treasuries, the two chains, USDG in for exactly the amount, the coin asked out, an approval of exactly
- *  that to the deposit's target, Relay's depository, at least 99.5% guaranteed, at most 1% in fees), both
- *  transactions are simulated, then sent under the agent's lock with a fresh quote. The transfer is kept
- *  in the books as pending until Relay's fill is seen on Elysium (capitalDue), with what really arrived.
- *  Nothing spends what arrives on its own: the hub holds it on Elysium until pickAdd puts it in.
- *  {check: true}: asks Relay about the pending transfers now and returns them with what arrived.
+/** bridgeCapital {usd, to?: 'hype' | 'usdc', send?, again?}: moves `usd` of the Robinhood Chain treasury's
+ *  USDG to the Elysium treasury through Relay, paid there in HYPE (the default; USDC is a plan only, as
+ *  nothing on Elysium holds arriving USDC from the pool arbitrage). Capital, not fees: the fee vault, the
+ *  fees waiting to be set aside and the burn's books are not touched, and only USDG no other book keeps is
+ *  moved. Relay's quote is checked (relay.ts checkRelayCapitalQuote: the two treasuries, the two chains,
+ *  USDG in for exactly the amount, the coin asked out, an approval of exactly that to the deposit's
+ *  target, Relay's depository, the deposit paying for the quoted order, which pays and refunds only the
+ *  treasuries, at least 99.5% guaranteed, at most 1% in fees), both transactions are simulated, then sent
+ *  under the agent's lock with a fresh quote. Before anything is broadcast the move is written down as
+ *  'sending', so a restart never loses it; a second move is refused while one is unsettled or was sent in
+ *  the last half hour, unless "again": true. The move stays pending until Relay's fill is seen on Elysium
+ *  (capitalDue), with what really arrived. Nothing spends what arrives on its own: the hub holds it on
+ *  Elysium until pickAdd puts it in. {check: true}: asks Relay about the open moves now.
  *  An owner action: without "send": true it returns the plan. */
 async function bridgeCapital(args: Record<string, unknown>) {
   const st = s()
   if (CONFIG.chain !== 'robinhood') throw new Error("bridgeCapital runs on Robinhood Chain: it moves that treasury's USDG to Elysium")
   if (args.check === true) {
-    // where the transfers sent so far stand: Relay's status, and what arrived on Elysium
-    for (const c of (st.capital ?? []).filter((x) => x.status === 'pending')) await checkCapital(c)
-    return { transfers: capitalView() }
+    // where the moves sent so far stand: Relay's status, and what arrived on Elysium (under the lock, so
+    // the tick's own check never books the same arrival twice)
+    return alone(async () => {
+      for (const c of (st.capital ?? []).filter((x) => x.status === 'pending' || x.status === 'sending')) await checkCapital(c)
+      return { transfers: capitalView() }
+    })
   }
   const from = TREASURIES.robinhood
-  if (!isLive() || actor().toLowerCase() !== from.address.toLowerCase()) throw new Error(`moving capital runs only live, from the treasury ${from.address}`)
+  if (!isLive() || actor().toLowerCase() !== from.address.toLowerCase()) throw new Error(`moving capital runs only live, from the treasury ${from.address}. Nothing was sent.`)
   const to = String(args.to ?? 'hype')
-  if (to !== 'hype' && to !== 'usdc') throw new Error('"to" is "hype" (the default) or "usdc"')
+  if (to !== 'hype' && to !== 'usdc') throw new Error('"to" is "hype" (the default) or "usdc". Nothing was sent.')
+  if (to === 'usdc' && args.send === true) throw new Error('moving capital as USDC is a plan only: nothing on Elysium holds arriving USDC, and the pool arbitrage would trade it. Move it as HYPE. Nothing was sent.')
   const usdIn = Number(args.usd)
-  if (!Number.isFinite(usdIn) || usdIn <= 0) throw new Error('give "usd", the USDG to move (for example 50)')
+  if (!Number.isFinite(usdIn) || usdIn <= 0) throw new Error('give "usd", the USDG to move (for example 50). Nothing was sent.')
   const dec = NET.usd.stableDecimals
   const amountIn = BigInt(Math.round(usdIn * 10 ** dec))
   const dollars = (x: bigint) => usd(Number(x) / 10 ** dec)
+  // set once anything may have been broadcast: an error before it means surely nothing left
+  let broadcast = false
   const run = async () => {
+    if (args.send === true) {
+      const refused = capitalSendRefusal(st.capital ?? [], now(), args.again === true)
+      if (refused) throw new Error(refused)
+      const waiting = unsettledTxs()
+      if (waiting.length) throw new Error(`a transaction sent earlier has no receipt yet (${waiting[0].hash}); try again once it settles`)
+    }
     const bal = (await pub.readContract({ address: NET.addr.stable, abi: erc20Abi, functionName: 'balanceOf', args: [from.address] })) as bigint
     const kept = stableKept() + heldBeside(NET.addr.stable)
     const free = bal > kept ? bal - kept : 0n
@@ -1454,85 +1469,157 @@ async function bridgeCapital(args: Record<string, unknown>) {
       sends: { usdg: Number(amountIn) / 10 ** dec, usd: q.inUsd },
       quotedOut: { [outName(to)]: out(q.outRaw), usd: q.outUsd, raw: q.outRaw.toString() },
       minimumOut: { [outName(to)]: out(q.minOutRaw), usd: (q.outUsd * Number(q.minOutRaw)) / Number(q.outRaw), raw: q.minOutRaw.toString() },
-      relayFeesUsd: q.feeUsd, lostUsd: q.lostUsd, gasUsd: eth(gasWei) * st.ethUsd, seconds: q.seconds, requestId: q.requestId, status: q.status,
+      relayFeesUsd: q.feeUsd, lostUsd: q.lostUsd, gasUsd: eth(gasWei) * st.ethUsd, seconds: q.seconds, requestId: q.requestId, orderId: q.orderId, status: q.status,
+      refunds: q.refunds,
       usdgFree: Number(free) / 10 ** dec,
       txs: txs.map((x) => ({ to: x.to, label: x.label, data: x.data, value: '0' })),
       simulated: `ok, ${gas} gas for ${txs.length} transactions`,
     }
-    if (args.send !== true) return { plan, pending: capitalView(), note: 'Add "send": true to send it (an owner action: ADMIN_OWNER_ACTIONS=on). The HYPE that arrives waits in the Elysium treasury for pickAdd.' }
+    if (args.send !== true) return { plan, open: capitalSendRefusal(st.capital ?? [], now(), false), pending: capitalView(), note: to === 'usdc' ? 'A plan only: USDC cannot be sent yet, as nothing on Elysium would hold it.' : 'Add "send": true to send it (an owner action: ADMIN_OWNER_ACTIONS=on). The HYPE that arrives waits in the Elysium treasury for pickAdd.' }
     const t = now()
-    // the HYPE the Elysium treasury holds now: what arrives is measured on Relay's fill (capitalDue)
-    const ex = new Exec(BigInt(st.paperEth))
-    const r = await ex.step(txs)
-    if (r.hashes.length < 2) {
-      // the approval landed but the deposit did not: take the allowance back
-      let reset: string | undefined
-      if (r.hashes.length === 1) {
-        const zero = { to: q.approve.to, data: ('0x095ea7b3' + q.deposit.to.slice(2).toLowerCase().padStart(64, '0') + '0'.repeat(64)) as Hex, value: 0n, label: "take back Relay's USDG allowance" }
-        const z = await new Exec(BigInt(st.paperEth)).step([zero]).catch(() => undefined)
-        reset = z?.ok ? z.hashes[0] : `could not take the allowance back (${z?.error ?? 'error'}): ${dollars(amountIn)} stays approved to ${q.deposit.to}`
-      }
-      event({ kind: 'reject', title: 'Moving capital failed', detail: `${r.error ?? 'unknown error'} Nothing left the treasury.`, tx: r.hashes[0] }, t)
-      return { ok: false, sent: false, error: r.error, hashes: r.hashes, allowanceReset: reset, plan }
-    }
+    // written down before anything is broadcast: a restart from here on still knows the move (by
+    // Relay's request id) and asks Relay what became of it
     const tr: CapitalTransfer = {
-      requestId: q.requestId, inTx: r.hashes[1], approveTx: r.hashes[0], to, amountIn: amountIn.toString(), amountInUsd: q.inUsd,
+      requestId: q.requestId, orderId: q.orderId, inTx: '', to, amountIn: amountIn.toString(), amountInUsd: q.inUsd,
       expectedOut: q.outRaw.toString(), minOut: q.minOutRaw.toString(), outDecimals: q.outDecimals, expectedOutUsd: q.outUsd, feeUsd: q.feeUsd,
-      createdAt: t, status: 'pending',
+      refunds: q.refunds, holdKey: typeof args.holdKey === 'string' ? args.holdKey : undefined, createdAt: t, status: 'sending',
     }
     st.capital = [...(st.capital ?? []), tr]
-    event({ kind: 'exit', title: `Sent ${dollars(amountIn)} of capital to Elysium`, detail: `An owner moved ${dollars(amountIn)} of the treasury's USDG through Relay to the Elysium treasury, to arrive as about ${out(q.outRaw).toFixed(6)} ${outName(to)} (${usd(q.outUsd)}, at least ${out(q.minOutRaw).toFixed(6)}). Capital, not fees: nothing is booked for the burn.${r.ok ? '' : ` ${r.error ?? ''}`}`, tx: r.hashes[1] }, t)
-    console.log(`[agent] capital: sent ${dollars(amountIn)} USDG to Elysium as ${outName(to)} (Relay ${q.requestId}, deposit ${r.hashes[1]})`)
+    try {
+      saveState(st)
+    } catch (e) {
+      st.capital = st.capital.filter((x) => x !== tr)
+      throw e
+    }
+    broadcast = true
+    let r: Awaited<ReturnType<Exec['step']>>
+    try {
+      r = await new Exec(BigInt(st.paperEth)).step(txs)
+    } catch (e) {
+      // a send that failed may still have reached the node: kept as 'sending' until Relay says
+      tr.error = errText(e)
+      event({ kind: 'reject', title: 'Moving capital: outcome not known yet', detail: `Sending ${dollars(amountIn)} of USDG to Elysium failed part way (${tr.error.slice(0, 160)}). The deposit may have gone: the agent asks Relay about request ${q.requestId} until it knows, and no other move is sent meanwhile.` }, t)
+      console.error(`[agent] capital: sending ${q.requestId} failed part way, outcome unknown: ${tr.error}`)
+      try { saveState(st) } catch {}
+      return { ok: false, sent: 'unknown', error: tr.error, transfer: capitalOne(tr), plan }
+    }
+    const o = depositOutcome(r)
+    tr.approveTx = r.hashes[0]
+    tr.inTx = r.hashes[1] ?? ''
+    if (o.sent === false) {
+      // the deposit did not go: nothing left the treasury; an approval that landed is taken back
+      tr.status = 'unsent'
+      tr.error = r.error
+      let reset: string | undefined
+      if (o.approved === true) {
+        const zero = { to: q.approve.to, data: ('0x095ea7b3' + q.deposit.to.slice(2).toLowerCase().padStart(64, '0') + '0'.repeat(64)) as Hex, value: 0n, label: "take back Relay's USDG allowance" }
+        const z = await new Exec(BigInt(st.paperEth)).step([zero]).catch((e: unknown) => ({ ok: false, error: errText(e), hashes: [] as string[] }))
+        reset = z.ok ? z.hashes[0] : `could not take the allowance back (${z.error ?? 'error'}): ${dollars(amountIn)} stays approved to ${q.deposit.to}`
+      } else if (o.approved === 'unknown') reset = `the approval has no receipt yet: if it lands, ${dollars(amountIn)} stays approved to ${q.deposit.to} until it is taken back`
+      event({ kind: 'reject', title: 'Moving capital failed', detail: `${r.error ?? 'unknown error'} Nothing left the treasury.${reset ? ` Allowance: ${reset}.` : ''}`, tx: r.hashes.at(-1) }, t)
+      console.error(`[agent] capital: ${q.requestId} not sent: ${r.error ?? 'unknown error'}`)
+      try { saveState(st) } catch {}
+      return { ok: false, sent: false, error: r.error, hashes: r.hashes, allowanceReset: reset, transfer: capitalOne(tr), plan }
+    }
+    tr.status = 'pending'
+    if (o.sent === 'unknown') tr.error = r.error
+    event({ kind: 'exit', title: `Sent ${dollars(amountIn)} of capital to Elysium`, detail: `An owner moved ${dollars(amountIn)} of the treasury's USDG through Relay to the Elysium treasury, to arrive as about ${out(q.outRaw).toFixed(6)} ${outName(to)} (${usd(q.outUsd)}, at least ${out(q.minOutRaw).toFixed(6)}). Capital, not fees: nothing is booked for the burn.${o.sent === 'unknown' ? ` The deposit has no receipt yet (${r.error ?? ''}); Relay is asked until it fills.` : ''}`, tx: tr.inTx }, t)
+    console.log(`[agent] capital: sent ${dollars(amountIn)} USDG to Elysium as ${outName(to)} (Relay ${q.requestId}, deposit ${tr.inTx})`)
     try { saveState(st) } catch {}
     // Relay fills in seconds: wait up to a minute for it, the tick checks after that
-    for (let i = 0; i < 20 && tr.status === 'pending'; i++) {
+    for (let i = 0; i < 20 && o.sent === true && tr.status === 'pending'; i++) {
       await sleep(3_000)
       await checkCapital(tr)
     }
-    return { ok: r.ok, sent: true, error: r.error, hashes: r.hashes, transfer: capitalOne(tr), plan }
+    try { saveState(st) } catch {}
+    return { ok: r.ok, sent: o.sent, error: r.error, hashes: r.hashes, transfer: capitalOne(tr), plan }
   }
-  return args.send === true ? alone(run) : run()
+  if (args.send !== true) return run()
+  try {
+    return await alone(run)
+  } catch (e) {
+    // the hub lets the HYPE held on Elysium go only on this mark
+    if (!broadcast) throw new Error(`${errText(e)}. Nothing was sent.`)
+    throw e
+  }
 }
 
 const capitalOne = (c: CapitalTransfer) => {
   const out = (x?: string) => (x === undefined ? null : Number(BigInt(x)) / 10 ** c.outDecimals)
-  return { requestId: c.requestId, status: c.status, relay: c.relay ?? null, to: outName(c.to), sentUsd: c.amountInUsd, expected: out(c.expectedOut), minimum: out(c.minOut), arrived: out(c.amountOut), outTx: c.outTx ?? null, measured: c.measured ?? null, inTx: c.inTx, createdAt: c.createdAt, arrivedAt: c.arrivedAt ?? null }
+  return { requestId: c.requestId, orderId: c.orderId ?? null, status: c.status, relay: c.relay ?? null, to: outName(c.to), sentUsd: c.amountInUsd, expected: out(c.expectedOut), minimum: out(c.minOut), arrived: out(c.amountOut), outTx: c.outTx ?? null, measured: c.measured ?? null, flag: c.flag ?? null, error: c.error ?? null, inTx: c.inTx || null, holdKey: c.holdKey ?? null, createdAt: c.createdAt, arrivedAt: c.arrivedAt ?? null }
 }
 const capitalView = () => (s().capital ?? []).slice(-5).map(capitalOne)
 
-/** Asks Relay where a pending transfer stands; once its fill is on Elysium, books what really arrived. */
+/** Where a refund landed: its transaction looked up on both chains, with the coin Relay's order refunds
+ *  there; or, when it cannot be found, every route the order allowed. */
+async function refundWhere(c: CapitalTransfer, hashes: string[]) {
+  const coin = (chain: string) => {
+    const r = (c.refunds ?? []).find((x) => x.chainId === chain)
+    return r ? (r.currency.toLowerCase() === RELAY_STABLE[TREASURIES.elysium.chainId] ? 'USDC' : r.currency.toLowerCase() === RELAY_STABLE[TREASURIES.robinhood.chainId] ? 'USDG' : r.currency) : 'its coin'
+  }
+  for (const h of hashes) {
+    if (await pub.getTransactionReceipt({ hash: h as Hex }).catch(() => undefined)) return `to the Robinhood Chain treasury in ${coin('robinhood')} (${h})`
+    if (await readerFor(TREASURIES.elysium.chainId).getTransactionReceipt({ hash: h as Hex }).catch(() => undefined)) return `to the Elysium treasury in ${coin('elysium')} (${h})`
+  }
+  const routes = (c.refunds ?? []).map((r) => `${r.chainId === 'elysium' ? 'the Elysium treasury' : 'the Robinhood Chain treasury'} in ${coin(r.chainId)}`)
+  return `to one of the order's refund routes (${routes.join(' or ') || 'the treasury'}); Relay shows no refund transaction yet`
+}
+
+/** Asks Relay where an open move stands; once its fill is on Elysium, books what really arrived. */
 async function checkCapital(c: CapitalTransfer) {
   try {
     const r = await relayStatusV3(c.requestId)
     c.relay = r.status
     c.checkedAt = now()
-    if (r.status === 'refund') {
-      c.status = 'refunded'
-      event({ kind: 'reject', title: 'Moving capital was refunded', detail: `Relay could not fill the move of ${usd(c.amountInUsd)} to Elysium (${r.failReason ?? 'no reason given'}) and refunded the USDG to the treasury.`, tx: c.inTx })
-      console.error(`[agent] capital: Relay refunded ${c.requestId}`)
+    const stage = capitalStage(r)
+    if (c.status === 'sending') {
+      if (stage === 'unseen') {
+        if (now() - c.createdAt > 6 * HOUR && !c.unseenTold) {
+          c.unseenTold = true
+          event({ kind: 'reject', title: 'Relay has not seen a capital deposit', detail: `Relay has no deposit for the move of ${usd(c.amountInUsd)} (request ${c.requestId}) after 6 hours. Check the treasury's transactions to Relay's depository: if none landed, nothing left, and "again": true sends a new move.` })
+        }
+        return
+      }
+      c.status = 'pending'
+      if (!c.inTx && r.inTxHashes[0]) c.inTx = r.inTxHashes[0]
+      console.log(`[agent] capital: Relay has the deposit for ${c.requestId} (${r.status})`)
+    }
+    if (stage === 'refunded' || stage === 'failed') {
+      c.status = stage
+      const where = stage === 'refunded' ? await refundWhere(c, r.txHashes) : ''
+      const text = stage === 'refunded'
+        ? `Relay could not fill the move of ${usd(c.amountInUsd)} to Elysium (${r.failReason ?? 'no reason given'}) and refunded it ${where}. The HYPE held for it on Elysium is let go there.`
+        : `Relay's fill of the move of ${usd(c.amountInUsd)} to Elysium failed (${r.failReason ?? 'no reason given'}) and no refund will follow on its own (${r.refundFailReason}): the owners must ask Relay about request ${c.requestId}. The HYPE held for it on Elysium is let go there.`
+      event({ kind: 'reject', title: stage === 'refunded' ? 'Moving capital was refunded' : 'Moving capital failed at Relay', detail: text, tx: r.txHashes[0] ?? c.inTx })
+      console.error(`[agent] capital: ${text}`)
       return
     }
-    if (r.status !== 'success' || !r.txHashes.length) return
-    const got = await arrivedOf(readerFor(TREASURIES.elysium.chainId), r.txHashes[0] as Hex, TREASURIES.elysium.address, outCurrency(c.to))
-    c.status = 'arrived'
+    if (stage !== 'filled' || !r.txHashes.length) return
+    const got = await arrivedOf(readerFor(TREASURIES.elysium.chainId), r.txHashes as Hex[], TREASURIES.elysium.address, outCurrency(c.to), c.orderId)
+    const flag = arrivalFlag(got.raw, BigInt(c.minOut), BigInt(c.expectedOut), got.exact)
+    c.status = flag ? 'check' : 'arrived'
+    c.flag = flag ?? undefined
     c.arrivedAt = now()
     c.amountOut = got.raw.toString()
-    c.outTx = r.txHashes[0]
+    c.outTx = got.fills[0]
     c.measured = got.how
     const amt = Number(got.raw) / 10 ** c.outDecimals
     const exp = Number(BigInt(c.expectedOut)) / 10 ** c.outDecimals
-    const text = `${amt.toFixed(6)} ${outName(c.to)} arrived in the Elysium treasury for the ${usd(c.amountInUsd)} of USDG sent (Relay quoted ${exp.toFixed(6)}, at least ${(Number(BigInt(c.minOut)) / 10 ** c.outDecimals).toFixed(6)}). It waits there for the owners; nothing spends it on its own.`
-    event({ kind: 'enter', title: `Capital arrived on Elysium: ${amt.toFixed(4)} ${outName(c.to)}`, detail: text, tx: c.outTx })
-    console.log(`[agent] capital: ${text} (fill ${c.outTx}, ${got.how})`)
+    const text = `${amt.toFixed(6)} ${outName(c.to)} arrived in the Elysium treasury for the ${usd(c.amountInUsd)} of USDG sent (Relay quoted ${exp.toFixed(6)}, at least ${(Number(BigInt(c.minOut)) / 10 ** c.outDecimals).toFixed(6)}).${flag ? ` For the owners to check: ${flag}.` : ''} It waits there for the owners; nothing spends it on its own.`
+    event({ kind: flag ? 'reject' : 'enter', title: `Capital arrived on Elysium: ${amt.toFixed(4)} ${outName(c.to)}${flag ? ' (check it)' : ''}`, detail: text, tx: c.outTx })
+    console.log(`[agent] capital: ${text} (fill ${got.fills.join(', ')}, ${got.how})`)
   } catch (e) {
     console.error(`[agent] capital: checking ${c.requestId} failed, trying again later: ${errText(e).slice(0, 200)}`)
   }
 }
 
-/** Every minute while a transfer is pending (every 15 minutes after its first hour), its arrival. */
+/** Every minute while a move is open (every 15 minutes after its first hour), where it stands; and, on
+ *  the receiving chain, whether a move something is held for was refunded. */
 let capitalCheckedAt = 0
+let holdsCheckedAt = 0
 async function capitalDue() {
-  const due = (s().capital ?? []).filter((c) => c.status === 'pending')
+  await holdsDue()
+  const due = (s().capital ?? []).filter((c) => c.status === 'pending' || c.status === 'sending')
   if (!due.length) return
   const wait = due.every((c) => now() - c.createdAt > HOUR) ? 15 * 60_000 : 60_000
   if (now() - capitalCheckedAt < wait) return
@@ -1540,26 +1627,73 @@ async function capitalDue() {
   for (const c of due) await checkCapital(c)
 }
 
-/** capitalIncoming {usd} (sent by the hub on the receiving chain just before bridgeCapital sends HYPE):
- *  holds that many dollars of the native coin from every book, so nothing spends the arriving capital
- *  before pickAdd puts it in. {usd, cancel: true} takes it back (nothing was sent); {release: true} lets
- *  all of it go (an owner decided otherwise). Not an owner action: it only ever holds coin back. */
-function capitalIncoming(args: Record<string, unknown>) {
+/** A hold on capital coming in goes when Relay refunds its move (or fails it with no refund to come):
+ *  the coin will not arrive, and holding it would keep every book here from coin it does have. */
+async function holdsDue() {
   const st = s()
-  const was = BigInt(st.capitalIn?.wei ?? '0')
-  let next: bigint
-  if (args.release === true) next = 0n
-  else {
+  const due = (st.capitalHolds ?? []).filter((h) => h.requestId && !h.filled)
+  if (!due.length) return
+  const wait = due.every((h) => now() - h.at > HOUR) ? 15 * 60_000 : 60_000
+  if (now() - holdsCheckedAt < wait) return
+  holdsCheckedAt = now()
+  for (const h of due) {
+    try {
+      const stage = capitalStage(await relayStatusV3(h.requestId!))
+      if (stage === 'filled') h.filled = true
+      if (stage !== 'refunded' && stage !== 'failed') continue
+      st.capitalHolds = (st.capitalHolds ?? []).filter((x) => x.key !== h.key)
+      const text = `Relay ${stage === 'refunded' ? 'refunded' : 'failed with no refund to come'} the move of capital to this treasury (request ${h.requestId}), so the ${eth(h.wei).toFixed(6)} ${NET.native} (${usd(h.usd)}) held for it is free again.`
+      event({ kind: 'reject', title: 'Capital held for the owners let go', detail: text })
+      console.log(`[agent] capital: ${text}`)
+    } catch (e) {
+      console.error(`[agent] capital: asking Relay about the hold ${h.key} failed, trying again later: ${errText(e).slice(0, 200)}`)
+    }
+  }
+  if (!st.capitalHolds?.length) st.capitalHolds = undefined
+  try { saveState(st) } catch {}
+}
+
+/** capitalIncoming (sent by the hub on the receiving chain around bridgeCapital): holds native coin for
+ *  one move of capital, so nothing spends it before pickAdd puts it in. {usd, key}: holds that many
+ *  dollars of it under `key`; {key, requestId}: names Relay's request for the hold, so it goes on its own
+ *  if Relay refunds the move; {key, cancel: true}: takes that hold back (nothing was sent);
+ *  {release: true, key?}: lets one hold, or all of them, go (an owner decided otherwise); {check: true}:
+ *  asks Relay now about the moves held for; {}: lists them. Not an owner action: it only ever holds coin
+ *  back, or lets it go when Relay says it will not come. */
+async function capitalIncoming(args: Record<string, unknown>) {
+  const st = s()
+  if (args.check === true) {
+    holdsCheckedAt = 0
+    await alone(holdsDue)
+  }
+  let holds = [...(st.capitalHolds ?? [])]
+  const was = holdsWei(holds)
+  const key = args.key === undefined || args.key === null ? undefined : String(args.key)
+  const find = () => {
+    const h = holds.find((x) => x.key === key)
+    if (!key || !h) throw new Error(`no hold "${key ?? ''}"; held: ${holds.map((x) => x.key).join(', ') || 'none'}`)
+    return h
+  }
+  if (args.release === true) holds = key ? holds.filter((x) => x.key !== find().key) : []
+  else if (args.cancel === true) holds = holds.filter((x) => x.key !== find().key)
+  else if (args.requestId !== undefined) {
+    const id = String(args.requestId)
+    if (!/^0x[0-9a-fA-F]{64}$/.test(id)) throw new Error('"requestId" is Relay\'s request id (0x and 64 hex digits)')
+    find().requestId = id
+  } else if (args.usd !== undefined) {
     const n = Number(args.usd)
     if (!Number.isFinite(n) || n <= 0) throw new Error('give "usd", the dollars of native coin to hold')
     if (!(st.ethUsd > 0)) throw new Error(`no ${NET.native} price yet`)
+    const k = key ?? `owner-${now()}`
+    if (holds.some((x) => x.key === k)) throw new Error(`a hold "${k}" exists already`)
     const wei = toWei(n / st.ethUsd)
-    next = args.cancel === true ? (was > wei ? was - wei : 0n) : was + wei
+    holds.push({ key: k, wei: wei.toString(), usd: n, at: now() })
   }
-  st.capitalIn = next > 0n ? { wei: next.toString(), usd: eth(next) * st.ethUsd, at: now() } : undefined
+  st.capitalHolds = holds.length ? holds : undefined
   saveState(st)
-  console.log(`[agent] capital: holding ${eth(next).toFixed(6)} ${NET.native} for the owners (was ${eth(was).toFixed(6)})`)
-  return { held: eth(next), heldUsd: eth(next) * st.ethUsd, note: next > 0n ? `held from every book until pickAdd puts it in, or capitalIncoming {"release": true}` : 'nothing held' }
+  const next = holdsWei(holds)
+  if (next !== was) console.log(`[agent] capital: holding ${eth(next).toFixed(6)} ${NET.native} for the owners (was ${eth(was).toFixed(6)})`)
+  return { held: eth(next), heldUsd: eth(next) * st.ethUsd, holds: holds.map((h) => ({ key: h.key, [NET.native]: eth(h.wei), usd: h.usd, requestId: h.requestId ?? null, filled: !!h.filled, at: h.at })), note: next > 0n ? 'held from every book until pickAdd puts it in, Relay refunds its move, or capitalIncoming {"release": true, "key": ...}' : 'nothing held' }
 }
 
 /** The native coin in the wallet, and every book's share of it, for pickAdd. */
@@ -1615,7 +1749,8 @@ async function pickAdd(args: Record<string, unknown>) {
   }
   const run = async () => {
     const t = now()
-    if (isLive()) await reconcile()
+    // the plan does not reconcile (it would act on the books); it reports the last disagreement, if any
+    if (isLive() && args.send === true) await reconcile()
     const { pos, p, sl, wei, freeWei, lines, refused, books } = await look()
     const coins = eth(wei)
     const free = { wallet: eth(books.walletWei), less: lines.map((l) => ({ what: l.what, [NET.native]: eth(l.wei), usd: eth(l.wei) * E() })), held: eth(capitalInWei()), free: eth(freeWei), freeUsd: eth(freeWei) * E() }
@@ -1665,9 +1800,9 @@ async function pickAdd(args: Record<string, unknown>) {
     const n0 = pos.txs.length
     const books2 = addToPick(pos, wei, E())
     // the capital the owners held for it is used
-    if (st.capitalIn) {
-      const left = capitalLeft(BigInt(st.capitalIn.wei), wei, E())
-      st.capitalIn = left > 0n ? { ...st.capitalIn, wei: left.toString(), usd: eth(left) * E() } : undefined
+    if (st.capitalHolds?.length) {
+      const left = useHolds(st.capitalHolds, wei, E())
+      st.capitalHolds = left.length ? left : undefined
     }
     const text = `Owner added ${coins.toFixed(6)} ${NET.native} (${usd(coins * E())}); it goes into the range now.`
     pos.events.push({ t, kind: 'open', text })
@@ -1685,7 +1820,8 @@ async function pickAdd(args: Record<string, unknown>) {
       hashes: pos.txs.slice(n0), before, after,
     }
   }
-  return args.send === true ? alone(run) : run()
+  // the plan too: it reads the books and the pool, which a tick may be changing
+  return alone(run)
 }
 
 // ---------------------------------------------------------------- admin

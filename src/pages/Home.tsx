@@ -30,7 +30,7 @@ const PLAIN = [
 
 const PROP = [
   { title: 'Agent-managed own liquidity', text: 'Phase 1. The agent holds its own ranges in plain Uniswap pools on Robinhood Chain, such as USDG/PLTR, and manages them by the owners’ rules: nothing opens until an owner approves that exact position, it stops at a set loss, pauses when the price runs away, and sends the fees to the burn.' },
-  { title: 'Its own prices, next', text: 'Phase 2. A pool of its own for ETH and dollars where it is the only buyer and seller, quoting from the live price on Binance. It comes back once routers send swaps to it; until then its coins stay parked in the hook and still count in the treasury.' },
+  { title: 'The prop AMM hook, next', text: 'Phase 2. A Uniswap v4 hook for ETH and dollars where the agent is the only buyer and seller, quoting from the live price on Binance. It is deployed and owned by a 2-of-3 multisig, ready to quote again when routers can send it flow.' },
   { title: 'It fixes prices that drift', text: 'On Elysium, big swaps sometimes leave the public HYPE and dollar pool priced wrong for a few seconds. The agent trades it back to the right price and keeps the difference, only when that difference is bigger than the pool fee and the network cost.' },
 ]
 
@@ -484,6 +484,9 @@ function OwnLpCard({ w }: { w: World }) {
   const shown = live.length ? live : open
   const net = shown.reduce((s, p) => s + p.perDay.netUsd, 0)
   const capital = shown.reduce((s, p) => s + p.depositUsd, 0)
+  // Simulated positions: no dollar figures as if they were money, and no daily net before a full day of data.
+  const hours = Math.min(...shown.map((p) => (w.now - p.openedAt) / HOUR))
+  const simulated = `Simulated — no funds: ${shown.length} position${shown.length > 1 ? 's' : ''} (${shown.map((p) => p.pair).join(', ')}) run on the pools' real prices with nothing deposited; live ones open only with an owner’s approval. ${hours >= 24 ? `Simulated net: ${net >= 0 ? '+' : '−'}${fmtUsd(Math.abs(net), { compact: false })} a day after fees, gas and IL.` : `Collecting data (${Math.max(0, Math.floor(hours))}h of 24h).`}`
   return (
     <div className="panel mb-3 p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -494,8 +497,10 @@ function OwnLpCard({ w }: { w: World }) {
       </div>
       <p className="mt-2 text-[14px] leading-relaxed text-muted">
         {shown.length
-          ? `${shown.length} position${shown.length > 1 ? 's' : ''} ${live.length ? 'live' : 'on paper (nothing sent until an owner approves one)'}: ${shown.map((p) => p.pair).join(', ')}. ${fmtUsd(capital)} of capital, ${net >= 0 ? '+' : '−'}${fmtUsd(Math.abs(net), { compact: false })} a day after fees, gas and IL.`
-          : 'Waiting for its first position: paper ones open on their own, live ones only with an owner’s approval.'}
+          ? live.length
+            ? `${shown.length} position${shown.length > 1 ? 's' : ''} live: ${shown.map((p) => p.pair).join(', ')}. ${fmtUsd(capital)} of capital, ${net >= 0 ? '+' : '−'}${fmtUsd(Math.abs(net), { compact: false })} a day after fees, gas and IL.`
+            : simulated
+          : 'Waiting for its first position: simulated ones open on their own, live ones only with an owner’s approval.'}
       </p>
     </div>
   )

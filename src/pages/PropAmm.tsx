@@ -4,7 +4,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { Card, ChainBadge, PageHead, Signed, Tag, useSize } from '../components/kit'
 import { RatchetLpPanel } from '../components/RatchetLpPanel'
 import { Empty } from '../components/ui'
-import type { ChainId } from '../lib/chains'
+import { getChain, type ChainId } from '../lib/chains'
 import { fmtAmount, fmtPrice, fmtUsd, shortAddr, timeAgo } from '../lib/format'
 import { API } from '../lib/api'
 import type { OwnLpRow, OwnLpView, RatchetLpView } from '../lib/world'
@@ -202,8 +202,13 @@ export function PropAmm() {
   const ops = new URLSearchParams(useLocation().search).has('ops')
   return (
     <div>
-      <PageHead eyebrow="Prop AMM" title={<>Two phases: managed liquidity now, the hook next.</>}>
-        <span className="text-ink">Phase 1, agent-managed own liquidity:</span> the agent holds its own ranges in plain Uniswap pools, under the owners' rules. Nothing opens until an owner approves that exact position; stops, pauses and fee collection run by themselves, and the fees go to ETH and the $RATCHET burn. <span className="text-ink">Phase 2, own quotes through the hook:</span> a Uniswap v4 hook fills swaps at a bid and ask the agent posts from Binance's live price. It comes back once routers send swaps to it; until then a hook with quoting off posts nothing and its coins stay parked in it, still counted in the treasury.
+      <PageHead eyebrow="Prop AMM" title={<>Agent-managed own liquidity now. The prop AMM hook next.</>}>
+        <p>
+          <span className="text-ink">Phase 1, now: Agent-managed own liquidity.</span> The agent runs its own ranges in plain Uniswap v4 pools. Every position is marked to the pool's real price each minute, its fees go to the $RATCHET burn, and strict entry and stop rules apply: an owner approves each exact position before it goes live, and every position stops at a set loss.
+        </p>
+        <p className="mt-3">
+          <span className="text-ink">Phase 2, next: the prop AMM hook.</span> A Uniswap v4 hook that fills swaps at a bid and ask the agent posts from Binance's live price. It is deployed and owned by a 2-of-3 multisig, ready to quote again when routers can send it flow.
+        </p>
       </PageHead>
       {!data && failed && <Empty title="The prop AMM reports from the agent server">It is not reachable right now.</Empty>}
       {data && failed && (
@@ -220,14 +225,14 @@ export function PropAmm() {
           <RatchetLpPanel view={{ ...rlp.ratchetLp, chain: rlp.chain }} now={data?.now ?? Date.now()} />
         </>
       )}
-      <p className="label mb-3 mt-6">Phase 2: own quotes through the hook</p>
+      <p className="label mb-3 mt-6">Phase 2, next: the prop AMM hook</p>
       <div className="grid gap-4">
         {chains.map((v) => (
           <ChainPanel key={v.chain} v={v} now={data!.now} ops={ops} />
         ))}
       </div>
       <Scouts />
-      <Card title="How it works" className="mt-4">
+      <Card title="How the hook works" className="mt-4">
         <div className="grid gap-5 text-[14px] leading-relaxed text-muted md:grid-cols-3">
           <p>
             <span className="text-ink">Shadow.</span> Nothing is posted. Every real swap in the chain's ETH or HYPE pools against its dollar stablecoin is checked against the quote we would have had on chain at that moment, one posting delay late. When our price beats what the trader got, the fill is booked against a simulated book.
@@ -236,7 +241,7 @@ export function PropAmm() {
             <span className="text-ink">Live.</span> The hook holds the inventory; only its owner, a multisig where two of three people must approve, can withdraw it. A separate operator key posts quotes and holds nothing but gas. Each quote has a size per side and expires on its own after a few seconds, so a stalled server leaves nothing stale to pick off.
           </p>
           <p>
-            <span className="text-ink">Scored honestly.</span> Every fill is marked against the fair price 5 seconds, 30 seconds and 2 minutes later. Profit is measured against simply holding the starting inventory, after gas. Only profit that holds up both ways (over fair at each trade and against holding) goes to the burn, and a loss is never paid out. Quoting stops on a 24-hour loss limit or when Binance and the chain disagree.
+            <span className="text-ink">Measured against fair.</span> Every fill is marked against the fair price 5 seconds, 30 seconds and 2 minutes later. Profit is measured against simply holding the starting inventory, after gas. Only profit that holds up both ways (over fair at each trade and against holding) goes to the burn, and a loss is never paid out. Quoting stops on a 24-hour loss limit or when Binance and the chain disagree.
           </p>
         </div>
       </Card>
@@ -271,24 +276,54 @@ function ChainPanel({ v, now, ops }: { v: View; now: number; ops: boolean }) {
   // Between quotes (gas pacing spaces them out), say when the next one goes up.
   const wait = v.nextQuoteAt ? Math.max(1, Math.ceil((v.nextQuoteAt - now) / 1000)) : null
   const noQuote = v.status === 'quoting' ? (wait ? `Next quote in ${wait} s` : 'Next quote shortly') : 'No quote'
-  // Quoting off (Phase 1): no quote board, only what stays parked in the hook for Phase 2.
+  // Phase 2 is next: the hook stands by (no quote board), with what it holds and who owns it.
   if (v.mode === 'off') {
+    const hook = v.parked?.hook ?? v.hook
+    const note = hook ? hookNote(v.chain, hook) : null
+    const holds = v.parked?.totalUsd ?? 0
     return (
       <section className="panel">
         <header className="flex flex-wrap items-center gap-3 px-5 pb-3 pt-5">
           <ChainBadge chain={v.chain} />
-          <Tag>off</Tag>
-          {v.parked && <Tag tone="accent" title="Its coins stay in the hook for Phase 2 and count in the treasury.">parked</Tag>}
-          <Tag title="The hook posts no bid or ask while quoting is off.">no quote</Tag>
+          <Tag tone="accent">Phase 2</Tag>
+          {hook && <Tag title="Deployed, posting no bid or ask until routers can send it flow.">Standing by</Tag>}
         </header>
-        <p className="px-5 pb-4 text-[13px] leading-relaxed text-muted">
-          Quoting is off here for Phase 1. The hook is kept for Phase 2, own quotes through the hook, which returns once routers send swaps to it.
-          {v.parked ? ` Parked in it: ${fmtAmount(v.parked.native, v.native)} and ${fmtUsd(v.parked.stable, { compact: false })}, worth ${fmtUsd(v.parked.totalUsd, { compact: false })}${v.parked.paused ? ', with the hook paused' : ''}. Only the multisig can withdraw it.` : ' No hook found on this chain.'}
-        </p>
-        {v.parked && (
-          <div className="grid gap-3 border-t border-line px-5 py-4 text-[13px] sm:grid-cols-2">
-            <Row k="Hook" v={<a className="underline underline-offset-2" href={`${explorer(v.chain)}/address/${v.parked.hook}`} target="_blank" rel="noreferrer">{shortAddr(v.parked.hook)}</a>} />
-            <Row k="Read" v={`${timeAgo(v.parked.at, now)} ago`} />
+        {hook ? (
+          <div className="px-5 pb-4 text-[13px] leading-relaxed text-muted">
+            <p className="text-[14px] text-ink">Hook: standing by{note ? ', owned by the multisig' : ''}.</p>
+            <p className="mt-1">
+              The prop AMM hook is deployed on {v.chainName}
+              {note ? `, owned by a ${note.owner} with its code unchanged` : ''}. It is ready to quote again when routers can send it flow.{' '}
+              {holds >= 0.01
+                ? `It holds ${fmtAmount(v.parked!.native, v.native)} and ${fmtUsd(v.parked!.stable, { compact: false })}, worth ${fmtUsd(holds, { compact: false })}${v.parked!.paused ? ', with the hook paused' : ''}; only its owner can withdraw it.`
+                : note
+                  ? `On ${note.date} the multisig switched its operator off and moved its coins back to the treasury, so it holds $0 today.`
+                  : 'It holds $0 today.'}
+            </p>
+          </div>
+        ) : (
+          <p className="px-5 pb-4 text-[13px] leading-relaxed text-muted">No hook is deployed on this chain yet.</p>
+        )}
+        {hook && (
+          <div className="grid gap-3 border-t border-line px-5 py-4 text-[13px] sm:grid-cols-2 sm:gap-x-6">
+            <Row k="Hook" v={<a className="underline underline-offset-2" href={`${explorer(v.chain)}/address/${hook}`} target="_blank" rel="noreferrer">{shortAddr(hook)}</a>} />
+            {note && <Row k="Owner" v={note.owner} />}
+            <Row k="Holds" v={v.parked ? `${fmtUsd(holds, { compact: false })} · read ${timeAgo(v.parked.at, now)} ago` : '—'} />
+            {note && holds < 0.01 && <Row k="Operator" v={`Switched off by the multisig, ${note.date}`} />}
+            {note && holds < 0.01 && (
+              <Row
+                k="Multisig transactions"
+                v={
+                  <span className="flex flex-wrap justify-end gap-x-3">
+                    {note.txs.map((tx) => (
+                      <a key={tx} className="underline underline-offset-2" href={`${explorer(v.chain)}/tx/${tx}`} target="_blank" rel="noreferrer">
+                        {shortAddr(tx)}
+                      </a>
+                    ))}
+                  </span>
+                }
+              />
+            )}
           </div>
         )}
         {ops && v.error && <p className="px-5 pb-4 text-[12px] text-dim">Last error: {v.error}</p>}
@@ -300,10 +335,24 @@ function ChainPanel({ v, now, ops }: { v: View; now: number; ops: boolean }) {
   if (!ops && v.taker && v.status === 'halted' && v.inventory.totalUsd < 1) {
     return (
       <section className="panel">
-        <header className="flex flex-wrap items-center gap-3 px-5 pb-4 pt-5">
+        <header className="flex flex-wrap items-center gap-3 px-5 pb-3 pt-5">
           <ChainBadge chain={v.chain} />
-          <Tag tone={v.mode === 'live' ? 'accent' : 'plain'}>{v.mode}</Tag>
+          <Tag tone="accent">Phase 2</Tag>
+          <Tag title="Deployed, posting no bid or ask while its coins run the pool arbitrage.">Standing by</Tag>
         </header>
+        <p className="px-5 pb-4 text-[13px] leading-relaxed text-muted">
+          <span className="text-ink">Hook: standing by.</span> Its coins now run the pool arbitrage below on {v.chainName}; the hook is ready to quote again when routers can send it flow.
+          {v.hook && (
+            <>
+              {' '}
+              Address:{' '}
+              <a className="underline underline-offset-2" href={`${explorer(v.chain)}/address/${v.hook}`} target="_blank" rel="noreferrer">
+                {shortAddr(v.hook)}
+              </a>
+              .
+            </>
+          )}
+        </p>
         <TakerPanel t={v.taker} chain={v.chain} native={v.native} now={now} ops={ops} />
       </section>
     )
@@ -388,46 +437,43 @@ function ChainPanel({ v, now, ops }: { v: View; now: number; ops: boolean }) {
   )
 }
 
-/** Phase 1, agent-managed own liquidity: each position the agent holds (live or on paper), with what it
- *  earns and costs per day, and the entries waiting for an owner's approval. */
+/** Phase 1, agent-managed own liquidity: each position the agent holds, with what it earns and costs per
+ *  day, and the entries waiting for an owner's approval. Live positions hold real funds; paper ones are
+ *  simulated on the pool's real prices with no funds, and are shown apart so they never read as money. */
 function OwnLpPanel({ views, now, ops }: { views: OwnLpView[]; now: number; ops: boolean }) {
   if (!views.length) return null
   const rows = views.flatMap((v) => v.positions.map((p) => ({ ...p, chain: v.chain as ChainId })))
   const open = rows.filter((p) => p.status !== 'closed')
+  const live = open.filter((p) => !p.paper)
+  const paper = open.filter((p) => p.paper)
   const closed = rows.filter((p) => p.status === 'closed')
   const waiting = views.flatMap((v) => v.entries.filter((e) => !v.positions.some((p) => p.entryId === e.id && p.status !== 'closed' && !p.paper)).map((e) => ({ ...e, chain: v.chain as ChainId, mode: v.mode })))
   return (
-    <Card title="Phase 1: Agent-managed own liquidity" right={<span className="flex flex-wrap justify-end gap-2">{views.map((v) => <Tag key={v.chain} tone={v.live ? 'accent' : 'plain'} title={v.reason}>{v.chain} · {v.mode}</Tag>)}</span>} pad={false}>
+    <Card title="Phase 1, now: Agent-managed own liquidity" pad={false}>
+      <div className="flex flex-wrap gap-2 px-5 pb-3">
+        {views.map((v) => (
+          <Tag key={v.chain} tone={v.live ? 'accent' : 'plain'} title={v.reason}>
+            {getChain(v.chain as ChainId).name} · {v.mode === 'paper' ? 'simulated' : v.mode}
+          </Tag>
+        ))}
+      </div>
       <p className="px-5 pb-4 text-[13px] leading-relaxed text-muted">
-        The agent's own ranges in plain Uniswap pools (no hook). Each one is marked every minute on the pool's real price and fees, net of the protocol's cut. It collects at $2 of fees (or weekly) and changes them into ETH for the burn; it pauses after 24 hours out of range and goes back in after 24 hours only if the pool's real volume and the cost check pass; it stops at −15% of the dollars put in or −5% against holding. Paper positions follow the same rules with nothing sent.
+        The agent's own ranges in plain Uniswap pools, with no hook in between. Each one is marked every minute on the pool's real price and fees, net of the protocol's cut. Fees are collected at $2 (or weekly) and changed into ETH for the $RATCHET burn. Entry and stop rules: a live position opens only once an owner approves that exact position; it pauses after 24 hours out of range and goes back in after 24 hours only if the pool's real volume and the cost check pass; it stops at −15% of the dollars put in or −5% against holding.
       </p>
-      {open.length ? (
-        <div className="overflow-x-auto border-t border-line">
-          <table className="w-full min-w-[980px] text-[13px]">
-            <thead className="text-left text-dim">
-              <tr className="border-b border-line">
-                <th className="px-5 py-2 font-normal">Pair · pool</th>
-                <th className="px-3 py-2 font-normal">Capital</th>
-                <th className="px-3 py-2 font-normal">Range</th>
-                <th className="px-3 py-2 font-normal">Price</th>
-                <th className="px-3 py-2 text-right font-normal">Fees/day</th>
-                <th className="px-3 py-2 text-right font-normal">Gas/day</th>
-                <th className="px-3 py-2 text-right font-normal">IL/day</th>
-                <th className="px-3 py-2 text-right font-normal">Net/day</th>
-                <th className="px-3 py-2 text-right font-normal">%/yr</th>
-                <th className="px-5 py-2 font-normal">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {open.map((p) => (
-                <OwnLpLine key={`${p.chain}-${p.id}`} p={p} chain={p.chain} now={now} />
-              ))}
-            </tbody>
-          </table>
+      {live.length > 0 && <OwnLpTable rows={live} now={now} />}
+      {paper.length > 0 && (
+        <div className="border-t border-line">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-5 pb-3 pt-4">
+            <span className="inline-flex h-7 items-center rounded-full border border-dashed border-accent/60 px-3 font-mono text-[11px] uppercase tracking-[0.08em] text-accent">Simulated — no funds</span>
+            <span className="text-[13px] text-muted">
+              {live.length ? '' : 'No live position yet; each one opens only with an owner’s approval. '}
+              These follow the same rules on the pool's real prices and fees, with nothing deposited. Daily net and yearly rate show after 24 hours of data.
+            </span>
+          </div>
+          <OwnLpTable rows={paper} now={now} />
         </div>
-      ) : (
-        <p className="border-t border-line px-5 py-4 text-[13px] text-muted">No position yet: paper positions open within a few minutes of a start; live ones only by an owner's action.</p>
       )}
+      {!open.length && <p className="border-t border-line px-5 py-4 text-[13px] text-muted">No position yet: simulated positions open within a few minutes of a start; live ones only by an owner's action.</p>}
       {waiting.length > 0 && (
         <div className="border-t border-line px-5 py-4">
           <p className="label mb-2">Entries</p>
@@ -438,7 +484,7 @@ function OwnLpPanel({ views, now, ops }: { views: OwnLpView[]; now: number; ops:
                 <span className="text-muted">
                   {e.create ? 'new hookless pool' : `${e.venue} ${e.feePct}%`} · {fmtUsd(e.capUsd)} · ±{e.halfWidthPct.toFixed(1)}%
                 </span>
-                <Tag tone={e.approved ? 'up' : 'plain'}>{e.approved ? (e.approvedLive ? 'approved' : 'approved, paper only') : e.paperOnly ? 'paper only' : 'not approved'}</Tag>
+                <Tag tone={e.approved ? 'up' : 'plain'}>{e.approved ? (e.approvedLive ? 'approved' : 'approved, simulated only') : e.paperOnly ? 'simulated only' : 'awaiting approval'}</Tag>
                 {e.waiting && <span className="basis-full text-muted">Waiting: {e.waiting}</span>}
                 {e.note && <span className="basis-full text-muted">{e.note}</span>}
               </li>
@@ -453,7 +499,7 @@ function OwnLpPanel({ views, now, ops }: { views: OwnLpView[]; now: number; ops:
             {closed.map((p) => (
               <li key={`${p.chain}-${p.id}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                 <span className="font-medium">{p.pair}</span>
-                {p.paper && <Tag>paper</Tag>}
+                {p.paper && <Tag>Simulated — no funds</Tag>}
                 <span className="text-muted">
                   {fmtUsd(p.depositUsd, { compact: false })} in · fees {fmtUsd(p.feesUsd, { compact: false })} · net <Signed value={p.netVsHoldUsd} f={fine} /> vs holding
                 </span>
@@ -480,15 +526,50 @@ function OwnLpPanel({ views, now, ops }: { views: OwnLpView[]; now: number; ops:
   )
 }
 
+/** Hours of data a simulated position needs before its daily net and yearly rate mean anything. */
+const PAPER_MIN_HOURS = 24
+
+function OwnLpTable({ rows, now }: { rows: (OwnLpRow & { chain: ChainId })[]; now: number }) {
+  const paper = rows.some((p) => p.paper)
+  return (
+    <div className="overflow-x-auto border-t border-line">
+      <table className="w-full min-w-[980px] text-[13px]">
+        <thead className="text-left text-dim">
+          <tr className="border-b border-line">
+            <th className="px-5 py-2 font-normal">Pair · pool</th>
+            <th className="px-3 py-2 font-normal">{paper ? 'Simulated capital' : 'Capital'}</th>
+            <th className="px-3 py-2 font-normal">Range</th>
+            <th className="px-3 py-2 font-normal">Price</th>
+            <th className="px-3 py-2 text-right font-normal">Fees/day</th>
+            <th className="px-3 py-2 text-right font-normal">Gas/day</th>
+            <th className="px-3 py-2 text-right font-normal">IL/day</th>
+            <th className="px-3 py-2 text-right font-normal">Net/day</th>
+            <th className="px-3 py-2 text-right font-normal">%/yr</th>
+            <th className="px-5 py-2 font-normal">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((p) => (
+            <OwnLpLine key={`${p.chain}-${p.id}`} p={p} chain={p.chain} now={now} />
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 function OwnLpLine({ p, chain, now }: { p: OwnLpRow; chain: ChainId; now: number }) {
   const d = p.perDay
   const statusText = p.status === 'paused' ? 'Paused' : p.inRange === false ? `Out of range${p.outSince ? ` ${timeAgo(p.outSince, now)}` : ''}` : 'In range'
+  // A simulated position's daily net and yearly rate wait for a full day of data.
+  const hours = Math.max(0, (now - p.openedAt) / 3_600_000)
+  const collecting = p.paper && hours < PAPER_MIN_HOURS
   return (
-    <tr className="border-b border-line last:border-0 align-top">
+    <tr className={`border-b border-line last:border-0 align-top ${p.paper ? 'text-muted' : ''}`}>
       <td className="px-5 py-2.5">
         <span className="flex items-center gap-2">
           <ChainBadge chain={chain} />
-          <span className="font-medium">{p.pair}</span>
+          <span className="font-medium text-ink">{p.pair}</span>
         </span>
         <span className="text-dim">
           {p.venue} {p.feePct}% ·{' '}
@@ -499,7 +580,9 @@ function OwnLpLine({ p, chain, now }: { p: OwnLpRow; chain: ChainId; now: number
       </td>
       <td className="px-3 py-2.5 num">
         {fmtUsd(p.depositUsd, { compact: false })}
-        <span className="block text-dim">now {fmtUsd(p.worthUsd, { compact: false })}</span>
+        <span className="block text-dim">
+          {p.paper ? 'simulated, ' : ''}now {fmtUsd(p.worthUsd, { compact: false })}
+        </span>
       </td>
       <td className="px-3 py-2.5 num">
         {p.rangeLoUsd !== null && p.rangeHiUsd !== null ? `${price(p.rangeLoUsd)} – ${price(p.rangeHiUsd)}` : '—'}
@@ -509,13 +592,21 @@ function OwnLpLine({ p, chain, now }: { p: OwnLpRow; chain: ChainId; now: number
       <td className="px-3 py-2.5 text-right num">{fine(d.feesUsd)}</td>
       <td className="px-3 py-2.5 text-right num">{fine(d.gasUsd)}</td>
       <td className="px-3 py-2.5 text-right num">{fine(d.ilUsd)}</td>
-      <td className="px-3 py-2.5 text-right">
-        <Signed value={d.netUsd} f={fine} />
-      </td>
-      <td className="px-3 py-2.5 text-right num">{`${d.netAprPct >= 0 ? '' : '−'}${Math.abs(d.netAprPct).toFixed(0)}%`}</td>
+      {collecting ? (
+        <td colSpan={2} className="px-3 py-2.5 text-right text-dim" title="Daily net and yearly rate show once the position has a full day of data.">
+          Collecting data ({Math.floor(hours)}h of {PAPER_MIN_HOURS}h)
+        </td>
+      ) : (
+        <>
+          <td className="px-3 py-2.5 text-right">
+            <Signed value={d.netUsd} f={fine} />
+          </td>
+          <td className="px-3 py-2.5 text-right num">{`${d.netAprPct >= 0 ? '' : '−'}${Math.abs(d.netAprPct).toFixed(0)}%`}</td>
+        </>
+      )}
       <td className="px-5 py-2.5">
         <span className="flex flex-wrap gap-1.5">
-          <Tag tone={p.paper ? 'plain' : 'accent'}>{p.paper ? 'paper' : 'live'}</Tag>
+          {p.paper ? <Tag title="Simulated on the pool's real prices and fees; no funds are deposited.">Simulated — no funds</Tag> : <Tag tone="accent">live</Tag>}
           <Tag tone={p.status === 'paused' ? 'down' : p.inRange === false ? 'down' : 'up'}>{statusText}</Tag>
         </span>
         {p.why && p.status === 'paused' && <span className="mt-1 block text-dim">{p.why}</span>}
@@ -563,7 +654,8 @@ function TakerPanel({ t, chain, native, now, ops }: { t: TakerView; chain: Chain
       <div className="flex flex-wrap items-center gap-3 px-5 pb-3 pt-4">
         <p className="label">Pool arbitrage</p>
         <Tag tone={tone}>{t.mode === 'off' ? 'Off' : watchOnly ? 'Watch only' : t.status === 'halted' ? 'Stopped' : t.status}</Tag>
-        {t.reason && <span className={`text-[13px] ${t.status === 'halted' ? 'text-down' : 'text-muted'}`}>{t.reason}</span>}
+        {/* in watch, its reason is the Goes live verdict below */}
+        {t.reason && (ops || !watchOnly) && <span className={`text-[13px] ${t.status === 'halted' ? 'text-down' : 'text-muted'}`}>{t.reason}</span>}
       </div>
       <p className="px-5 pb-4 text-[13px] leading-relaxed text-muted">
         The treasury trades the {t.pool ? `${(t.pool.feeBps / 100).toFixed(2)}%` : ''} {native} pool back toward fair whenever a swap leaves it more than {band} bp away (the pool's fee plus {t.edgeBps} bp), at most {fmtUsd(t.maxTradeUsd)} a trade. Each trade carries a minimum output that keeps it above fair after gas, so a gap that closed first only reverts. It stops {fmtUsd(t.maxLossUsd)} down against holding.
@@ -652,6 +744,20 @@ function TakerPanel({ t, chain, native, now, ops }: { t: TakerView; chain: Chain
 
 const explorer = (c: ChainId) => (c === 'robinhood' ? 'https://robinhoodchain.blockscout.com' : 'https://elyscan.live')
 
+/** What the server does not report about a standing-by hook: who owns it and the multisig's last moves.
+ *  Robinhood Chain: on 12 Dec 2026 the 2-of-3 multisig switched the hook's operator off and moved its
+ *  coins back to the treasury (two Safe transactions); the hook's code is unchanged and the multisig still owns it. */
+const HOOK_NOTES: { chain: ChainId; hook: string; owner: string; date: string; txs: string[] }[] = [
+  {
+    chain: 'robinhood',
+    hook: '0x66Cb3e1a47DE2A9fab3A913C3E0A3649f194E888',
+    owner: '2-of-3 multisig',
+    date: '12 Dec 2026',
+    txs: ['0x9ccaca854ac5351bca3ef02bd7194dcc0e4852d60a728e8230a39a1e5fe2e7d4', '0x1b8d253025f72cfb3223a5fe360f7d8e810fd206dd01c7a4e6e562f45ddc9554'],
+  },
+]
+const hookNote = (chain: ChainId, hook: string) => HOOK_NOTES.find((n) => n.chain === chain && n.hook.toLowerCase() === hook.toLowerCase()) ?? null
+
 function QuoteCell({ label, value, sub, accent = false }: { label: string; value: string; sub: React.ReactNode; accent?: boolean }) {
   return (
     <div className="bg-card px-5 py-4">
@@ -675,8 +781,8 @@ function Metric({ label, value, sub, hint }: { label: string; value: React.React
 function Row({ k, v }: { k: string; v: React.ReactNode }) {
   return (
     <div className="flex items-baseline justify-between gap-4 border-b border-line pb-2">
-      <span className="text-muted">{k}</span>
-      <span className="num text-right text-ink">{v}</span>
+      <span className="shrink-0 text-muted">{k}</span>
+      <span className="num min-w-0 text-right text-ink">{v}</span>
     </div>
   )
 }

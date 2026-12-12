@@ -30,7 +30,7 @@ import { poolId, simulate, type Tx } from '../agent/v4.ts'
 import { DEFAULT_ENTRIES, keepsOtherCoin, RATCHET_TOKEN } from './entries.ts'
 import { bestLeg, legTxs, minOut, stableToNativeLeg, venuesOf, type Leg } from './route.ts'
 import {
-  allowed, approvalKey, askedEntryGapBps, BOOK, brakeOf, breakdown, centredTicks, collectDue, g2, gate, killReason, net7d, oneSidedTicks, pauseDue, profitBook as bookOf,
+  allowed, approvalKey, askedEntryGapBps, ownerGapBps, BOOK, brakeOf, breakdown, centredTicks, collectDue, g2, gate, killReason, net7d, oneSidedTicks, pauseDue, profitBook as bookOf,
   createPriceOk, recentreCostOk, recentreDue, reenterOk, sizeFor, stopReason, volumeFloorUsd, volumeOk, widthOf,
   v4SwapFee, type Approval, type Entry, type Marks, type OwnLpAction, type OwnLpMode, type PoolSpec,
 } from './rules.ts'
@@ -1979,6 +1979,7 @@ export function validEntry(x: Record<string, unknown>): Entry {
     routes: Array.isArray(x.routes) ? (x.routes as Record<string, unknown>[]).map((r) => ({ venue: r.venue === 'v3' ? ('v3' as const) : ('v4' as const), fee: Number(r.fee), tickSpacing: r.tickSpacing !== undefined ? Number(r.tickSpacing) : undefined })) : [],
     // the owners' rule: an entry's cost at most the pool's fee + 0.3%; an entry may ask for less, never more
     maxEntryGapBps: askedEntryGapBps(x.maxEntryGapBps),
+    ownerEntryGapBps: ownerGapBps(x.ownerEntryGapBps),
     recentre: { afterOutH: 12, k: 2 },
     pauseOutH: Number(x.pauseOutH) === 12 ? 12 : 24,
     reenterAfterH: 24,

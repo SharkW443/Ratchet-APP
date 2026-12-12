@@ -89,6 +89,10 @@ export interface Entry {
   /** An entry swap may cost the pool's own fee plus this much (basis points) against the pool's price;
    *  never more than BOOK.maxEntryGapBps (0.3%), the owners' rule. */
   maxEntryGapBps: number
+  /** An owner's wider allowance for this one entry, basis points over the pool's fee (at most
+   *  BOOK.ownerEntryGapMaxBps, 0.5%), set in its ownLpApprove and part of what the approval binds. For a
+   *  pool too thin for the 0.3% rule at the size the owners chose. Absent: the 0.3% rule. */
+  ownerEntryGapBps?: number
   /** Re-centre (one-sided, no swap) after this long out of range, if the G2 guard passes; k is its margin. */
   recentre: { afterOutH: number; k: number }
   /** Out of range this long: take the range out and hold the coins. */
@@ -126,6 +130,8 @@ export const BOOK = {
    *  pool's mid price) is at most the pool's fee plus this much (basis points), else no entry. An entry's
    *  own maxEntryGapBps may be tighter, never looser. */
   maxEntryGapBps: 30,
+  /** The most an owner may widen one entry's allowance to (ownerEntryGapBps): 0.5% over the pool's fee. */
+  ownerEntryGapMaxBps: 50,
   /** The owners' creation rule: a pool the engine creates starts within this far (basis points) of the
    *  reference price, else no pool. The reference must also agree this closely with a second source
    *  (the coin's own recent median price, or another pool of the same pair): a pushed one is refused. */
@@ -141,7 +147,7 @@ const DAY = 86_400_000
  *  capital and the range. Any change to these makes the approval stale. */
 export function approvalKey(e: Entry) {
   const p = e.pool
-  return JSON.stringify([e.chain, e.id, p.venue, p.id.toLowerCase(), p.token0.toLowerCase(), p.token1.toLowerCase(), p.fee, p.tickSpacing, (p.hooks ?? '0x0000000000000000000000000000000000000000').toLowerCase(), e.capUsd, e.halfTicks, e.create ? e.create.ref.map((r) => `${r.venue}:${r.pool.toLowerCase()}`).join('>') : null])
+  return JSON.stringify([e.chain, e.id, p.venue, p.id.toLowerCase(), p.token0.toLowerCase(), p.token1.toLowerCase(), p.fee, p.tickSpacing, (p.hooks ?? '0x0000000000000000000000000000000000000000').toLowerCase(), e.capUsd, e.halfTicks, e.create ? e.create.ref.map((r) => `${r.venue}:${r.pool.toLowerCase()}`).join('>') : null, ...(e.ownerEntryGapBps ? [`gap:${e.ownerEntryGapBps}`] : [])])
 }
 
 export interface Approval { key: string; at: number; capUsd: number; halfTicks: number; create: boolean; live: boolean }
@@ -390,8 +396,18 @@ export function profitBook(positions: (Marks & { feesToNativeUsd: number; swapCo
 export const entryCostBps = (amountIn: number, out: number, ownOutPerIn: number) =>
   amountIn > 0 && ownOutPerIn > 0 ? Math.max(0, (1 - out / (amountIn * ownOutPerIn)) * 1e4) : Infinity
 
-/** The gap allowance of an entry, in basis points: its own maxEntryGapBps, never past the owners' 0.3%. */
-export const entryGapBps = (e: Entry) => Math.min(BOOK.maxEntryGapBps, Math.max(0, Number(e.maxEntryGapBps) || 0))
+/** The gap allowance of an entry, in basis points: its own maxEntryGapBps, never past the owners' 0.3%;
+ *  or the wider allowance an owner approved for it (ownerEntryGapBps), never past 0.5%. */
+export const entryGapBps = (e: Entry) =>
+  e.ownerEntryGapBps ? Math.min(BOOK.ownerEntryGapMaxBps, Math.max(0, Number(e.ownerEntryGapBps) || 0)) : Math.min(BOOK.maxEntryGapBps, Math.max(0, Number(e.maxEntryGapBps) || 0))
+
+/** An owner's wider allowance for one entry: a whole number of basis points from 1 to 0.5%, or none. */
+export function ownerGapBps(v: unknown): number | undefined {
+  if (v === undefined || v === null || v === '') return undefined
+  const g = Number(v)
+  if (!Number.isInteger(g) || g < 1 || g > BOOK.ownerEntryGapMaxBps) throw new Error(`entry.ownerEntryGapBps: a whole number of basis points from 1 to ${BOOK.ownerEntryGapMaxBps}`)
+  return g
+}
 
 /** The gap allowance an owner's new entry asks for, in basis points: none given (missing, empty or not a
  *  number) is the owners' 0.3%; an explicit amount is kept, 0 included, within 0 and 0.3%. */

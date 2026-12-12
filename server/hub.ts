@@ -476,7 +476,8 @@ function problems() {
       if (pend && Date.now() - pend > 10 * 60_000) out.set(`${c}:ratchetlp:pending`, `${c}: $RATCHET market making: ${rlp.reason || 'a mint was sent without a receipt'} (${Math.round((Date.now() - pend) / 60_000)} min)`)
       const pos = rlp.position as Obj | null | undefined
       const out0 = Number(pos?.outSince) || 0
-      const limit = 2 * (Number(rlp.recentreMin) || 0) * 60_000
+      // twice the wait the run is on now (5, 15 or 30 min), not the first one
+      const limit = 2 * (Number((rlp.recentre as Obj | undefined)?.waitMin) || Number(rlp.recentreMin) || 0) * 60_000
       if (pos?.status === 'active' && out0 && limit && Date.now() - out0 > limit) out.set(`${c}:ratchetlp:out`, `${c}: $RATCHET market making has been out of range for ${Math.round((Date.now() - out0) / 60_000)} min, twice the re-centre wait`)
       if (typeof rlp.reason === 'string' && /^opening failed/.test(rlp.reason)) out.set(`${c}:ratchetlp:open`, `${c}: $RATCHET market making: ${rlp.reason}`)
     }

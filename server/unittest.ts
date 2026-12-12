@@ -393,24 +393,24 @@ check('at the position count limit: nothing', capacityFor({ ...cap, openPosition
   const M = 60_000
   const HR = 60 * M
   const t0 = Date.UTC(2026, 11, 12)
-  check('re-centre: 30 min, then 2 h, then 6 h (and 6 h after that)', recentreWaitMs(0, 30) === 30 * M && recentreWaitMs(1, 30) === 2 * HR && recentreWaitMs(2, 30) === 6 * HR && recentreWaitMs(7, 30) === 6 * HR)
-  const d = (run: RecentreRun, awayMin: number | undefined, now = t0) => recentreDecision({ now, awaySince: awayMin === undefined ? undefined : now - awayMin * M, run, baseMin: 30, perDay: RECENTRE.perDay })
+  check('re-centre: 5 min, then 15 min, then 30 min (and 30 min after that)', recentreWaitMs(0, 5) === 5 * M && recentreWaitMs(1, 5) === 15 * M && recentreWaitMs(2, 5) === 30 * M && recentreWaitMs(7, 5) === 30 * M)
+  const d = (run: RecentreRun, awayMin: number | undefined, now = t0) => recentreDecision({ now, awaySince: awayMin === undefined ? undefined : now - awayMin * M, run, baseMin: 5, perDay: RECENTRE.perDay })
   check('re-centre: none while the range holds the price', !d(freshRun(), undefined).due)
-  check('re-centre: the first one after 30 min away, not before', !d(freshRun(), 29).due && d(freshRun(), 30).due)
+  check('re-centre: the first one after 5 min away, not before', !d(freshRun(), 4).due && d(freshRun(), 5).due)
   const one = afterRecentre(freshRun(), t0 - 3 * HR)
-  check('re-centre: while the price keeps running, the next waits 2 h', !d(one, 119).due && d(one, 120).due && /waits 2 h/.test(d(one, 60).why))
+  check('re-centre: while the price keeps running, the next waits 15 min', !d(one, 14).due && d(one, 15).due && /waits 15 min/.test(d(one, 10).why))
   const two = afterRecentre(one, t0 - 2 * HR)
-  check('re-centre: and the one after that 6 h', !d(two, 359).due && d(two, 360).due)
+  check('re-centre: and the one after that 30 min, never longer: the range is never left out of the price for hours', !d(two, 29).due && d(two, 30).due && d(afterRecentre(two, t0 - HR), 30).due)
   check('re-centre: a range beside the price where a re-centre would set it holds it; one that would move does not; an empty one never does', holdsPrice({ inRange: false, range: [600, 1_800], wouldSet: [600, 1_800] }) && holdsPrice({ inRange: true, range: [0, 10], wouldSet: [20, 30] }) && !holdsPrice({ inRange: false, range: [600, 1_800], wouldSet: [800, 2_000] }))
-  const held = trackHold(two, true, t0, 30)
-  check('re-centre: a range that holds the price for 6 h resets the wait to 30 min', trackHold(held, true, t0 + 6 * HR - 1, 30).streak === 2 && trackHold(held, true, t0 + 6 * HR, 30).streak === 0)
-  check('re-centre: a break before 6 h starts the count again', trackHold(trackHold(held, false, t0 + 5 * HR, 30), true, t0 + 5 * HR + M, 30).heldSince === t0 + 5 * HR + M && trackHold(held, false, t0 + HR, 30).heldSince === undefined)
-  const four: RecentreRun = { streak: 0, times: [t0 - 20 * HR, t0 - 10 * HR, t0 - 5 * HR, t0 - HR] }
-  const capped = d(four, 600)
-  check('re-centre: never more than 4 in 24 hours, and it says when the next is possible', RECENTRE.perDay === 4 && !capped.due && capped.capped && capped.at === t0 + 4 * HR && /4 re-centres in the last 24 hours/.test(capped.why))
-  check('re-centre: a slot frees once the oldest of the day is 24 hours old', d(four, 600, t0 + 4 * HR).due && recentresInDay(four.times, t0) === 4 && recentresInDay(four.times, t0 + 4 * HR) === 3)
+  const held = trackHold(two, true, t0, 5)
+  check('re-centre: a range that holds the price for 1 h resets the wait to 5 min', trackHold(held, true, t0 + HR - 1, 5).streak === 2 && trackHold(held, true, t0 + HR, 5).streak === 0)
+  check('re-centre: a break before 1 h starts the count again', trackHold(trackHold(held, false, t0 + 50 * M, 5), true, t0 + 50 * M + M, 5).heldSince === t0 + 51 * M && trackHold(held, false, t0 + 10 * M, 5).heldSince === undefined)
+  const full: RecentreRun = { streak: 0, times: Array.from({ length: 24 }, (_, i) => t0 - 23.5 * HR + i * 55 * M) }
+  const capped = d(full, 600)
+  check('re-centre: never more than 24 in 24 hours, and it says when the next is possible', RECENTRE.perDay === 24 && !capped.due && capped.capped && capped.at === full.times[0] + 24 * HR && /24 re-centres in the last 24 hours/.test(capped.why))
+  check('re-centre: a slot frees once the oldest of the day is 24 hours old', d(full, 600, full.times[0] + 24 * HR).due && recentresInDay(full.times, t0) === 24 && recentresInDay(full.times, full.times[0] + 24 * HR) === 23)
   check('re-centre: afterRecentre counts it and forgets re-centres older than a day', afterRecentre({ streak: 1, times: [t0 - 25 * HR, t0 - HR] }, t0).times.length === 2 && afterRecentre({ streak: 1, times: [] }, t0).streak === 2)
-  // a week of a price that never stops running out: the old rule re-centred every 30 min
+  // a week of a price that never stops running out: one re-centre every 30 min at most, 24 a day
   let run = freshRun()
   let away: number | undefined = t0
   const done: number[] = []
@@ -422,10 +422,10 @@ check('at the position count limit: nothing', capacityFor({ ...cap, openPosition
     }
   }
   const worstDay = Math.max(...done.map((t) => done.filter((x) => x <= t && t - x < 24 * HR).length))
-  check('re-centre: a week of a runaway price, at most 4 in any 24 hours (the old rule: 48 a day)', worstDay <= 4 && done.length >= 7 * 3 && done.length <= 7 * 4 + 1, `${done.length} in 7 days, at most ${worstDay} in a day: about $${(worstDay * 0.013).toFixed(3)} of gas a day at $0.013 each`)
+  check('re-centre: a week of a runaway price, at most 24 in any 24 hours (about $0.31 of gas a day)', worstDay <= 24 && done.length >= 7 * 23 && done.length <= 7 * 24 + 1, `${done.length} in 7 days, at most ${worstDay} in a day: about $${(worstDay * 0.013).toFixed(3)} of gas a day at $0.013 each`)
   // a week beside the price with no move: nothing to do
   let flat = freshRun()
-  for (let t = t0; t < t0 + 7 * 24 * HR; t += 30 * M) flat = trackHold(flat, holdsPrice({ inRange: false, range: [600, 1_800], wouldSet: [600, 1_800] }), t, 30)
+  for (let t = t0; t < t0 + 7 * 24 * HR; t += 30 * M) flat = trackHold(flat, holdsPrice({ inRange: false, range: [600, 1_800], wouldSet: [600, 1_800] }), t, 5)
   check('re-centre: a week beside an unmoving price spends nothing', !d(flat, undefined).due && flat.times.length === 0)
 }
 

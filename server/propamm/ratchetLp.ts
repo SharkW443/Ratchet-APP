@@ -15,9 +15,9 @@
 // the range (by then all one coin) is taken out and put back next to the price on one side: ETH as bids
 // just under the price after a rise, $RATCHET as asks just above it after a fall. Nothing is swapped, so
 // following the price costs gas only and never sells $RATCHET into its pool. A range already beside the
-// price is left alone; while the price keeps running out of each new range the wait grows (30 min, 2 h,
-// then 6 h, back to 30 min once a range holds the price for 6 h), and there are never more than
-// PROPAMM_RATCHET_LP_RECENTRES_PER_DAY (4) re-centres in 24 hours (ratchetLpRules.ts).
+// price is left alone; while the price keeps running out of each new range the wait grows (5 min, 15 min,
+// then 30 min, back to 5 min once a range holds the price for 1 h), and there are never more than
+// PROPAMM_RATCHET_LP_RECENTRES_PER_DAY (24) re-centres in 24 hours (ratchetLpRules.ts).
 //
 // Fees: collected every PROPAMM_RATCHET_LP_COLLECT_HOURS (and before every re-centre or close). The
 // $RATCHET part goes straight to the dead address; the ETH part is unwrapped, and within the hour the
@@ -431,8 +431,8 @@ export class RatchetLp {
     return recentreDecision({ now: Date.now(), awaySince: p.awaySince, run: this.run(), baseMin: PROP.ratchetLpRecentreMin, perDay: PROP.ratchetLpRecentresPerDay })
   }
 
-  /** A re-centre is due once the range has been away from the price for the run's wait (30 min, 2 h,
-   *  then 6 h), within the day's limit. Held back by the limit, it says so once. */
+  /** A re-centre is due once the range has been away from the price for the run's wait (5 min, 15 min,
+   *  then 30 min), within the day's limit. Held back by the limit, it says so once. */
   private recentreDue(p: LpPos) {
     if (agent.s.paused || p.awaySince === undefined) return false
     const d = this.recentreDecision(p)

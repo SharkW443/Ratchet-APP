@@ -6,21 +6,22 @@
 // every 30 minutes even when nothing had moved. Now:
 //   - a range in the price, or already where a re-centre would put it (beside the price, on the side of
 //     the coin it holds), holds the price: nothing to do, however long that lasts;
-//   - once it stops holding, the first re-centre waits 30 min; while the price keeps running out of each
-//     new range the wait grows to 2 h, then 6 h (1, 4 and 12 times PROPAMM_RATCHET_LP_RECENTRE_MIN);
-//   - a range that holds the price for 6 h after a re-centre resets the wait to 30 min;
-//   - never more than PROPAMM_RATCHET_LP_RECENTRES_PER_DAY (4) re-centres in any 24 hours.
+//   - once it stops holding, the first re-centre waits 5 min; while the price keeps running out of each
+//     new range the wait grows to 15 min, then 30 min (1, 3 and 6 times PROPAMM_RATCHET_LP_RECENTRE_MIN),
+//     so the range follows the price within half an hour at most instead of sitting out of it for hours;
+//   - a range that holds the price for 1 h after a re-centre resets the wait to 5 min;
+//   - never more than PROPAMM_RATCHET_LP_RECENTRES_PER_DAY (24) re-centres in any 24 hours.
 
 export const RECENTRE = {
   /** Waits before the 1st, 2nd and 3rd-and-later re-centre of a run, in multiples of the base wait. */
-  ladder: [1, 4, 12],
-  /** A range that holds the price this many base waits (6 h at 30 min) after a re-centre resets the run. */
+  ladder: [1, 3, 6],
+  /** A range that holds the price this many base waits (1 h at 5 min) after a re-centre resets the run. */
   resetAfter: 12,
   /** Re-centres allowed in any 24 hours, by default. Each costs about $0.013 of gas on Robinhood Chain at
    *  0.02 gwei (3 transactions, about 444,000 gas, measured on a fork; a collect alone costs $0.006-0.007):
-   *  4 a day bound a price that never stops running to about $0.05 a day, where a re-centre every
-   *  30 minutes could spend $0.62. */
-  perDay: 4,
+   *  24 a day bound a price that never stops running to about $0.31 a day, against about $7 a day of fees
+   *  the range earned in its first day ($0.72 at a tenth of that volume). */
+  perDay: 24,
 }
 
 const MIN = 60_000
@@ -38,7 +39,7 @@ export interface RecentreRun {
 
 export const freshRun = (): RecentreRun => ({ streak: 0, times: [] })
 
-/** The wait before the next re-centre of a run, in ms: 1, 4, then 12 times the base wait. */
+/** The wait before the next re-centre of a run, in ms: 1, 3, then 6 times the base wait. */
 export function recentreWaitMs(streak: number, baseMin: number) {
   const step = RECENTRE.ladder[Math.min(Math.max(0, Math.floor(streak)), RECENTRE.ladder.length - 1)]
   return step * Math.max(0, baseMin) * MIN

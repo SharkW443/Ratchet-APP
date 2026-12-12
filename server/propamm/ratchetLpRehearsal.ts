@@ -2,7 +2,7 @@
 // fresh treasury holding the real one's ETH. It opens by itself with up to $94, collects and burns
 // fees from a trader's swaps, follows a big move without swapping, leaves a range beside an unmoving
 // price alone, waits longer before each re-centre while the price keeps running (back to the first wait
-// once a range holds the price), stops at 4 re-centres in 24 hours, closes on an owner's request,
+// once a range holds the price), stops at the day's re-centre limit (4 for the run), closes on an owner's request,
 // stays closed after a restart, and opens again when an owner asks. Its ETH fees go to the burn from
 // the ETH they came in as, with the wallet just over its gas reserve as on 11 December, exactly once and
 // never below the hard floor; its steps reach the decision log and its fees the hourly fee totals.
@@ -112,13 +112,15 @@ Object.assign(process.env, {
   PROPAMM_TAKER: 'off',
   DOLLAR_PICKS: 'off',
   PROPAMM_RATCHET_LP_USD: '94',
-  // 1.2 s before the first re-centre, so the backoff runs in seconds: 1.2 s, 4.8 s, then 14.4 s (30 min,
-  // 2 h and 6 h at the default 30), back to 1.2 s once a range holds the price for 14.4 s (6 h)
+  // 1.2 s before the first re-centre, so the backoff runs in seconds: 1.2 s, 3.6 s, then 7.2 s (5 min,
+  // 15 min and 30 min at the default 5), back to 1.2 s once a range holds the price for 14.4 s (1 h)
   PROPAMM_RATCHET_LP_RECENTRE_MIN: '0.02',
   PROPAMM_RATCHET_LP_COLLECT_HOURS: '0',
   ANTHROPIC_API_KEY: '',
 })
 for (const k of ['TREASURY_PRIVATE_KEY_ROBINHOOD', 'TREASURY_ADDRESS_ROBINHOOD', 'PROPAMM_RATCHET_LP_USD_ROBINHOOD', 'PROPAMM_RATCHET_LP_RECENTRE_MIN_ROBINHOOD', 'PROPAMM_RATCHET_LP_COLLECT_HOURS_ROBINHOOD', 'PROPAMM_RATCHET_LP_RECENTRES_PER_DAY', 'PROPAMM_RATCHET_LP_RECENTRES_PER_DAY_ROBINHOOD']) delete process.env[k]
+// the day's limit (24 by default) set to 4 here, so the fifth re-centre shows it held back
+process.env.PROPAMM_RATCHET_LP_RECENTRES_PER_DAY = '4'
 const { ADDR, DEAD, chainDef, erc20Abi, pub } = await import('../agent/chain.ts')
 const { swapTx, approvalTxs, slot0 } = await import('../agent/v4.ts')
 const { agent, feeFloorWei, maybeBookPropProfit, reconcile, setOtherNfts, setPropBooks } = await import('../agent/agent.ts')
@@ -311,8 +313,8 @@ check(Math.abs(p3.worthUsd - before) < 1, `worth the same before and after ($${b
 void sl
 
 // 3b. the re-centre backoff: nothing to do beside an unmoving price; longer waits while the price keeps
-// running out (1.2 s, 4.8 s, 14.4 s here; 30 min, 2 h, 6 h at the default); back to the first wait once a
-// range holds the price; never more than 4 re-centres in 24 hours
+// running out (1.2 s, 3.6 s, 7.2 s here; 5 min, 15 min, 30 min at the default); back to the first wait once a
+// range holds the price; never more than the day's limit (4 here, 24 by default)
 const nonceOf = () => pub.getTransactionCount({ address: treasury.address })
 const rv = () => v().recentre
 const gasBackoff0 = pos().gasUsd
@@ -348,14 +350,14 @@ check(pos().rebalances === 1 && (await nonceOf()) === n3a && pos().awaySince ===
 check(await runAway(), `a further rise leaves the bids behind ($${pos().pricePerM?.toFixed(2)} per million, bids up to $${pos().hiPerM?.toFixed(2)})`)
 await sleep(2_000)
 await lp.loop()
-check(pos().rebalances === 1 && /waits 5 s/.test(rv().why ?? ''), `the second re-centre in a row waits 4 times as long: none after 2 s (${rv().why})`)
+check(pos().rebalances === 1 && /waits 4 s/.test(rv().why ?? ''), `the second re-centre in a row waits 3 times as long: none after 2 s (${rv().why})`)
 const b3 = BigInt(await fork('eth_blockNumber'))
 await sleep(3_200)
 await lp.loop()
 const g3 = await gasSince(b3)
-check(pos().rebalances === 2 && rv().streak === 2, `after 4.8 s it re-centres (${pos().rebalances} so far; ${g3.n} transactions, ${g3.gas} gas: $${g3.usd.toFixed(4)} at 0.02 gwei)`)
+check(pos().rebalances === 2 && rv().streak === 2, `after 3.6 s it re-centres (${pos().rebalances} so far; ${g3.n} transactions, ${g3.gas} gas: $${g3.usd.toFixed(4)} at 0.02 gwei)`)
 console.log(`  ${pos().log.find((l) => /Set it again/.test(l.text))?.text}`)
-// the new bids hold beside the price for 14.4 s (6 h at the default): the run starts again
+// the new bids hold beside the price for 14.4 s (1 h at the default): the run starts again
 for (let i = 0; i < 9; i++) {
   await sleep(2_000)
   await lp.loop()
@@ -368,7 +370,7 @@ check(pos().rebalances === 3, `and the next re-centre follows after the first wa
 check(await runAway(), 'and again')
 await sleep(5_200)
 await lp.loop()
-check(pos().rebalances === 4 && rv().last24h === 4, `4.8 s later the fourth re-centre (${rv().last24h} of ${rv().perDay} in 24 hours)`)
+check(pos().rebalances === 4 && rv().last24h === 4, `3.6 s later the fourth re-centre (${rv().last24h} of ${rv().perDay} in 24 hours)`)
 check(await runAway(), 'and again')
 const n3b = await nonceOf()
 await sleep(15_500)

@@ -284,7 +284,7 @@ function Ticker() {
             <span translate="no" className="notranslate text-accent">{TOKEN}</span>
             <span>market making</span>
             <span>{fmtUsd(rlp.worthUsd - (rlp.owedUsd ?? 0))}</span>
-            <span className={rlp.inRange ? 'text-up' : 'text-down'}>{rlp.inRange ? 'In range' : 'Out of range'}</span>
+            <span className={rlp.inRange || rlp.awaySince == null ? 'text-up' : 'text-[#f5b942]'}>{rlp.inRange ? 'In range' : rlp.awaySince == null ? 'Beside the price' : 'Re-centring'}</span>
             <span className="h-1.5 w-1.5 rounded-full" style={{ background: getChain('robinhood').color }} />
           </Link>,
         ]

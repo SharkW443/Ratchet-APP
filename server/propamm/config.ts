@@ -103,8 +103,8 @@ export const PROP = {
   /** Half width of its range around the price, percent. */
   ratchetLpWidthPct: num('PROPAMM_RATCHET_LP_WIDTH_PCT', 30),
   /** Minutes the price stays away from the range before it is first set again next to the price. While
-   *  the price keeps running out of each new range the wait grows to 4, then 12 times this (2 h, 6 h). */
-  ratchetLpRecentreMin: num('PROPAMM_RATCHET_LP_RECENTRE_MIN', 30),
+   *  the price keeps running out of each new range the wait grows to 3, then 6 times this (15 min, 30 min). */
+  ratchetLpRecentreMin: num('PROPAMM_RATCHET_LP_RECENTRE_MIN', 5),
   /** Most re-centres in any 24 hours (each about $0.013 of gas). */
   ratchetLpRecentresPerDay: Math.max(0, Math.floor(num('PROPAMM_RATCHET_LP_RECENTRES_PER_DAY', RECENTRE.perDay))),
   /** Hours between fee collections (each collection burns the $RATCHET fees). */

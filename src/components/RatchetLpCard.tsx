@@ -30,6 +30,9 @@ export function RatchetLpCard({ view, now }: { view: RatchetLpView; now: number 
   if (!p) return null
   const active = p.status === 'active'
   const inRange = active && p.inRange
+  // beside the price after a re-centre it is placed and ready: only away from it does it wait to move
+  const beside = active && !p.inRange && p.awaySince == null
+  const live = inRange || beside
   const days = Math.max(1 / 24, ((p.closedAt ?? now) - p.openedAt) / 86_400_000)
   const apr = p.depositUsd > 0 ? (p.feesUsd / p.depositUsd) * (365 / days) : 0
   // its principal after gas, fees aside like the agent's positions: the opening's buy is inside
@@ -52,10 +55,10 @@ export function RatchetLpCard({ view, now }: { view: RatchetLpView; now: number 
           <span className="tag">Market making</span>
           <span className="tag text-muted">{age(p.openedAt, now)}</span>
           <span
-            className={`ml-auto flex h-6 w-6 items-center justify-center rounded-full border ${inRange ? 'border-up/70' : 'border-white/20'} bg-black/70`}
-            title={active ? (inRange ? 'In range: earning fees' : 'Out of range: not earning') : 'Closed'}
+            className={`ml-auto flex h-6 w-6 items-center justify-center rounded-full border ${live ? 'border-up/70' : active ? 'border-[#f5b942]/70' : 'border-white/20'} bg-black/70`}
+            title={active ? (inRange ? 'In range: earning fees' : beside ? 'Beside the price: placed and ready to trade' : `Open, re-centring next to the price${view.recentre?.nextAt ? ` from ${new Date(view.recentre.nextAt).toISOString().slice(11, 16)} UTC` : ''}`) : 'Closed'}
           >
-            <span className={`h-2 w-2 rounded-full ${inRange ? 'bg-up shadow-[0_0_8px_var(--color-up)]' : active ? 'bg-down' : 'bg-dim'}`} />
+            <span className={`h-2 w-2 rounded-full ${live ? 'bg-up shadow-[0_0_8px_var(--color-up)]' : active ? 'bg-[#f5b942]' : 'bg-dim'}`} />
           </span>
         </div>
         <div className="absolute bottom-[calc(34%+10px)] left-3 right-3 flex flex-wrap gap-1.5">

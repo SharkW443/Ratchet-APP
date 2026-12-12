@@ -27,20 +27,20 @@ export function RatchetLpPanel({ view, now }: { view: RatchetLpView & { chain?: 
   // a one-sided range set next to the price waits there: not in range, and nothing to re-centre
   const beside = active && p.inRange === false && p.awaySince === null
   const rc = view.recentre
-  const base = view.recentreMin ?? 30
+  const base = view.recentreMin ?? 5
   return (
     <Card
       title={`$RATCHET market making`}
       right={
         <span className="flex items-center gap-2">
           <ChainBadge chain={chain} short />
-          <Tag tone={active ? (p.inRange ? 'up' : beside ? 'plain' : 'down') : 'plain'}>{active ? (p.inRange ? 'in range' : beside ? 'beside the price' : 'out of range') : 'closed'}</Tag>
+          <Tag tone={active ? (p.inRange || beside ? 'up' : 'plain') : 'plain'}>{active ? (p.inRange ? 'in range' : beside ? 'beside the price' : 're-centring') : 'closed'}</Tag>
         </span>
       }
       pad={false}
     >
       <p className="px-5 pt-4 text-[13px] leading-relaxed text-muted">
-        The treasury provides both sides of $RATCHET's own launch pool on {getChain(chain).name} ({view.pool?.feePct ?? 3}% fee), in a range of about ±{view.widthPct ?? 30}% around the price, re-centred on one side without selling once the price leaves it: after {waitText(base)}, then {waitText(base * 4)} and {waitText(base * 12)} while the price keeps running, at most {view.recentresPerDay ?? 4} times in 24 hours. Every {view.collectHours ?? 4} hours it collects the fees: the $RATCHET half is burned at once, the ETH half is set aside for the next buyback. It has no stop loss; the owners can close it.{' '}
+        The treasury provides both sides of $RATCHET's own launch pool on {getChain(chain).name} ({view.pool?.feePct ?? 3}% fee), in a range of about ±{view.widthPct ?? 30}% around the price, re-centred on one side without selling once the price leaves it: after {waitText(base)}, then {waitText(base * 3)} and {waitText(base * 6)} while the price keeps running, at most {view.recentresPerDay ?? 24} times in 24 hours. Every {view.collectHours ?? 4} hours it collects the fees: the $RATCHET half is burned at once, the ETH half is set aside for the next buyback. It has no stop loss; the owners can close it.{' '}
         <Link to="/pool/ratchet" className="text-ink underline underline-offset-2">
           Pool page →
         </Link>

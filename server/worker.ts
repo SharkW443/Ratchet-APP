@@ -1,24 +1,24 @@
 // One agent per chain, run as a child of the web server (server/hub.ts) with CHAIN set.
 // It sends its dashboard state after every tick and runs admin actions it is sent.
-import { adminAction, agent, heldBeside, owedToBurn, setBuybackSources, setOtherEquity, setOtherNfts, setPicks, setPropBooks, setReservedNative, startAgent, stopAgent } from './agent/agent.ts'
+import { adminAction, agent, bridgeParts, burnAllView, expectedWei, heldBeside, markBridgesCredited, owedToBurn, setBridgesExpected, setBuybackSources, setCollectForBurn, setOtherEquity, setOtherNfts, setPicks, setPropBooks, setReservedNative, setStableKept, startAgent, stopAgent } from './agent/agent.ts'
 import { DollarPicks, setReservedStable } from './agent/dollarPicks.ts'
 import type { PickFeed } from './agent/pickFeed.ts'
 import { profitDue, type PropBook } from './agent/propProfit.ts'
-import { toBurn } from './agent/feeBooks.ts'
+import { bridgeDue, clearable, toBurn } from './agent/feeBooks.ts'
 import { CONFIG } from './agent/config.ts'
 import { buildWorld, setWalletTokens } from './agent/view.ts'
 import { propammAdmin } from './propamm/admin.ts'
 import { indexAdmin } from './indexes/admin.ts'
 import { safeAdmin } from './safe/admin.ts'
 import { PropAmm } from './propamm/quoter.ts'
-import { ETH, NET, erc20Abi, pub, treasury } from './agent/chain.ts'
+import { ADDR, ETH, NET, erc20Abi, pub, treasury } from './agent/chain.ts'
 import { SAFE_ADDRESS } from '../src/lib/safe.ts'
 import { Taker } from './propamm/taker.ts'
 import { PROP } from './propamm/config.ts'
 import { RatchetLp } from './propamm/ratchetLp.ts'
 import { OwnLp, type OwnLpContext } from './ownlp/manager.ts'
 
-type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'picks'; picks: PickFeed[]; raw?: unknown[] } | { type: 'ownlpContext'; context: OwnLpContext } | { type: 'sources'; otherChains: number } | { type: 'shutdown' }
+type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'picks'; picks: PickFeed[]; raw?: unknown[] } | { type: 'ownlpContext'; context: OwnLpContext } | { type: 'sources'; otherChains: number } | { type: 'bridgesPending'; list: Record<string, unknown>[] } | { type: 'bridgesCredited'; ids: string[] } | { type: 'shutdown' }
 
 let exiting = false
 /** Set by the stopAll admin action: the prop AMM and the pool arbitrage stay stopped until the server restarts. */
@@ -40,6 +40,10 @@ ownLp.setOthersReserved((token) => taker.reservedOf(token) + dollars.reservedOf(
 setOtherNfts(() => [...dollars.nftIds(), ...ratchetLp.nftIds(), ...ownLp.v4NftIds()])
 setReservedStable(() => taker.reservedStable() + ownLp.reservedStable())
 setReservedNative(() => ownLp.reservedNative())
+// the automatic burn-all: the market making's collect, and the dollars the other books keep (the dollar
+// picks' fees are changed only out of the rest)
+setCollectForBurn((minUsd) => ratchetLp.collectForBurn(minUsd))
+setStableKept(() => taker.reservedStable() + ownLp.reservedStable() + dollars.reservedOf(ADDR.stable))
 // the wallet's wrapped coin and dollars, read every 20 s below, and the dollar picks: new-pool
 // positions are sized on the whole treasury
 let wallet = { wrapped: 0, stable: 0 }
@@ -91,20 +95,45 @@ const given = (source: 'quoter' | 'taker' | 'picks' | 'ratchetLp' | 'ownLp', sta
   const g = agent.s.propGiven?.[source]
   return g && g.startedAt === startedAt ? g.usd : 0
 }
-/** What waits to be burned on this chain, in dollars (feeBooks.ts toBurn), with each book's part. */
+/** What waits to be burned on this chain, in dollars (feeBooks.ts toBurn), with each book's part, and
+ *  `clearableUsd`: the part the automatic burn-all can move to the burn now (feeBooks.ts burnAllDue).
+ *  Robinhood Chain: the vault (unless a burn-all's buyback is already pending, which retries by itself),
+ *  each position's fees and fee tokens worth $0.25, the market making's fees owed worth $0.25, its ETH
+ *  fees not set aside, and the dollar picks' fees once worth $0.25 and covered by free dollars. The
+ *  books valued at market (prop AMM, pool arbitrage, own liquidity) join the vault on their own hour,
+ *  so they are not counted. Elysium: what would reach its vault, but only while the automatic bridge
+ *  can carry it (on, no bridge on its way, at least the bridge minimum): collecting alone burns nothing. */
 const waitingToBurn = () => {
   const E = agent.s.ethUsd || 0
+  const st = agent.s
   const books: Record<string, number> = {}
   let rlpOwed = 0
   try {
-    for (const b of agent.s.mode === 'live' ? propBookList() : []) books[b.source] = profitDue(b, agent.s.propGiven?.[b.source])
+    for (const b of st.mode === 'live' ? propBookList() : []) books[b.source] = profitDue(b, st.propGiven?.[b.source])
     const r = ratchetLp.view()?.position
     if (r?.status === 'active') rlpOwed = r.owedUsd
   } catch (e) {
     console.error('[worker] could not read what waits to be burned:', (e as Error).message)
   }
   const a = owedToBurn()
-  return { ...toBurn({ vaultUsd: (Number(BigInt(agent.s.feeEth || '0')) / 1e18) * E, agentOwedUsd: a.owedUsd, feeTokensUsd: a.feeTokensUsd, ratchetLpOwedUsd: rlpOwed, booksUsd: Object.values(books).reduce((x, y) => x + y, 0) }), books }
+  const vaultUsd = (Number(BigInt(st.feeEth || '0')) / 1e18) * E
+  const transit = bridgeParts()
+  const parts = toBurn({ vaultUsd, agentOwedUsd: a.owedUsd, feeTokensUsd: a.feeTokensUsd, ratchetLpOwedUsd: rlpOwed, booksUsd: Object.values(books).reduce((x, y) => x + y, 0), ...transit })
+  const min = CONFIG.burnAllStepMinUsd
+  const freeStable = wallet.stable - Number(taker.reservedStable() + ownLp.reservedStable() + dollars.reservedOf(ADDR.stable)) / 10 ** NET.usd.stableDecimals
+  const picksDue = books.picks ?? 0
+  const feeBooks = (books.ratchetLp ?? 0) + (picksDue >= min && freeStable >= picksDue ? picksDue : 0)
+  const moving = clearable([st.burnAllPending ? 0 : vaultUsd, ...a.parts, rlpOwed], min) + feeBooks
+  let clearableUsd = 0
+  if (st.mode === 'live' && !st.burnAllOff && !st.paused) {
+    if (CONFIG.ratchetAddress) clearableUsd = moving
+    else {
+      const sweep = clearable([vaultUsd, ...a.parts], min) + feeBooks
+      const due = bridgeDue({ vaultUsd: sweep, minUsd: CONFIG.bridgeMinUsd, on: CONFIG.autoBridge && !st.bridgeOff, bridges: st.bridges ?? [] })
+      clearableUsd = due.go ? sweep : 0
+    }
+  }
+  return { ...parts, books, clearableUsd }
 }
 setInterval(() => {
   try {
@@ -171,10 +200,12 @@ setInterval(() => {
     world.dollarPicks = d ? [{ chain: process.env.CHAIN ?? '', ...d, toBurnUsd: given('picks', d.startedAt) }] : []
     const toBurnNow = waitingToBurn()
     world.live.toBurn = toBurnNow
+    world.live.burnAll = burnAllView()
     // what the books made and have not set aside yet (the market making's unwrapped ETH fees, a closed
     // pick's last fees) sits in the treasury's coins and in what waits to be burned: count it once,
     // with the burn
-    world.treasury.idleUsd = Math.max(0, (world.treasury.idleUsd || 0) - toBurnNow.booksUsd)
+    // and bridged fees that may have landed and are not credited yet are counted on Elysium until then
+    world.treasury.idleUsd = Math.max(0, (world.treasury.idleUsd || 0) - toBurnNow.booksUsd - (Number(expectedWei()) / 1e18) * (agent.s.ethUsd || 0))
     // the market making's fee burns carry their dollars, valued when burned
     if (world.ratchet.burns) {
       const byTx = new Map(ratchetLp.burns().filter((b) => b.tx).map((b) => [b.tx!.toLowerCase(), b]))
@@ -193,6 +224,11 @@ setInterval(() => {
 process.on('message', (m: Msg) => {
   if (m?.type === 'shutdown') return shutdown()
   if (m?.type === 'ownlpContext') return ownLp.setContext(m.context)
+  // from the hub only, never from an admin request: the bridges Elysium sent (Robinhood Chain keeps
+  // their ETH aside and may credit only these), and the ones Robinhood Chain credited (Elysium stops
+  // counting them)
+  if (m?.type === 'bridgesPending') return setBridgesExpected(Array.isArray(m.list) ? m.list : [])
+  if (m?.type === 'bridgesCredited') return markBridgesCredited(Array.isArray(m.ids) ? m.ids : [])
   if (m?.type === 'sources') {
     otherChains = Math.max(0, Number(m.otherChains) || 0)
     return
@@ -203,7 +239,7 @@ process.on('message', (m: Msg) => {
   }
   if (m?.type !== 'admin') return
   const args = m.args ?? {}
-  const run = m.action === 'stopAll' ? stopAll() : m.action.startsWith('dollar') ? dollarAdmin(m.action, args) : m.action.startsWith('taker') ? takerAdmin(m.action, args) : m.action.startsWith('ratchetLp') ? ratchetLpAdmin(m.action, args) : m.action.startsWith('ownLp') ? ownLp.admin(m.action, args) : m.action.startsWith('propamm') ? propammAdmin(amm, m.action, args) : m.action.startsWith('index') ? indexAdmin(m.action, args) : m.action.startsWith('safe') ? safeAdmin(amm, m.action, args) : adminAction(m.action, args as { amount?: number; id?: string; send?: boolean })
+  const run = m.action === 'stopAll' ? stopAll() : m.action.startsWith('dollar') ? dollarAdmin(m.action, args) : m.action.startsWith('taker') ? takerAdmin(m.action, args) : m.action.startsWith('ratchetLp') ? ratchetLpAdmin(m.action, args) : m.action.startsWith('ownLp') ? ownLp.admin(m.action, args) : m.action.startsWith('propamm') ? propammAdmin(amm, m.action, args) : m.action.startsWith('index') ? indexAdmin(m.action, args) : m.action.startsWith('safe') ? safeAdmin(amm, m.action, args) : adminAction(m.action, args as Parameters<typeof adminAction>[1])
   run.then(
     (value) => process.send?.({ type: 'result', id: m.id, ok: true, value }),
     (e: Error) => process.send?.({ type: 'result', id: m.id, ok: false, error: e.message }),

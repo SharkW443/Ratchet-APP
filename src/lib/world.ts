@@ -233,6 +233,9 @@ export interface LiveInfo {
   /** What waits to be burned. One chain's figure has its parts; the merged state has every chain's
    *  total. Absent from a server older than these figures. */
   toBurn?: ToBurnView
+  /** The automatic burn-all: what waits to be burned is burned by itself once it passes `thresholdUsd`
+   *  (0: off); Elysium's part crosses the bridge once it reaches `bridgeMinUsd`. */
+  burnAll?: BurnAllView
 }
 
 export interface ToBurnView {
@@ -243,6 +246,22 @@ export interface ToBurnView {
   feeTokensUsd?: number
   ratchetLpOwedUsd?: number
   booksUsd?: number
+  /** Elysium: fees on their way across the bridge, and fees the bridge gave back. */
+  bridgingUsd?: number
+  refundUsd?: number
+  /** The part the automatic burn-all can move to the burn now. */
+  clearableUsd?: number
+}
+
+export interface BurnAllView {
+  thresholdUsd: number
+  lastBurnAll?: number | null
+  pending?: { since: number; lastTry: number; tries: number } | null
+  off?: { at: number; why: string } | null
+  bridgeOff?: { at: number; why: string } | null
+  autoBridge?: boolean
+  bridgeMinUsd?: number
+  running?: boolean
 }
 
 /** One transfer to the burn address: a buyback, fees the treasury burned as they came (the market

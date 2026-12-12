@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { slimPick, toFeed } from './agent/pickFeed.ts'
+import { burnAllDue, transitOnce } from './agent/feeBooks.ts'
 import { adminRefusal } from './adminpolicy.ts'
 import { addProposal, getProposal, markExecuted, syncNonce } from './safe/store.ts'
 import type { SafeProposal } from '../src/lib/safe.ts'
@@ -258,7 +259,7 @@ export async function adminAction(action: string, chain?: string, args: Record<s
   if (refused) throw new Error(refused)
   const targets = chain ? [workers.get(chain as ChainKey)].filter(Boolean) : [...workers.values()]
   if (!targets.length) throw new Error(`unknown chain ${chain}; running: ${CHAINS.join(', ')}`)
-  if (['feesSent', 'feesArrived', 'bridgeFees', 'buybackNow'].includes(action) && !chain) throw new Error('name the chain for fee transfers and buybacks')
+  if (['feesSent', 'feesArrived', 'feesArrivedOverride', 'bridgeFees', 'buybackNow', 'burnAll', 'burnAllSweep', 'creditBridge', 'bridgeRefundBooked', 'bridgeOff', 'bridgeOn'].includes(action) && !chain) throw new Error('name the chain for fee transfers, bridges and buybacks')
   if (action.startsWith('propamm') && action !== 'propammStatus' && !chain) throw new Error('name the chain for prop AMM actions')
   if (action.startsWith('index') && !chain) throw new Error('name the chain for index launchpad actions')
   if (action.startsWith('taker') && action !== 'takerStatus' && !chain) throw new Error('name the chain for pool arbitrage actions')
@@ -274,25 +275,136 @@ export async function adminAction(action: string, chain?: string, args: Record<s
   }
   const out: Obj = {}
   for (const w of targets as Worker[]) {
-    if (!w.proc) {
-      out[w.chain] = { error: 'agent is restarting' }
-      continue
-    }
-    const id = ++seq
-    // exitAll may close several positions, one transaction each; prop AMM actions wait for a tick
-    const ms = action === 'exitAll' || action === 'exit' ? 15 * 60_000 : action === 'bridgeFees' || action === 'buybackNow' || action.startsWith('propamm') || action.startsWith('index') || action.startsWith('ownLp') || action === 'stopAll' ? 6 * 60_000 : 60_000
-    out[w.chain] = await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        w.pending.delete(id)
-        reject(new Error(`the ${w.chain} agent did not answer`))
-      }, ms)
-      w.pending.set(id, { resolve, reject, timer })
-      w.proc!.send({ type: 'admin', id, action, args })
-    }).catch((e: Error) => ({ error: e.message }))
+    out[w.chain] = await ask(w, action, args).catch((e: Error) => ({ error: e.message }))
     out[w.chain] = afterSafe(w.chain, action, args, out[w.chain] as Obj)
   }
   return out
 }
+
+/** Sends one admin action to one chain's agent and waits for its answer. */
+function ask(w: Worker, action: string, args: Record<string, unknown>): Promise<unknown> {
+  if (!w.proc) return Promise.reject(new Error('agent is restarting'))
+  const id = ++seq
+  // exitAll may close several positions, one transaction each; prop AMM actions wait for a tick; a
+  // burn-all collects, sells, changes and buys back one transaction after another
+  const long = ['bridgeFees', 'buybackNow', 'burnAll', 'burnAllSweep', 'creditBridge', 'feesArrived', 'feesArrivedOverride', 'bridgeRefundBooked', 'stopAll']
+  const ms = action === 'exitAll' || action === 'exit' ? 15 * 60_000 : long.includes(action) || action.startsWith('propamm') || action.startsWith('index') || action.startsWith('ownLp') ? 6 * 60_000 : 60_000
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      w.pending.delete(id)
+      reject(new Error(`the ${w.chain} agent did not answer`))
+    }, ms)
+    w.pending.set(id, { resolve, reject, timer })
+    w.proc!.send({ type: 'admin', id, action, args })
+  })
+}
+
+// ---------------------------------------------------------------- the automatic burn-all
+
+/** Once what waits to be burned on every chain together (the home page's figure) is more than this many
+ *  dollars, burn all of it (the owner's rule, 12 December 2026). BURN_ALL_USD=0 switches it off; the hub
+ *  reads it here, since it does not load the agents' settings (server/agent/config.ts reads the same). */
+const BURN_ALL_USD = (() => {
+  const raw = process.env.BURN_ALL_USD
+  const v = Number(raw)
+  return raw === undefined || raw.trim() === '' || !Number.isFinite(v) ? 3 : v
+})()
+/** The smallest part a burn-all moves (CONFIG.burnAllStepMinUsd), and the least start between two. */
+const BURN_ALL_STEP_MIN_USD = 0.25
+const BURN_ALL_COOLDOWN_MS = 3_600_000
+/** How long a burn-all waits for Elysium's bridged fees to be credited on Robinhood Chain before it
+ *  burns what is there (the rest burns at the next buyback once credited). */
+const BRIDGE_WAIT_MS = 30 * 60_000
+let burnAllRunning = false
+let burnAllStartedAt = 0
+let lastBurnAll: { at: number; result: Obj } | undefined
+
+const OPEN = ['sending', 'sent', 'arrived']
+/** Each chain's world as the money figures count it, with fees on their way across the bridge counted
+ *  once: a request Robinhood Chain has credited is in its vault, so the chain that sent it stops counting
+ *  it even before it hears so (feeBooks.ts inTransit). */
+function countedLives(lives: Obj[]): Obj[] {
+  const credited = lives.flatMap((l) => ((l.burnAll as Obj | undefined)?.credited ?? []) as string[])
+  return lives.map((l) => {
+    const tb = l.toBurn as { totalUsd: number } | undefined
+    const bridges = ((l.burnAll as Obj | undefined)?.bridges ?? []) as { requestId: string; status: string; outUsd: number; sentUsd: number }[]
+    if (!tb || !bridges.length) return l
+    const once = transitOnce(tb, bridges, credited)
+    return once === tb ? l : { ...l, toBurn: once }
+  })
+}
+
+/** Every minute: Robinhood Chain hears which bridges Elysium sent and has not seen credited (it keeps
+ *  their ETH aside and may credit only these), Elysium hears which ones Robinhood Chain credited, and
+ *  each bridge Relay says arrived is credited on Robinhood Chain (creditBridge checks it on both chains
+ *  and books it once). Only the hub sends these: no admin request can. */
+async function shareBridges() {
+  const rh = workers.get(RATCHET_CHAIN)
+  if (!rh?.proc || !rh.world) return
+  const credited = ((rh.world.live?.burnAll as Obj | undefined)?.credited ?? []) as string[]
+  const done = new Set(credited.map((x) => x.toLowerCase()))
+  for (const c of CHAINS.filter((x) => x !== RATCHET_CHAIN)) {
+    const w = workers.get(c)
+    if (!w?.proc || w.world?.live?.mode !== 'live') continue
+    const bridges = ((w.world.live?.burnAll as Obj | undefined)?.bridges ?? []) as Obj[]
+    const open = bridges.filter((b) => OPEN.includes(String(b.status)) && !done.has(String(b.requestId).toLowerCase()))
+    rh.proc.send({ type: 'bridgesPending', list: open })
+    if (credited.length) w.proc.send({ type: 'bridgesCredited', ids: credited })
+    for (const b of open.filter((x) => x.status === 'arrived')) {
+      await ask(rh, 'creditBridge', { requestId: b.requestId, send: true }).then(
+        (r) => { if ((r as Obj)?.credited) console.log(`[burn-all] credited the bridge ${String(b.requestId)} on ${RATCHET_CHAIN}`) },
+        (e: Error) => console.error(`[burn-all] credit of ${String(b.requestId)}:`, e.message),
+      )
+    }
+  }
+}
+
+/** Every minute: start a burn-all when feeBooks.ts burnAllDue says so (more than BURN_ALL_USD waits, at
+ *  least $0.25 of it can be moved, an hour since the last one started on Robinhood Chain, none running).
+ *  Elysium goes first (collect, then bridge its vault once it holds $1); once Robinhood Chain has
+ *  credited what crossed (or after 30 minutes), Robinhood Chain collects, sets aside and burns. */
+async function burnAllTick() {
+  if (stopping || burnAllRunning || !(BURN_ALL_USD > 0)) return
+  const rh = workers.get(RATCHET_CHAIN)
+  const rhLive = rh?.world?.live as Obj | undefined
+  if (!rh?.proc || rhLive?.mode !== 'live' || (rhLive.burnAll as Obj | undefined)?.off) return
+  const lives = countedLives(CHAINS.map((c) => workers.get(c)?.world?.live as Obj | undefined).filter((l): l is Obj => l?.mode === 'live'))
+  const totalUsd = sum(lives.map((l) => Number((l.toBurn as Obj | undefined)?.totalUsd) || 0))
+  const clearableUsd = sum(lives.map((l) => Number((l.toBurn as Obj | undefined)?.clearableUsd) || 0))
+  const lastAt = Math.max(Number((rhLive.burnAll as Obj | undefined)?.lastBurnAll) || 0, burnAllStartedAt) || undefined
+  const due = burnAllDue({ totalUsd, clearableUsd, thresholdUsd: BURN_ALL_USD, minUsd: BURN_ALL_STEP_MIN_USD, lastAt, now: Date.now(), cooldownMs: BURN_ALL_COOLDOWN_MS, inFlight: burnAllRunning })
+  if (!due.go) return
+  burnAllRunning = true
+  burnAllStartedAt = Date.now()
+  const result: Obj = { why: due.why }
+  console.log(`[burn-all] starting: ${due.why}`)
+  try {
+    const sent: string[] = []
+    for (const l of lives.filter((x) => x.chain !== RATCHET_CHAIN && (Number((x.toBurn as Obj | undefined)?.clearableUsd) || 0) > 0)) {
+      const w = workers.get(l.chain as ChainKey)
+      if (!w || stopping) continue
+      const r = (await ask(w, 'burnAllSweep', { send: true }).catch((e: Error) => ({ error: e.message }))) as Obj
+      result[l.chain] = r
+      if (r?.bridged && typeof r.requestId === 'string') sent.push(r.requestId.toLowerCase())
+    }
+    // wait for what crossed to be credited on Robinhood Chain, asking every minute
+    for (const end = Date.now() + BRIDGE_WAIT_MS; sent.length && Date.now() < end && !stopping; ) {
+      await new Promise((r) => setTimeout(r, 60_000))
+      await shareBridges().catch(() => {})
+      // the credit shows in Robinhood Chain's next state, sent after its next tick
+      await new Promise((r) => setTimeout(r, 20_000))
+      const credited = new Set((((rh.world?.live as Obj | undefined)?.burnAll as Obj | undefined)?.credited ?? []).map((x: string) => x.toLowerCase()))
+      if (sent.every((id) => credited.has(id))) break
+    }
+    if (!stopping) result[RATCHET_CHAIN] = await ask(rh, 'burnAll', { send: true }).catch((e: Error) => ({ error: e.message }))
+    console.log(`[burn-all] done: ${JSON.stringify(result).slice(0, 600)}`)
+  } finally {
+    lastBurnAll = { at: burnAllStartedAt, result }
+    burnAllRunning = false
+  }
+}
+setInterval(() => void shareBridges().catch((e: Error) => console.error('[burn-all] sharing the bridges:', e.message)), 60_000).unref()
+setInterval(() => void burnAllTick().catch((e: Error) => console.error('[burn-all]', e.message)), 60_000).unref()
 
 /** Multisig bookkeeping on an agent's answer: a new proposal is stored (and gets its id and turn),
  *  a sent safeExec marks its proposal as run, and a status moves the multisig's turn on. */
@@ -365,6 +477,19 @@ function problems() {
     for (const u of (live.unsettled ?? []) as { hash: string; label: string; at: number }[])
       out.set(`${c}:unsettled:${u.hash}`, `${c}: ${u.label} (${u.hash}) has no receipt after ${Math.round((Date.now() - u.at) / 60_000)} min; the agent sends nothing until it settles`)
     if (live.reconcile) out.set(`${c}:reconcile`, `${c}: ${live.reconcile}`)
+    // the automatic burn-all: bridges stuck or refunded, sends left open, a buyback held too long
+    const ba = live.burnAll as Obj | undefined
+    for (const b of (ba?.bridges ?? []) as Obj[]) {
+      const mins = Math.round((Date.now() - (Number(b.at) || 0)) / 60_000)
+      if (b.status === 'refund') out.set(`${c}:bridge:${b.requestId}`, `${c}: Relay refunded a bridge of fees (${b.requestId}); the automatic bridge is off until an owner books it (bridgeRefundBooked) and switches it on (bridgeOn)`)
+      else if (OPEN.includes(String(b.status)) && mins > 30) out.set(`${c}:bridge:${b.requestId}`, `${c}: a bridge of fees (${b.requestId}) is still ${b.status} after ${mins} min${b.note ? ` (${b.note})` : ''}`)
+    }
+    for (const x of (ba?.sends ?? []) as Obj[]) {
+      const mins = Math.round((Date.now() - (Number(x.at) || 0)) / 60_000)
+      if (mins > 30) out.set(`${c}:send:${x.at}`, `${c}: a ${x.kind === 'buyback' ? 'buyback' : 'change of dollar-pick fees'} sent ${mins} min ago has no known outcome yet`)
+    }
+    const pend = ba?.pending as Obj | null | undefined
+    if (pend && Date.now() - (Number(pend.since) || 0) > 7 * 3_600_000) out.set(`${c}:burnall:pending`, `${c}: the burn-all's buyback has waited ${Math.round((Date.now() - Number(pend.since)) / 3_600_000)} h`)
     if (w?.propamm?.error) out.set(`${c}:propamm`, `${c}: prop AMM error: ${w.propamm.error}`)
     const own = w?.propamm?.ownLp as Obj | null | undefined
     if (own?.error) out.set(`${c}:ownlp`, `${c}: agent-managed own liquidity error: ${own.error}`)
@@ -467,13 +592,13 @@ export function mergedWorld(): Obj {
   if (!ws.length) return { starting: true }
   if (ws.length === 1) return { ...ws[0], live: { ...ws[0].live, chains: [ws[0].live] }, propamm: propammViews(), multisig: multisigViews() }
   const ratchetW = ws.find((w) => w.live?.chain === RATCHET_CHAIN) ?? ws[0]
-  const lives = ws.map((w) => w.live)
+  const lives = countedLives(ws.map((w) => w.live))
   const anyLive = lives.some((l) => l.mode === 'live')
   // Once any chain trades real funds, the money figures (treasury, positions, fees, vault,
   // buybacks) come from the live chains only: simulated dollars never mix with real ones.
   // The decision feed and the funnel still cover every chain.
   const money = anyLive ? ws.filter((w) => w.live.mode === 'live') : ws
-  const moneyLives = money.map((w) => w.live)
+  const moneyLives = lives.filter((l) => !anyLive || l.mode === 'live')
   const tokens = Object.assign({}, ...ws.map((w) => w.tokens))
   const positions = Object.assign({}, ...money.map((w) => w.positions))
   const feeHours: Record<string, number> = {}
@@ -513,6 +638,7 @@ export function mergedWorld(): Obj {
       caps: { totalUsd: sum(moneyLives.map((l) => l.caps.totalUsd)), positionUsd: Math.max(...moneyLives.map((l) => l.caps.positionUsd)) },
       review: lives.some((l) => l.review),
       lastTickAt: Math.min(...lives.map((l) => l.lastTickAt)),
+      burnAll: { thresholdUsd: BURN_ALL_USD, running: burnAllRunning, last: lastBurnAll ?? null, ...((ratchetW.live?.burnAll as Obj | undefined) ?? {}) },
       lastError: lives.map((l) => l.lastError && `${l.chainName}: ${l.lastError}`).filter(Boolean).join(' · ') || null,
       liveBlocked: lives.map((l) => l.liveBlocked && `${l.chainName}: ${l.liveBlocked}`).filter(Boolean).join(' · ') || null,
       watching: sum(lives.map((l) => l.watching)),

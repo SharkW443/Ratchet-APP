@@ -110,7 +110,8 @@ function buybackState(w: World, nextMs: number) {
   const wait = waitingToBurn(w).byChain
   const pendingOn = (chain: string) => wait.find((c) => c.chain === chain)?.usd ?? 0
   const away = chains.filter((c) => !c.ratchetChain).map((c) => ({ name: c.chainName, usd: pendingOn(c.chain) })).filter((c) => c.usd >= 0.005)
-  const awayNote = away.map((c) => `${fmtUsd(c.usd, { compact: false })} on ${c.name} waits for the bridge`).join(' · ')
+  const auto = burnAllRule(w)
+  const awayNote = away.map((c) => `${fmtUsd(c.usd, { compact: false })} on ${c.name}${auto.bridgeMinUsd > 0 ? ` crosses the bridge once it reaches ${fmtUsd(auto.bridgeMinUsd, { compact: false })}` : ' waits for the bridge'}`).join(' · ')
   if (!home) return { ready: false, note: awayNote || 'no fees yet' }
   const minUsd = (home.buybackMinEth ?? 0) * home.ethUsd
   const ready = home.feeVaultUsd >= minUsd
@@ -121,7 +122,19 @@ function buybackState(w: World, nextMs: number) {
   const homeNote = ready
     ? `every ${POLICY.collectEveryHours}h, next in ${Math.max(1, Math.round(nextMs / 60_000))} min`
     : `buys once ${home.chainName} holds ${fmtUsd(minUsd, { compact: false })} in fees (${home.feeVaultUsd >= 0.005 ? `${fmtUsd(home.feeVaultUsd, { compact: false })} set aside` : 'none set aside yet'}, ${fmtUsd(toward, { compact: false })} on its way in all${direct >= 0.005 ? `; another ${fmtUsd(direct, { compact: false })} of $${TOKEN} fees burns directly` : ''})`
-  return { ready, note: [homeNote, awayNote].filter(Boolean).join(' · ') }
+  const autoNote = auto.thresholdUsd > 0 ? `all of it burns by itself once it passes ${fmtUsd(auto.thresholdUsd, { compact: false })}` : ''
+  return { ready, note: [homeNote, awayNote, autoNote].filter(Boolean).join(' · ') }
+}
+
+/** The automatic burn-all's rule as the server reports it: the total that starts one (0: off) and the
+ *  vault Elysium bridges at. A server older than it reports none. */
+function burnAllRule(w: World) {
+  const chains = w.live?.chains ?? (w.live ? [w.live] : [])
+  const home = chains.find((c) => c.ratchetChain)
+  const away = chains.find((c) => !c.ratchetChain)
+  const thresholdUsd = Number(w.live?.burnAll?.thresholdUsd ?? home?.burnAll?.thresholdUsd ?? 0) || 0
+  const bridgeOn = Boolean(away?.burnAll?.autoBridge) && !away?.burnAll?.bridgeOff
+  return { thresholdUsd: home?.burnAll?.off ? 0 : thresholdUsd, bridgeMinUsd: bridgeOn ? Number(away?.burnAll?.bridgeMinUsd) || 0 : 0 }
 }
 
 export function Home() {
@@ -130,6 +143,7 @@ export function Home() {
   // the fee vault, fees still in the ranges, fee tokens not sold, and every book's fees not yet set aside:
   // the same figure as the burn page and the chat
   const pending = waitingToBurn(w).totalUsd
+  const rule = burnAllRule(w)
   const earned = feesEarned(w)
   const ratchetLive = Boolean(w.live?.ratchetAddress)
   const nextBuyback = Math.max(0, w.lastCollect + POLICY.collectEveryHours * HOUR - now)
@@ -212,7 +226,7 @@ export function Home() {
             <HorizonStat label="Treasury" value={fmtUsd(project)} sub={project > treasury ? split : undefined} />
             <HorizonStat label="Pools checked" value={fmtNum(w.candidates, 0)} />
             <HorizonStat label={`$${TOKEN} burned`} value={fmtBurned(w.ratchet.burned, 0)} sub={burnSub} />
-            <HorizonStat label="Fees earned" value={fmtUsd(earned)} sub={`${fmtUsd(pending, { compact: false })} waiting to burn`} accent />
+            <HorizonStat label="Fees earned" value={fmtUsd(earned)} sub={`${fmtUsd(pending, { compact: false })} waiting to burn${rule.thresholdUsd > 0 ? ` · burns by itself past ${fmtUsd(rule.thresholdUsd, { compact: false })}` : ''}`} accent />
           </div>
         </div>
       </section>

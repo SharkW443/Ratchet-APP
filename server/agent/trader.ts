@@ -80,14 +80,20 @@ export async function settleUnsettled(): Promise<string | undefined> {
   return undefined
 }
 
+/** Told of each live transaction once it is signed and before it is broadcast: a send that spends the
+ *  burn's money writes the hash down first, so after a crash its outcome can be read from the chain. */
+export type OnSigned = (hash: string, nonce: number) => void
+
 /** One plan (e.g. an entry): in paper mode earlier steps are replayed before each new one. */
 export class Exec {
   private pre: Tx[] = []
   readonly from = actor()
   readonly live = isLive()
   private paperEth: bigint
-  constructor(paperEth: bigint) {
+  private onSigned?: OnSigned
+  constructor(paperEth: bigint, o: { onSigned?: OnSigned } = {}) {
     this.paperEth = paperEth
+    this.onSigned = o.onSigned
   }
 
   private overrides() {
@@ -112,7 +118,7 @@ export class Exec {
     if (wait) return { ok: false, error: wait, calls, reads: [], hashes, gasWei }
     for (let i = 0; i < txs.length; i++) {
       const t = txs[i]
-      const hash = await sendOne(t, (own[i].gasUsed * 14n) / 10n + 60_000n)
+      const hash = await sendOne(t, (own[i].gasUsed * 14n) / 10n + 60_000n, this.onSigned)
       hashes.push(hash)
       let rc: Awaited<ReturnType<typeof receiptOf>>
       try {
@@ -164,12 +170,13 @@ export async function retried<T>(f: () => Promise<T>, tries = 4): Promise<T> {
 
 /** Sign once, then broadcast, asking again when the node drops the request. The nonce is fixed when
  *  the transaction is signed, so a second try can only land this same transaction, never another. */
-async function sendOne(t: Tx, gas: bigint): Promise<Hex> {
+async function sendOne(t: Tx, gas: bigint, onSigned?: OnSigned): Promise<Hex> {
   for (let fresh = 0; ; fresh++) {
     const req = await retried(() => wallet!.prepareTransactionRequest({ account: treasury!, chain: chainDef, to: t.to, data: t.data, value: t.value, gas }))
     const raw = await wallet!.signTransaction(req)
     const hash = keccak256(raw)
     sentNonce.set(hash, Number(req.nonce))
+    onSigned?.(hash, Number(req.nonce))
     for (let i = 0; ; i++) {
       try {
         await wallet!.sendRawTransaction({ serializedTransaction: raw })
@@ -595,18 +602,22 @@ export async function sizeForImpact(quote: (amountIn: bigint) => Promise<bigint>
 
 /** Buy RATCHET with up to `maxIn` ETH and send it straight to the dead address in the same
  *  transaction. The size is cut to keep the price move within BUYBACK_MAX_IMPACT_PCT, and the swap
- *  reverts below BUYBACK_SLIPPAGE_PCT under the quote. `spent` is what it used; the rest stays. */
-export async function buyAndBurn(key: PoolKey, ratchet: Address, maxIn: bigint, paperEth: bigint): Promise<{ ok: boolean; error?: string; burned: bigint; spent: bigint; hashes: string[] }> {
+ *  reverts below BUYBACK_SLIPPAGE_PCT under the quote. `spent` is what it used; the rest stays; a swap
+ *  sent whose receipt never came counts as spent (`unsettled`), since it may still land. `before` is
+ *  told the size once it is known, before anything is signed, and `onSigned` each hash before its
+ *  broadcast, so the caller can write the send down first (agent.ts). */
+export async function buyAndBurn(key: PoolKey, ratchet: Address, maxIn: bigint, paperEth: bigint, o: { before?: (amountIn: bigint) => void; onSigned?: OnSigned } = {}): Promise<{ ok: boolean; error?: string; burned: bigint; spent: bigint; hashes: string[]; unsettled?: boolean }> {
   const zeroForOne = key.currency1.toLowerCase() === ratchet.toLowerCase()
   const wrapFirst = (zeroForOne ? key.currency0 : key.currency1).toLowerCase() === ADDR.weth.toLowerCase()
   const impactBps = Math.max(1, Math.round(CONFIG.buybackMaxImpactPct * 100))
   const { amountIn, out: q } = await sizeForImpact((x) => quoteExactIn(key, zeroForOne, x), maxIn, impactBps)
   const minOut = (q * BigInt(10_000 - Math.max(1, Math.round(CONFIG.buybackSlippagePct * 100)))) / 10_000n
-  const ex = new Exec(paperEth)
+  const ex = new Exec(paperEth, { onSigned: o.onSigned })
   const before = await tokenBalance(ratchet, DEAD)
+  o.before?.(amountIn)
   const r = await ex.step([swapTx(key, zeroForOne, amountIn, minOut, { recipient: DEAD, wrapFirst })], [balanceOfCall(ratchet, DEAD)])
-  // sent but not confirmed: what it tried to spend may still land
-  if (!r.ok) return { ok: false, error: r.error, burned: 0n, spent: r.hashes.length ? amountIn : 0n, hashes: r.hashes }
+  // sent but not confirmed: what it tried to spend may still land; reverted on chain: nothing spent but gas
+  if (!r.ok) return { ok: false, error: r.error, burned: 0n, spent: r.unsettled ? amountIn : 0n, hashes: r.hashes, unsettled: r.unsettled }
   const after = ex.live ? await tokenBalance(ratchet, DEAD) : big(r.reads[0])
   return { ok: true, burned: after - before, spent: amountIn, hashes: r.hashes }
 }

@@ -211,7 +211,8 @@ export class RatchetLp {
         await this.value(p)
         if (p.closeAsked) await this.locked(() => this.close(p, p.closeAsked!))
         else if (this.recentreDue(p)) await this.locked(() => this.recentre(p)).then(async () => { if (p.status === 'active') await this.value(p) })
-        else if (this.collectDue(p)) await this.locked(() => this.collect(p)).then(async () => { if (p.status === 'active') await this.value(p) })
+        // asked again once the lock is held: a burn-all may have collected while this waited for it
+        else if (this.collectDue(p)) await this.locked(async () => (this.collectDue(p) ? this.collect(p) : true)).then(async () => { if (p.status === 'active') await this.value(p) })
       } else if (!this.book.opened && !this.book.pending && Date.now() >= this.retryAt) {
         await this.locked(() => this.open(PROP.ratchetLpUsd))
       }
@@ -553,6 +554,23 @@ export class RatchetLp {
     if (!p.tokenId) return pub.readContract({ address: ADDR.stateView, abi: stateViewAbi, functionName: 'getFeeGrowthInside', args: [pool.id, p.tickLower, p.tickUpper] })
     const r = await pub.readContract({ address: ADDR.stateView, abi: stateViewAbi, functionName: 'getPositionInfo', args: [pool.id, ADDR.positionManager, p.tickLower, p.tickUpper, toHex(BigInt(p.tokenId), { size: 32 })] })
     return [r[1], r[2]] as const
+  }
+
+  /** The automatic burn-all (agent.ts burnAll): collect the range's fees now, whatever the hour, when
+   *  they are worth at least `minUsd`. The burn-all already holds the agent's lock, so this does not take
+   *  it again (locked() would wait for itself); nothing here can run beside a round's own send, since
+   *  every send of a round goes through that same lock. Nothing while a close, an opening or a stop is
+   *  under way. Returns the dollars collected, or null when nothing was due. */
+  async collectForBurn(minUsd: number): Promise<{ ok: boolean; usd: number } | null> {
+    const p = this.active()
+    if (!this.enabled || this.stopped || !this.pool || !p || p.closeAsked || this.book.pending || !isLive()) return null
+    await this.value(p)
+    const owed = p.last?.owedUsd ?? 0
+    if (owed < minUsd) return null
+    const ok = await this.collect(p)
+    if (p.status === 'active') await this.value(p).catch(() => {})
+    this.save()
+    return { ok, usd: owed }
   }
 
   /** Take the fees out of the range: $RATCHET to the dead address, ETH unwrapped for the buyback. */

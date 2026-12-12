@@ -180,6 +180,20 @@ export async function quoteExactIn(key: PoolKey, zeroForOne: boolean, amountIn: 
   return result[0]
 }
 
+/** The hookless v4 pool of the gas coin and the stablecoin that pays the most for `amountIn`: of the
+ *  gas coin for the stablecoin (zeroForOne, the default), or of the stablecoin for the gas coin. */
+export async function publicPool(amountIn: bigint, zeroForOne = true) {
+  let best: { key: PoolKey; out: bigint } | undefined
+  for (const [fee, tickSpacing] of [[100, 1], [500, 10], [3000, 60], [10_000, 200]]) {
+    const key: PoolKey = { currency0: ETH, currency1: ADDR.stable, fee, tickSpacing, hooks: ETH }
+    try {
+      const out = await quoteExactIn(key, zeroForOne, amountIn)
+      if (out > (best?.out ?? 0n)) best = { key, out }
+    } catch {} // no pool at this fee, or too little in it
+  }
+  return best
+}
+
 export async function slot0(id: Hex, blockNumber?: bigint) {
   const [s, L] = await Promise.all([
     pub.readContract({ address: ADDR.stateView, abi: stateViewAbi, functionName: 'getSlot0', args: [id], blockNumber }),

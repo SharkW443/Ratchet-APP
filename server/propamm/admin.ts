@@ -8,7 +8,7 @@ import { encodeFunctionData, keccak256, maxUint256, parseAbi, type Address, type
 import { agent } from '../agent/agent.ts'
 import { ADDR, ETH, NET, adminPub, chainDef, erc20Abi, permit2Abi, pub, treasury } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
-import { quoteExactIn, simulate, swapTx, type PoolKey, type Tx } from '../agent/v4.ts'
+import { publicPool, quoteExactIn, simulate, swapTx, type PoolKey, type Tx } from '../agent/v4.ts'
 import { PROP } from './config.ts'
 import { CREATE2_DEPLOYER, NATIVE, deployCalldata, hookAbi, hookInitcode, mineSalt, poolIdOf, poolKey, sqrtPriceX96Of, usdToPriceX96 } from './hook.ts'
 import { findHook, operatorAccount, operatorSource, rememberHook } from './operator.ts'
@@ -102,18 +102,8 @@ export async function topUpOperator(usd: number, fair: number) {
   return run([{ label: `send $${usd} of gas to the operator`, to: op.address, value, data: '0x' }], true)
 }
 
-/** The hookless v4 pool of the gas coin and the stablecoin that pays the most for `amountIn` of the coin. */
-export async function publicPool(amountIn: bigint) {
-  let best: { key: PoolKey; out: bigint } | undefined
-  for (const [fee, tickSpacing] of [[100, 1], [500, 10], [3000, 60], [10_000, 200]]) {
-    const key: PoolKey = { currency0: ETH, currency1: ADDR.stable, fee, tickSpacing, hooks: ETH }
-    try {
-      const out = await quoteExactIn(key, true, amountIn)
-      if (out > (best?.out ?? 0n)) best = { key, out }
-    } catch {} // no pool at this fee, or too little in it
-  }
-  return best
-}
+// The hookless v4 pool of the gas coin and the stablecoin that pays the most (agent/v4.ts).
+export { publicPool }
 
 /** Lets the Universal Router take exactly `amount` of the stablecoin through Permit2 for the next hour. */
 async function stableApprovals(owner: Address, amount: bigint): Promise<Tx[]> {

@@ -30,6 +30,7 @@
     "taker-rehearsal": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/propamm/takerRehearsal.ts",
     "ratchet-lp-rehearsal": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/propamm/ratchetLpRehearsal.ts",
     "ownlp-rehearsal": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/ownlp/rehearsal.ts",
+    "burnall-rehearsal": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/burnAllRehearsal.ts",
     "pools-test": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/pools/strategytest.ts",
     "propamm-shadow": "node --experimental-strip-types --disable-warning=ExperimentalWarning server/propamm/shadow.ts"
   },

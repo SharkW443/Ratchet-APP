@@ -57,6 +57,22 @@ export const CONFIG = {
   buybackMaxImpactPct: num(env.BUYBACK_MAX_IMPACT_PCT, 1),
   /** No buyback while the price is this much above the median of its last six hourly readings. */
   buybackMaxSpikePct: num(env.BUYBACK_MAX_SPIKE_PCT, 10),
+  /** The automatic burn-all (server/hub.ts): once what waits to be burned on every chain together, the
+   *  figure the home page shows, is MORE than this many dollars, every part that can be burned is
+   *  collected, set aside and burned. 0 switches it off. The owner chose $3 on 12 December 2026. */
+  burnAllUsd: num(env.BURN_ALL_USD, 3),
+  /** The smallest collect, fee-token sale or USDG change a burn-all sends, so its gas stays a few
+   *  percent of what it moves (a $RATCHET market-making collect costs about $0.006-0.007 in gas). */
+  burnAllStepMinUsd: 0.25,
+  /** A burn-all whose buyback keeps being refused by the spike check goes ahead after this many hours
+   *  of refusals in a row (an ordinary buyback is never capped). */
+  burnAllSpikeCapHours: 6,
+  /** Elysium: fees cross to Robinhood Chain through Relay once the fee vault holds at least this many
+   *  dollars (about 3.5% all-in at $1, more below it). */
+  bridgeMinUsd: num(env.BRIDGE_MIN_USD, 1),
+  /** Elysium: the burn-all bridges the fee vault by itself. AUTO_BRIDGE=off stops it (the owner can also
+   *  stop it with the bridgeOff admin action, which is kept across restarts). */
+  autoBridge: env.AUTO_BRIDGE !== 'off',
   adminToken: env.ADMIN_TOKEN || '',
   /** Each chain keeps its books in its own folder. */
   dataDir: join(env.DATA_DIR || './data', chain),

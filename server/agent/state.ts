@@ -5,6 +5,17 @@ import { join } from 'node:path'
 import type { Address, Hex } from 'viem'
 import type { FactorKey, Gates, Signals } from '../../src/lib/policy.ts'
 import { CONFIG } from './config.ts'
+import { TREASURIES } from './relay.ts'
+
+/** The first bridged fees (11 December 2026): Elysium deposit 0x68a39352… at 18:33:53 UTC, filled on
+ *  Robinhood Chain one second later by Relay's solver, booked by hand by the operator. */
+export const DEC11_FILL = {
+  fillTx: '0xe80f0e04fabeb84cba730fde738506ef431004637140ed86d8b76ff648ae431e',
+  wei: '698536192954973',
+  at: Date.UTC(2026, 11, 11, 18, 33, 54),
+  depositTx: '0x68a393522750b9df0239c5ff0bea146ea6c0c44759febb8c2aaa8512bbb44751',
+  manual: true,
+}
 
 export interface Bucket { t: number; p: number; v: number; n: number; b: number }
 export interface SwapRec { id: string; t: number; side: 'buy' | 'sell'; eth: number; tokens: number; trader: string }
@@ -157,7 +168,68 @@ export interface PickPlan {
 /** $RATCHET sent to the burn address (or to the zero address), read from the token's Transfer logs. */
 export interface DeadTransfer { t: number; block: string; from: string; amount: number; tx: string; log?: number }
 
-export interface BuybackRec { id: string; t: number; eth: number; usd: number; ratchet: number; price: number; positions: number; tx: string; paper: boolean }
+export interface BuybackRec { id: string; t: number; eth: number; usd: number; ratchet: number; price: number; positions: number; tx: string; paper: boolean; auto?: boolean }
+
+/** A send that spends the burn's money, written down before it is broadcast, so a crash in the middle
+ *  can never spend the same fees twice (agent.ts resolveSends settles it after a restart).
+ *  buyback: the vault was debited by `wei` before the swap was signed. picksSwap: dollars of the
+ *  dollar picks' fees (USDG) changed into ETH for the vault; `usd` of their due is paid by it. */
+export interface SendRec {
+  kind: 'buyback' | 'picksSwap'
+  at: number
+  wei: string
+  usd?: number
+  /** picksSwap: the least ETH the change returns, credited if its outcome is only known after a restart. */
+  minOutWei?: string
+  /** Every hash signed for it, written before the broadcast. None: nothing ever left the treasury. */
+  hashes: string[]
+  nonce?: number
+  /** Started by the automatic burn-all, not by the operator. */
+  auto?: boolean
+  /** picksSwap: the dollar picks' book it pays (its start time), so a late outcome credits the same book. */
+  startedAt?: number
+}
+
+/** Elysium: one transfer of the fee vault to the treasury on Robinhood Chain through Relay. Saved with
+ *  the vault already debited before the deposit is signed, so a crash can never bridge the same fees
+ *  twice. sending: written, maybe not broadcast yet. sent: the deposit is on chain (or was broadcast and
+ *  waits for its receipt). arrived: Relay says it filled on Robinhood Chain. credited: Robinhood Chain
+ *  booked it in its vault. refund: Relay gave it back (as USDC on Elysium): it still belongs to the burn
+ *  until an owner books it. failed: the deposit never landed, the fees went back to the vault. */
+export interface BridgeRec {
+  requestId: string
+  status: 'sending' | 'sent' | 'arrived' | 'credited' | 'refund' | 'refundBooked' | 'failed'
+  at: number
+  /** Native coin taken out of the vault and sent (wei), and its dollars at the quote. */
+  sentWei: string
+  sentUsd: number
+  /** What Relay quoted to arrive on Robinhood Chain (wei of ETH), the least it guarantees, and the dollars. */
+  quotedOutWei: string
+  minOutWei: string
+  outUsd: number
+  depositTx?: string
+  /** Every hash signed for the deposit, written before the broadcast. */
+  hashes: string[]
+  nonce?: number
+  /** The Relay depository's id for this deposit (its log), which the fill on Robinhood Chain carries. */
+  depositId?: string
+  fillTx?: string
+  note?: string
+  /** When Relay's status was last asked. */
+  checkedAt?: number
+  doneAt?: number
+  /** Started by the automatic burn-all, not by the operator. */
+  auto?: boolean
+}
+
+/** Robinhood Chain: bridged fees booked in the vault, by the fill's transaction hash (lowercase), so each
+ *  fill and each Relay request is credited once, whether automatically or by hand. */
+export interface BridgedIn { requestId?: string; fillTx: string; wei: string; at: number; depositTx?: string; manual?: boolean }
+
+/** Robinhood Chain: a bridge Elysium sent and Robinhood Chain has not credited yet, as the hub passes it
+ *  on from Elysium's own books (never from an admin request). Its ETH is kept out of every book's reach
+ *  from the deposit until the credit. */
+export interface BridgeExpected { requestId: string; depositTx?: string; depositId?: string; quotedOutWei: string; minOutWei: string; outUsd: number; at: number; note?: string }
 export interface EventRec { id: string; t: number; kind: 'enter' | 'create' | 'launch' | 'fill' | 'rebalance' | 'exit' | 'buyback' | 'reject'; title: string; detail: string; tokenId?: string; positionId?: string; tx?: string }
 
 export interface AgentState {
@@ -201,6 +273,26 @@ export interface AgentState {
   reconcile?: string
   /** Live transactions sent whose receipt never came; nothing else is sent until each settles. */
   unsettled?: { hash: string; label: string; nonce: number; at: number }[]
+  /** When the last burn-all started on this chain (the hub's hourly cooldown reads Robinhood Chain's). */
+  lastBurnAll?: number
+  /** Robinhood Chain: a burn-all whose buyback has not finished yet (refused by the spike check, cut by
+   *  the impact limit, or waiting for the gas floor). The tick tries again every 15 minutes while the
+   *  vault holds at least $0.25, whatever the total waiting does meanwhile. */
+  burnAllPending?: { since: number; lastTry: number; tries: number }
+  /** When the spike check began refusing the pending burn-all, refusal after refusal; after
+   *  CONFIG.burnAllSpikeCapHours of them the burn-all goes ahead. */
+  spikeSince?: number
+  /** Owner kill switches, kept across restarts: no automatic burn-all on Robinhood Chain, no automatic
+   *  bridge from Elysium (also set by itself after a Relay refund). */
+  burnAllOff?: { at: number; why: string }
+  bridgeOff?: { at: number; why: string }
+  /** Sends that spend the burn's money, written before the broadcast (buyback, picks' USDG change). */
+  sends?: SendRec[]
+  /** Elysium: every bridge of the fee vault, newest last. */
+  bridges?: BridgeRec[]
+  /** Robinhood Chain: bridged fees credited, by fill hash; and bridges sent and not credited yet. */
+  bridgedIn?: Record<string, BridgedIn>
+  bridgesExpected?: Record<string, BridgeExpected>
   seq: number
   cycle: number
   lastError?: string
@@ -251,6 +343,14 @@ function migrate(s: AgentState & { bellows?: AgentState['ratchet'] }): AgentStat
     // the buyback of 11 December 18:34 UTC spent fees bridged from the HYPE/KNTQ position and the SPY/USDG
     // dollar pick's fees; it was booked before the count covered other chains and other books
     if (b.tx === '0xbd641cbaa8aa24ddd7214ee6a1833faf82babe965e6aa9e56a1b9f8acabe6d2f' && b.positions === 0) b.positions = 2
+  }
+  // the bridge of 11 December 18:33 UTC (Elysium deposit 0x68a39352…) filled on Robinhood Chain in
+  // 0xe80f0e04… and the operator booked it by hand (feesArrived, before fills were recorded): it is
+  // credited, so no later credit, automatic or by hand, can book the same fill again
+  if (s.wallet === TREASURIES.robinhood.address.toLowerCase()) {
+    s.bridgedIn ??= {}
+    const fill = DEC11_FILL.fillTx
+    if (!s.bridgedIn[fill]) s.bridgedIn[fill] = { ...DEC11_FILL }
   }
   for (const pos of Object.values(s.positions ?? {})) {
     // the HYPE/KNTQ pick on Elysium opened before its opening coins were written down: its buy (this

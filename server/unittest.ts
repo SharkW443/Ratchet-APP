@@ -16,7 +16,8 @@ import { sizeForImpact } from './agent/trader.ts'
 import { clientIp } from './clientip.ts'
 import { parseIndexKey } from '../src/lib/indexKey.ts'
 import { profitDue } from './agent/propProfit.ts'
-import { burnTxAfter, collectedUsd, entryCostNow, feeRoom, feeWeiToSet, givenWeiOf, holdOf, newFees, oldCollect, refundOf, splitBurns, swapCost, toBurn } from './agent/feeBooks.ts'
+import { bridgeCredit, bridgeDue, burnAllDue, burnTxAfter, clearable, collectedUsd, depositOf, entryCostNow, feeRoom, feeWeiToSet, givenWeiOf, holdOf, inTransit, newFees, oldCollect, picksChange, refundOf, sendOutcome, spikeOk, splitBurns, swapCost, toBurn, transitOnce, type RelayStatusAnswer } from './agent/feeBooks.ts'
+import { DEC11_FILL } from './agent/state.ts'
 import { mintTook } from './agent/trader.ts'
 import { assign, buildTrades, replayBook, verdictOf, type BookOpts, type PairView, type PoolTape, type Ref, type SpreadResult, type Trade } from './pools/propscout.ts'
 import { DOLLAR, dollarExitReason, dollarWanted, funding, recentreDue, tokenShare, tokenUsd } from './agent/dollarRules.ts'
@@ -662,6 +663,134 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
   check('yearly fee rate: fees over dollar-years', near(rate, 1.2424 / (21.909 * ((now - kntq.openedAt) / (365 * 86_400_000))), 1e-9) && rate > 10 && rate < 11, String(rate))
   check('yearly fee rate: a just-opened position does not divide by zero', Number.isFinite(yearlyFeeRate([{ feesUsd: 0, depositUsd: 10, openedAt: now }], now)) && yearlyFeeRate([], now) === 0)
   check('yearly fee rate: a new position weighs only its hours', yearlyFeeRate([kntq, { feesUsd: 0, depositUsd: 100, openedAt: now - 3_600_000 }], now) < rate)
+}
+
+// ---------------------------------------------------------------- the automatic burn-all
+
+{
+  const HOUR = 3_600_000
+  const t0 = 1_797_040_000_000
+  const due = (o: { total: number; clear?: number; last?: number; inFlight?: boolean; threshold?: number }) => burnAllDue({ totalUsd: o.total, clearableUsd: o.clear ?? 1, thresholdUsd: o.threshold ?? 3, minUsd: 0.25, lastAt: o.last, now: t0, cooldownMs: HOUR, inFlight: o.inFlight ?? false })
+  check('burn-all: $3.00 waiting does not start one', !due({ total: 3 }).go, due({ total: 3 }).why)
+  check('burn-all: $3.01 waiting starts one', due({ total: 3.01 }).go, due({ total: 3.01 }).why)
+  check('burn-all: compared in cents as the page shows it ($3.004 is $3.00)', !due({ total: 3.004 }).go && due({ total: 3.006 }).go)
+  check('burn-all: BURN_ALL_USD=0 switches it off', !due({ total: 50, threshold: 0 }).go)
+  check('burn-all: never two at once', !due({ total: 5, inFlight: true }).go)
+  check('burn-all: at most one an hour', !due({ total: 5, last: t0 - 59 * 60_000 }).go && due({ total: 5, last: t0 - HOUR }).go)
+  check('burn-all: not when under $0.25 of it can be moved', !due({ total: 5, clear: 0.24 }).go && due({ total: 5, clear: 0.25 }).go)
+
+  // stuck parts never loop: ten positions owing $0.20 each, the dollar picks' $0.18 (too little to change),
+  // $0.90 on its way across the bridge, $0.30 refunded. $3.38 waits and nothing of it can be moved.
+  const stuck = [0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2]
+  const total = stuck.reduce((a, b) => a + b, 0) + 0.18 + 0.9 + 0.3
+  const clear = clearable([0, ...stuck], 0.25) + (0.18 >= 0.25 ? 0.18 : 0)
+  check('burn-all: parts under $0.25 are not counted as movable', clear === 0 && clearable([0.3, 0.2, 0.25, Number.NaN], 0.25) === 0.55)
+  let starts = 0
+  for (let h = 0; h < 48; h++) if (burnAllDue({ totalUsd: total, clearableUsd: clear, thresholdUsd: 3, minUsd: 0.25, lastAt: t0 - 2 * HOUR, now: t0 + h * HOUR, cooldownMs: HOUR, inFlight: false }).go) starts++
+  check('burn-all: $3.38 of stuck parts starts nothing in 48 hours', total > 3 && starts === 0, `${starts} starts`)
+  // a burn-all that moved what it could leaves the rest waiting over $3: no second start until new fees can be moved
+  const after = { total: 3.2, clear: 0 }
+  check('burn-all: after a burn-all, what is left over $3 does not start another', !burnAllDue({ totalUsd: after.total, clearableUsd: after.clear, thresholdUsd: 3, minUsd: 0.25, lastAt: t0, now: t0 + 5 * HOUR, cooldownMs: HOUR, inFlight: false }).go)
+
+  // the spike check, on $RATCHET's real hourly readings of 11-12 December 2026 (dollars)
+  const hist = [2.7941498152069564e-5, 2.7909946678067212e-5, 3.060992640814829e-5, 3.115057710497559e-5, 3.169949588988698e-5, 2.9622306157638865e-5, 2.9582921604454653e-5, 3.501576225817247e-5, 3.4289933255330156e-5]
+  const sp = (price: number, o: { burnAll?: boolean; since?: number; h?: number[] } = {}) => spikeOk(price, o.h ?? hist, { pct: 10, burnAll: o.burnAll ?? false, spikeSince: o.since, capHours: 6, now: t0 })
+  const at = sp(3.301943456044941e-5)
+  check('spike check: the median of the six readings before the last', Math.abs(at.ref - (3.060992640814829e-5 + 3.115057710497559e-5) / 2) < 1e-15, String(at.ref))
+  check('spike check: $RATCHET 6.9% over the median may be bought', at.ok && !at.capped)
+  check('spike check: 11% over the median is refused', !sp(3.43e-5).ok)
+  check('spike check: an ordinary buyback is never let through by the cap', !sp(3.43e-5, { since: t0 - 10 * HOUR }).ok)
+  check('spike check: a burn-all refused for 5 hours still waits', !sp(3.43e-5, { burnAll: true, since: t0 - 5 * HOUR }).ok)
+  check('spike check: a burn-all refused for 6 hours in a row goes ahead', sp(3.43e-5, { burnAll: true, since: t0 - 6 * HOUR }).ok && sp(3.43e-5, { burnAll: true, since: t0 - 6 * HOUR }).capped)
+  check('spike check: once the price settles, the next reading moves the median', sp(3.43e-5, { h: [...hist, 3.43e-5] }).ok)
+  check('spike check: no history, no refusal', sp(1, { h: [] }).ok)
+
+  // Elysium's bridge: one at a time, from $1
+  check('bridge: $1.04 in the vault crosses', bridgeDue({ vaultUsd: 1.04, minUsd: 1, on: true, bridges: [{ status: 'credited' }, { status: 'failed' }] }).go)
+  check('bridge: $0.99 waits', !bridgeDue({ vaultUsd: 0.99, minUsd: 1, on: true, bridges: [] }).go)
+  check('bridge: off by AUTO_BRIDGE or the owner', !bridgeDue({ vaultUsd: 5, minUsd: 1, on: false, bridges: [] }).go)
+  check('bridge: never while another is sending, sent or not credited yet', ['sending', 'sent', 'arrived'].every((x) => !bridgeDue({ vaultUsd: 5, minUsd: 1, on: true, bridges: [{ status: x }] }).go))
+
+  // fees on their way are counted once, across the hub's sequence: Elysium's vault, the deposit, the
+  // fill credited on Robinhood Chain before Elysium hears it, Elysium told, then the buyback
+  const id = '0x' + 'ab'.repeat(32)
+  const br = (status: string) => [{ requestId: id, status, outUsd: 1.008, sentUsd: 1.036 }]
+  const hub = (ely: { vault: number; status?: string }, rh: { vault: number; credited: string[] }) => {
+    const b = ely.status ? br(ely.status) : []
+    const e = toBurn({ vaultUsd: ely.vault, agentOwedUsd: 0, feeTokensUsd: 0, ratchetLpOwedUsd: 0, booksUsd: 0, ...inTransit(b) })
+    const r = toBurn({ vaultUsd: rh.vault, agentOwedUsd: 0, feeTokensUsd: 0, ratchetLpOwedUsd: 0, booksUsd: 0 })
+    return transitOnce(e, b, rh.credited).totalUsd + transitOnce(r, [], rh.credited).totalUsd
+  }
+  const seq = [
+    hub({ vault: 1.036 }, { vault: 2, credited: [] }),
+    hub({ vault: 0, status: 'sent' }, { vault: 2, credited: [] }),
+    hub({ vault: 0, status: 'arrived' }, { vault: 2, credited: [] }),
+    hub({ vault: 0, status: 'arrived' }, { vault: 3.008, credited: [id] }),
+    hub({ vault: 0, status: 'credited' }, { vault: 3.008, credited: [id] }),
+    hub({ vault: 0, status: 'credited' }, { vault: 0, credited: [id] }),
+  ]
+  const near2 = (a: number, b: number) => Math.abs(a - b) < 1e-9
+  check('in transit: counted once at every step of the bridge', near2(seq[0], 3.036) && near2(seq[1], 3.008) && near2(seq[2], 3.008) && near2(seq[3], 3.008) && near2(seq[4], 3.008) && near2(seq[5], 0), seq.map((x) => x.toFixed(3)).join(' -> '))
+  check('in transit: a refund still belongs to the burn', inTransit(br('refund')).refundUsd === 1.036 && toBurn({ vaultUsd: 0, agentOwedUsd: 0, feeTokensUsd: 0, ratchetLpOwedUsd: 0, booksUsd: 0, refundUsd: 1.036 }).totalUsd === 1.036)
+
+  // the real 11 December bridge: deposit 0x68a39352… on Elysium, fill 0xe80f0e04… on Robinhood Chain
+  const depositLog = { address: '0x4cd00e387622c35bddb9b4c962c136462338bc31', topics: ['0x49fed1d0b752ce30eee63c7a81133f3363b532fec5d4d7dd1ccfd005de4555e1'], data: '0x0000000000000000000000000736ebc48d32eecc3126b614528b1d5e59b5770a000000000000000000000000b47c4c8f73f009cc0c0d3f92b388d13e293f0b6500000000000000000000000000000000000000000000000000000000000fcadd93f7462eb917282f211fddc78f0236a5bf1b984cddb34b35c79086f64b0a236a' }
+  const dep = depositOf([{ address: '0x0729e2a4716d9f7dd17858d5d504426d228697f7', topics: ['0x41b532d633b984408c6cb99e0de889a69f64dac4d263e6771fb826cacfa84b6d'], data: '0x00' }, depositLog])
+  check('bridge deposit: the depository log gives the depositor and the deposit id', dep?.depositor === TREASURIES.elysium.address.toLowerCase() && dep?.depositId === '0x93f7462eb917282f211fddc78f0236a5bf1b984cddb34b35c79086f64b0a236a' && dep?.amount === 1_034_973n, JSON.stringify(dep, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)))
+  const rid = '0x' + '5e'.repeat(32)
+  const quoted = 699_007_837_698_880n
+  const least = (quoted * 96n) / 100n
+  const status = (o: Partial<RelayStatusAnswer> = {}): RelayStatusAnswer => ({ status: 'success', inTxHashes: [DEC11_FILL.depositTx], txHashes: [DEC11_FILL.fillTx], originChainId: 99901, destinationChainId: 4663, ...o })
+  const fill = { hash: DEC11_FILL.fillTx, ok: true, to: '0x0fc06eac1ea156a56d3018bf59b6a408e9642844', value: 698_536_192_954_973n, input: '0x93f7462eb917282f211fddc78f0236a5bf1b984cddb34b35c79086f64b0a236a' }
+  const credit = (o: { status?: RelayStatusAnswer; from?: string; fill?: typeof fill; credited?: Record<string, { requestId?: string; fillTx: string }>; depositTx?: string } = {}) => bridgeCredit({
+    expected: { requestId: rid, depositTx: o.depositTx ?? DEC11_FILL.depositTx, depositId: dep?.depositId, quotedOutWei: quoted, minOutWei: least },
+    status: o.status ?? status(), depositFrom: o.from ?? '0x0736ebc48d32eecc3126b614528b1d5e59b5770a', fill: o.fill ?? fill, credited: o.credited ?? {},
+    from: TREASURIES.elysium, to: TREASURIES.robinhood,
+  })
+  const good = credit()
+  check('bridge credit: the real 11 December fill passes every check', good.ok && good.wei === 698_536_192_954_973n && good.wei === BigInt(DEC11_FILL.wei), good.ok ? `${good.wei} wei` : good.why)
+  const no = (label: string, r: ReturnType<typeof credit>, final = true) => check(`bridge credit: refused when ${label}`, !r.ok && (!final || Boolean(r.final)), r.ok ? 'credited' : r.why)
+  no('the fill was booked already (the 11 December fill, booked by hand)', credit({ credited: { [DEC11_FILL.fillTx]: { ...DEC11_FILL } } }))
+  no('the request was credited already under another fill', credit({ credited: { ['0x' + '01'.repeat(32)]: { requestId: rid, fillTx: '0x' + '01'.repeat(32) } } }))
+  no('it came from another chain', credit({ status: status({ originChainId: 1 }) }))
+  no('it went to another chain', credit({ status: status({ destinationChainId: 8453 }) }))
+  no('the deposit was sent by someone else', credit({ from: '0x000000000000000000000000000000000000bEEF' }))
+  no('the request is for another deposit', credit({ depositTx: '0x' + '77'.repeat(32) }))
+  no('the fill paid less than Relay guaranteed', credit({ fill: { ...fill, value: least - 1n } }))
+  no('the fill paid more than 5% over the quote', credit({ fill: { ...fill, value: (quoted * 106n) / 100n } }))
+  no('the fill paid another address', credit({ fill: { ...fill, to: '0x000000000000000000000000000000000000dEaD' } }))
+  no('the fill reverted', credit({ fill: { ...fill, ok: false } }))
+  no('the fill carries another deposit id', credit({ fill: { ...fill, input: '0x' + '99'.repeat(32) } }))
+  no('Relay has not filled it yet (asked again later)', credit({ status: status({ status: 'pending' }) }), false)
+  check('bridge credit: Relay\'s "pending" is not final', !credit({ status: status({ status: 'pending' }) }).ok && !(credit({ status: status({ status: 'pending' }) }) as { final?: boolean }).final)
+  no('Relay refunded it', credit({ status: status({ status: 'refund' }) }))
+  no('Relay names two fills', credit({ status: status({ txHashes: [DEC11_FILL.fillTx, '0x' + '02'.repeat(32)] }) }), false)
+
+  // crash safety: what a send written down before its broadcast became
+  check('send outcome: nothing signed is put back', sendOutcome({ hashes: 0, receipts: [], nonceUsed: false, known: false, ageMs: 0 }) === 'failed')
+  check('send outcome: a successful receipt landed', sendOutcome({ hashes: 2, receipts: [null, 'success'], nonceUsed: true, known: true, ageMs: 0 }) === 'landed')
+  check('send outcome: reverted is put back', sendOutcome({ hashes: 1, receipts: ['reverted'], nonceUsed: true, known: true, ageMs: 0 }) === 'failed')
+  check('send outcome: its nonce used by another transaction is put back', sendOutcome({ hashes: 1, receipts: [null], nonceUsed: true, known: false, ageMs: 60_000 }) === 'failed')
+  check('send outcome: known to the node and not mined waits', sendOutcome({ hashes: 1, receipts: [null], nonceUsed: false, known: true, ageMs: 2 * HOUR }) === 'pending')
+  check('send outcome: unknown to the node for over 30 minutes is put back', sendOutcome({ hashes: 1, receipts: [null], nonceUsed: false, known: false, ageMs: 31 * 60_000 }) === 'failed' && sendOutcome({ hashes: 1, receipts: [null], nonceUsed: false, known: false, ageMs: 29 * 60_000 }) === 'pending')
+
+  // the dollar picks' fees, changed from their dollars
+  check('picks change: $0.18 is too little to change', picksChange(0.18, 10_000_000n, 6, 0.25) === 0n)
+  check('picks change: $0.42 changes 420000 raw USDG', picksChange(0.42, 586_709n, 6, 0.25) === 420_000n)
+  check('picks change: never more than the free dollars', picksChange(0.6, 586_709n, 6, 0.25) === 0n)
+
+  // the Relay quote's guaranteed amount
+  const q = (min?: string) => ({
+    steps: [{ id: 'deposit', kind: 'transaction', requestId: rid, items: [{ data: { from: TREASURIES.elysium.address, to: '0x0729e2a4716d9f7dd17858d5d504426d228697f7', data: '0xcd6e13f7', value: '17591537900805720', chainId: 99901 } }] }],
+    details: { sender: TREASURIES.elysium.address, recipient: TREASURIES.robinhood.address, currencyIn: { amount: '17591537900805720', amountUsd: '1.036' }, currencyOut: { amount: '670252691361342', amountUsd: '0.971923', ...(min ? { minimumAmount: min } : {}) } },
+  })
+  const want = { from: TREASURIES.elysium.address, to: TREASURIES.robinhood.address, fromChainId: 99901, value: 17591537900805720n }
+  check('bridge quote: the least Relay guarantees is kept', checkRelayQuote(q('642839356284663'), want).minOutWei === 642_839_356_284_663n)
+  check('bridge quote: no guarantee given is held to 90% of the quote', checkRelayQuote(q(), want).minOutWei === (670_252_691_361_342n * 900n + 999n) / 1000n)
+  let low = ''
+  try { checkRelayQuote(q('500000000000000'), want) } catch (e) { low = (e as Error).message }
+  check('bridge quote: refused when it guarantees under 90% of what it quotes', low !== '', low)
+  check('bridge quote: its status link is the v3 endpoint', checkRelayQuote(q('642839356284663'), want).status.includes('/intents/status/v3?requestId='))
 }
 
 // ---------------------------------------------------------------- admin lockout, on a real server

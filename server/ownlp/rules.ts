@@ -19,6 +19,11 @@
 //   collect    when the fees owed reach $2, or weekly; changed into ETH and handed to the buyback
 //              through propProfit.ts (source 'ownLp').
 //   kill       after 7 days: a 7-day realized net under 0, or under 30% of the backtest, closes it.
+//   entry      an entry's cost (the fee and price impact of its opening swap, against the pool's mid
+//              price) is at most the pool's fee + 0.3%, else no entry; the swap's minimum output holds
+//              it to that when it lands (owners' rule of 12 December 2026).
+//   create     a pool the engine creates starts within 3% of the reference price, else no pool; checked
+//              before sending and again once created (owners' rule of 12 December 2026).
 // Nothing opens live without an owner approving that exact position (ownLpApprove, second key).
 
 export type Venue = 'v3' | 'v4'
@@ -81,7 +86,8 @@ export interface Entry {
   halfTicks: number
   /** Venues for the entry and exit swaps of the non-book coin, besides the pool itself. */
   routes: RouteSpec[]
-  /** An entry swap may cost the pool's own fee plus this much (basis points) against the pool's price. */
+  /** An entry swap may cost the pool's own fee plus this much (basis points) against the pool's price;
+   *  never more than BOOK.maxEntryGapBps (0.3%), the owners' rule. */
   maxEntryGapBps: number
   /** Re-centre (one-sided, no swap) after this long out of range, if the G2 guard passes; k is its margin. */
   recentre: { afterOutH: number; k: number }
@@ -116,9 +122,14 @@ export const BOOK = {
   exitSlackBps: 500,
   /** Days of fees a re-centre may count on at most. */
   horizonDays: 7,
-  /** A new pool's reference price must agree this closely (basis points) with a second source: the
-   *  coin's own recent median price, or another pool of the same pair. A pushed reference is refused. */
-  refCheckBps: 300,
+  /** The owners' entry rule: an entry's cost (the fee and price impact of its opening swap, against the
+   *  pool's mid price) is at most the pool's fee plus this much (basis points), else no entry. An entry's
+   *  own maxEntryGapBps may be tighter, never looser. */
+  maxEntryGapBps: 30,
+  /** The owners' creation rule: a pool the engine creates starts within this far (basis points) of the
+   *  reference price, else no pool. The reference must also agree this closely with a second source
+   *  (the coin's own recent median price, or another pool of the same pair): a pushed one is refused. */
+  createMaxDevBps: 300,
 }
 
 const H = 3_600_000
@@ -379,9 +390,42 @@ export function profitBook(positions: (Marks & { feesToNativeUsd: number; swapCo
 export const entryCostBps = (amountIn: number, out: number, ownOutPerIn: number) =>
   amountIn > 0 && ownOutPerIn > 0 ? Math.max(0, (1 - out / (amountIn * ownOutPerIn)) * 1e4) : Infinity
 
-/** The most an entry swap may cost: what swapping inside the pool itself costs (its fee) plus
- *  maxEntryGapBps for a gap between the pools' prices. Past that it waits for the pools to line up. */
-export const maxEntryCostBps = (e: Entry) => e.pool.fee / 100 + e.maxEntryGapBps
+/** The gap allowance of an entry, in basis points: its own maxEntryGapBps, never past the owners' 0.3%. */
+export const entryGapBps = (e: Entry) => Math.min(BOOK.maxEntryGapBps, Math.max(0, Number(e.maxEntryGapBps) || 0))
+
+/** The most an entry swap may cost: what swapping inside the pool itself costs (its fee) plus the gap
+ *  allowance (at most 0.3%, the owners' rule). Past that there is no entry: it waits for the pools to line up. */
+export const maxEntryCostBps = (e: Entry) => e.pool.fee / 100 + entryGapBps(e)
+
+/** The owners' entry rule on a quote: the opening swap's cost (fee and price impact against the pool's
+ *  mid price, entryCostBps) at most the pool's fee plus 0.3%. */
+export function entryCostOk(e: Entry, costBps: number): { ok: boolean; capBps: number; why?: string } {
+  const capBps = maxEntryCostBps(e)
+  if (costBps <= capBps) return { ok: true, capBps }
+  return { ok: false, capBps, why: `the entry swap would cost ${Number.isFinite(costBps) ? `${(costBps / 100).toFixed(2)}%` : 'everything'} against the pool's price, more than its fee plus ${(entryGapBps(e) / 100).toFixed(2)}% (${(capBps / 100).toFixed(2)}%)` }
+}
+
+/** The least an entry swap may pay out, raw: what keeps its cost within capBps of the pool's mid price
+ *  (ownOutPerIn, raw out per raw in) when it lands. Set as the swap's minimum output, so a swap that would
+ *  land past the owners' cap reverts instead of entering. Never above the quote it was chosen on. */
+export function entryFloorOut(amountIn: bigint, ownOutPerIn: number, capBps: number, quoted: bigint): bigint {
+  if (!(ownOutPerIn > 0) || !(capBps >= 0) || amountIn <= 0n) return 0n
+  const f = Number(amountIn) * ownOutPerIn * (1 - capBps / 1e4)
+  if (!(f > 0) || !Number.isFinite(f)) return 0n
+  // rounded up, so what lands never costs more than the cap; a quote already inside it is the most asked
+  const floor = BigInt(Math.ceil(f))
+  return floor < quoted ? floor : quoted
+}
+
+/** The owners' creation rule: a pool the engine creates starts within 3% (createMaxDevBps) of the
+ *  reference price, else no pool. Prices in the same units (token1 per token0, whole units). */
+export function createPriceOk(startPrice: number, refPrice: number): { ok: boolean; devBps: number; why?: string } {
+  if (!(startPrice > 0) || !(refPrice > 0) || !Number.isFinite(startPrice) || !Number.isFinite(refPrice)) return { ok: false, devBps: Infinity, why: 'no starting or reference price' }
+  const devBps = Math.abs(startPrice / refPrice - 1) * 1e4
+  // 1e-6 bp of slack for floating point: 103 against 100 is 3%, not 3.0000000000000027%
+  if (devBps <= BOOK.createMaxDevBps + 1e-6) return { ok: true, devBps }
+  return { ok: false, devBps, why: `the pool would start ${(devBps / 100).toFixed(2)}% away from the reference price, more than ${(BOOK.createMaxDevBps / 100).toFixed(0)}%` }
+}
 
 /** The most an exit sale may cost against the pool's own price: the entry's cap plus 5%. A real fall
  *  moves every venue together and passes; a venue paying far less than the pool's price is off the

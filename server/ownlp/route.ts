@@ -7,7 +7,7 @@
 import { encodeAbiParameters, encodeFunctionData, encodePacked, toHex, type Address } from 'viem'
 import { ADDR, ETH, erc20Abi, pub, routerAbi } from '../agent/chain.ts'
 import { poolId, quoteExactIn, simulate, swapTx, type PoolKey, type Tx } from '../agent/v4.ts'
-import { entryCostBps, maxEntryCostBps, maxExitCostBps, type Entry, type RouteSpec } from './rules.ts'
+import { entryCostBps, entryCostOk, entryFloorOut, entryGapBps, maxExitCostBps, type Entry, type RouteSpec } from './rules.ts'
 import { exactApprovals, isNative, poolOf, rawPrice, readPool, v3PoolAddress, v3PoolAbi, type Pool } from './venues.ts'
 
 const Q96 = 1n << 96n
@@ -30,6 +30,12 @@ export interface Leg {
   quotedBy: 'v4 quoter' | 'simulated swap' | 'pool curve'
   /** Mid price of the pool, tokenOut per tokenIn in raw units. */
   midRaw: number
+  /** Entry swaps: the least it may pay out and stay within the owners' cap (the pool's fee + 0.3%
+   *  against the position's pool), used as its minimum output when that is higher than the slippage's. */
+  floor?: bigint
+  /** Entry swaps: its cost against the position's pool's mid price and the cap, basis points. */
+  costBps?: number
+  capBps?: number
 }
 
 /** UR V3_SWAP_EXACT_IN: (recipient, amountIn, amountOutMin, path, payerIsUser, uint256[] per-hop limits). */
@@ -107,10 +113,11 @@ export async function quoteLeg(p: Pool, tokenIn: string, amountIn: bigint, from?
 }
 
 /** The venue that pays most for amountIn of tokenIn (the position's own pool and its listed routes), or
- *  why none can be used. For an entry, the best quote may cost at most the pool's own fee plus
- *  maxEntryGapBps against the pool's mid price (the routes' fees, impact and price gap all count). For
- *  an exit (closing, fee coins), at most that plus 5%: past it every venue is off the market and
- *  `offMarket` is set, so the caller keeps the coins rather than give them away. */
+ *  why none can be used. For an entry, the best quote may cost at most the pool's own fee plus its gap
+ *  allowance (at most 0.3%, the owners' rule) against the pool's mid price (the routes' fees, impact and
+ *  price gap all count), and its minimum output keeps it within that when it lands. For an exit
+ *  (closing, fee coins), at most that plus 5%: past it every venue is off the market and `offMarket` is
+ *  set, so the caller keeps the coins rather than give them away. */
 export async function bestLeg(e: Entry, tokenIn: string, amountIn: bigint, o: { from?: Address; forEntry: boolean }): Promise<{ leg?: Leg; why?: string; quotes: Leg[]; offMarket?: boolean }> {
   const pools = await venuesOf(e, true)
   const quotes = (await Promise.all(pools.map((p) => quoteLeg(p, tokenIn, amountIn, o.from)))).filter((q): q is Leg => !!q)
@@ -122,8 +129,11 @@ export async function bestLeg(e: Entry, tokenIn: string, amountIn: bigint, o: { 
   const ownMid = tokenIn.toLowerCase() === e.pool.token0.toLowerCase() ? rawPrice(ownSt.sqrtP) : 1 / rawPrice(ownSt.sqrtP)
   const cost = entryCostBps(Number(leg.amountIn), Number(leg.out), ownMid)
   if (o.forEntry) {
-    const cap = maxEntryCostBps(e)
-    if (!(cost <= cap)) return { why: `the cheapest entry swap (${leg.venue} ${leg.fee / 1e4}%) costs ${(cost / 100).toFixed(2)}% against the pool's price, more than its fee plus ${(e.maxEntryGapBps / 100).toFixed(2)}% (${(cap / 100).toFixed(2)}%): waiting for the pools to line up`, quotes }
+    const ok = entryCostOk(e, cost)
+    if (!ok.ok) return { why: `the cheapest entry swap (${leg.venue} ${leg.fee / 1e4}%) costs ${(cost / 100).toFixed(2)}% against the pool's price, more than its fee plus ${(entryGapBps(e) / 100).toFixed(2)}% (${(ok.capBps / 100).toFixed(2)}%): no entry, waiting for the pools to line up`, quotes }
+    leg.costBps = cost
+    leg.capBps = ok.capBps
+    leg.floor = entryFloorOut(leg.amountIn, ownMid, ok.capBps, leg.out)
   } else {
     const cap = maxExitCostBps(e)
     if (!(cost <= cap)) return { why: `the best sale (${leg.venue} ${leg.fee / 1e4}%) pays ${(cost / 100).toFixed(2)}% under the pool's price, more than ${(cap / 100).toFixed(2)}%: that venue is off the market`, quotes, offMarket: true }
@@ -131,7 +141,12 @@ export async function bestLeg(e: Entry, tokenIn: string, amountIn: bigint, o: { 
   return { leg, quotes }
 }
 
-export const minOut = (leg: Leg, pct = SLIPPAGE_PCT) => (leg.out * BigInt(Math.round((100 - pct) * 100))) / 10_000n
+/** The swap's minimum output: the quote less the slippage allowed, and for an entry never under the
+ *  floor that keeps its cost within the owners' cap. */
+export const minOut = (leg: Leg, pct = SLIPPAGE_PCT) => {
+  const slip = (leg.out * BigInt(Math.round((100 - pct) * 100))) / 10_000n
+  return leg.floor !== undefined && leg.floor > slip ? leg.floor : slip
+}
 
 /** The transactions of one leg: the exact approval to the Universal Router and the swap. */
 export async function legTxs(leg: Leg, from: Address, label: string): Promise<Tx[]> {

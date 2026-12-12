@@ -11,10 +11,13 @@
 // needs in $RATCHET is bought in the same pool (its 3% fee included); the rest is wrapped; both go
 // into a range of about ±30% around the price.
 //
-// Following the price: once the price has been outside the range for PROPAMM_RATCHET_LP_RECENTRE_MIN
-// minutes, the range (by then all one coin) is taken out and put back next to the price on one side:
-// ETH as bids just under the price after a rise, $RATCHET as asks just above it after a fall.
-// Nothing is swapped, so following the price costs gas only and never sells $RATCHET into its pool.
+// Following the price: once the price has left the range for PROPAMM_RATCHET_LP_RECENTRE_MIN minutes,
+// the range (by then all one coin) is taken out and put back next to the price on one side: ETH as bids
+// just under the price after a rise, $RATCHET as asks just above it after a fall. Nothing is swapped, so
+// following the price costs gas only and never sells $RATCHET into its pool. A range already beside the
+// price is left alone; while the price keeps running out of each new range the wait grows (30 min, 2 h,
+// then 6 h, back to 30 min once a range holds the price for 6 h), and there are never more than
+// PROPAMM_RATCHET_LP_RECENTRES_PER_DAY (4) re-centres in 24 hours (ratchetLpRules.ts).
 //
 // Fees: collected every PROPAMM_RATCHET_LP_COLLECT_HOURS (and before every re-centre or close). The
 // $RATCHET part goes straight to the dead address; the ETH part is unwrapped, and within the hour the
@@ -39,6 +42,7 @@ import { findRatchetPool } from '../agent/ratchetPool.ts'
 import { Exec, errText, isLive, pickTicks, settleUnsettled } from '../agent/trader.ts'
 import { approvalTxs, burnTx, collectTx, mintTx, quoteExactIn, slot0, swapTx, type PoolKey, type SimCall, type Tx } from '../agent/v4.ts'
 import { PROP } from './config.ts'
+import { afterRecentre, fmt, freshRun, holdsPrice, recentreDecision, recentresInDay, trackHold, type RecentreRun } from './ratchetLpRules.ts'
 import type { HeldLive } from '../alerts.ts'
 
 const wethAbi = parseAbi(['function deposit() payable', 'function withdraw(uint256)'])
@@ -69,6 +73,10 @@ export interface LpPos {
   side: 'both' | 'eth' | 'ratchet'
   rangeAt: number
   outSince?: number
+  /** Since when the range has neither held the price nor sat where a re-centre would put it. */
+  awaySince?: number
+  /** The last reason a due re-centre was held back by the day's limit, noted once per spell away. */
+  recentreHeld?: string
   depositEth: number
   depositUsd: number
   /** The coins it held once in place (whole units), to judge it against simply holding them. */
@@ -109,6 +117,8 @@ interface Book {
   pending?: { at: number; nextId: string; liquidity: string; pos: LpPos }
   /** Set once what the positions did before the decision log carried them is written there. */
   logged?: boolean
+  /** The run of re-centres (its streak, the last 24 hours' re-centres): the backoff and the day's limit. */
+  recentre?: RecentreRun
 }
 
 /** The opening of 11 December 2026 (NFT 4477865): its buy of $RATCHET, read from the chain. The pool's
@@ -390,6 +400,15 @@ export class RatchetLp {
     const inRange = p.tickLower <= sl.tick && sl.tick < p.tickUpper
     if (inRange) p.outSince = undefined
     else if (p.outSince === undefined) p.outSince = Date.now()
+    // it holds the price while in range, or while already where a re-centre would set it (beside the
+    // price on the side of the coin it holds); a range with nothing in it never does
+    const wouldSet = oneSidedTicks(sl.tick, pool.key.tickSpacing, this.span(), eth >= ratchet * ethPer ? 'eth' : 'ratchet', pool.ratchetIs0)
+    const holds = L > 0n && holdsPrice({ inRange, range: [p.tickLower, p.tickUpper], wouldSet })
+    if (holds) {
+      p.awaySince = undefined
+      p.recentreHeld = undefined
+    } else if (p.awaySince === undefined) p.awaySince = Date.now()
+    this.book.recentre = trackHold(this.run(), holds, Date.now(), PROP.ratchetLpRecentreMin)
     p.last = {
       at: Date.now(), tick: sl.tick, ethUsd: E, ratchetUsd: ethPer * E, eth, ratchet,
       valueUsd: (eth + ratchet * ethPer) * E, owedUsd: (owedEth + owedRatchet * ethPer) * E, owedEth, owedRatchet, inRange,
@@ -397,9 +416,31 @@ export class RatchetLp {
     this.countFees(p)
   }
 
+  /** The run of re-centres (ratchetLpRules.ts), started on first use. */
+  private run(): RecentreRun {
+    return (this.book.recentre ??= freshRun())
+  }
+
+  /** Width of a one-sided range in ticks: the range's whole width, about twice PROPAMM_RATCHET_LP_WIDTH_PCT. */
+  private span() {
+    return Math.ceil(Math.log(1 + PROP.ratchetLpWidthPct / 100) / Math.log(1.0001))
+  }
+
+  private recentreDecision(p: LpPos) {
+    return recentreDecision({ now: Date.now(), awaySince: p.awaySince, run: this.run(), baseMin: PROP.ratchetLpRecentreMin, perDay: PROP.ratchetLpRecentresPerDay })
+  }
+
+  /** A re-centre is due once the range has been away from the price for the run's wait (30 min, 2 h,
+   *  then 6 h), within the day's limit. Held back by the limit, it says so once. */
   private recentreDue(p: LpPos) {
-    if (agent.s.paused || p.outSince === undefined) return false
-    return Date.now() - p.outSince >= PROP.ratchetLpRecentreMin * 60_000
+    if (agent.s.paused || p.awaySince === undefined) return false
+    const d = this.recentreDecision(p)
+    if (d.capped && !p.recentreHeld) {
+      p.recentreHeld = d.why
+      const at = d.at ? ` The next one is possible from ${new Date(d.at).toISOString().slice(0, 16).replace('T', ' ')} UTC.` : ''
+      this.note(p, `Re-centre held back: ${d.why}.${at}`)
+    }
+    return d.due
   }
 
   private collectDue(p: LpPos) {
@@ -491,6 +532,8 @@ export class RatchetLp {
     // from here the coins are the position's, in or beside the range
     this.book.opened = true
     this.book.positions.push(pos)
+    // a new position starts a new run of re-centres; the last 24 hours' count stays
+    this.book.recentre = { ...freshRun(), times: this.run().times }
     if (!s2.ok) {
       pos.gasUsd = this.gasUsd(gasWei)
       this.note(pos, `Buying $RATCHET failed (${s2.error}); the wrapped ETH comes back.`)
@@ -656,7 +699,7 @@ export class RatchetLp {
   /** The price left the range: take it out and set it next to the price on one side, without swapping. */
   private async recentre(p: LpPos) {
     const pool = this.pool!
-    const outMin = Math.round((Date.now() - (p.outSince ?? Date.now())) / 60_000)
+    const outMin = Math.round((Date.now() - (p.awaySince ?? p.outSince ?? Date.now())) / 60_000)
     const ex = new Exec(0n)
     const o = await this.takeOut(p, ex)
     if (!o.ok) return void this.note(p, `Re-centre failed, will retry: ${o.error}`)
@@ -669,8 +712,7 @@ export class RatchetLp {
     const wVal = units(weth, 18)
     const rVal = units(ratchet, pool.decimals) * ethPer
     const hold: 'eth' | 'ratchet' = wVal >= rVal ? 'eth' : 'ratchet'
-    const span = Math.ceil(Math.log(1 + PROP.ratchetLpWidthPct / 100) / Math.log(1.0001))
-    const [tl, tu] = oneSidedTicks(sl.tick, pool.key.tickSpacing, span, hold, pool.ratchetIs0)
+    const [tl, tu] = oneSidedTicks(sl.tick, pool.key.tickSpacing, this.span(), hold, pool.ratchetIs0)
     const placed = await this.place(p, tl, tu, hold === 'eth' ? weth : 0n, hold === 'ratchet' ? ratchet : 0n, hold, ex)
     p.txs.push(...placed.hashes)
     p.gasUsd += this.gasUsd(placed.gasWei)
@@ -680,8 +722,12 @@ export class RatchetLp {
     }
     // the other coin (a small rest) stays beside the range
     p.rebalances++
+    p.awaySince = undefined
+    p.recentreHeld = undefined
+    const run = (this.book.recentre = afterRecentre(this.run(), Date.now()))
+    const nextWait = this.recentreDecision(p).waitMs
     const E = agent.s.ethUsd || 0
-    this.note(p, `The price was out of the range for ${outMin} min. Set it again next to the price, without swapping: ${hold === 'eth' ? `${units(weth, 18).toFixed(4)} ${NET.native} as bids just under` : `${units(ratchet, pool.decimals).toFixed(0)} $RATCHET as asks just over`} $RATCHET's price (${usd(ethPer * E * 1e6)} per million).`, placed.hashes.at(-1))
+    this.note(p, `The price was out of the range for ${outMin} min. Set it again next to the price, without swapping: ${hold === 'eth' ? `${units(weth, 18).toFixed(4)} ${NET.native} as bids just under` : `${units(ratchet, pool.decimals).toFixed(0)} $RATCHET as asks just over`} $RATCHET's price (${usd(ethPer * E * 1e6)} per million). Re-centre ${recentresInDay(run.times, Date.now())} of at most ${PROP.ratchetLpRecentresPerDay} in 24 hours; if the price runs out again, the next waits ${fmt(nextWait)}.`, placed.hashes.at(-1))
     this.logged('rebalance', 'Re-centred $RATCHET market-making', p.log.at(-1)!.text, placed.hashes.at(-1))
   }
 
@@ -876,6 +922,9 @@ export class RatchetLp {
       targetUsd: PROP.ratchetLpUsd,
       widthPct: PROP.ratchetLpWidthPct,
       recentreMin: PROP.ratchetLpRecentreMin,
+      recentresPerDay: PROP.ratchetLpRecentresPerDay,
+      // the re-centre backoff: the run so far, the wait before the next one, the day's count
+      recentre: this.recentreView(p),
       collectHours: PROP.ratchetLpCollectHours,
       startedAt: this.book.startedAt,
       feesUsd: this.book.positions.reduce((s, x) => s + x.feesUsd + (x.status === 'active' ? (x.last?.owedUsd ?? 0) : 0), 0),
@@ -926,6 +975,7 @@ export class RatchetLp {
             tickLower: p.status === 'active' ? p.tickLower : null,
             tickUpper: p.status === 'active' ? p.tickUpper : null,
             outSince: p.outSince ?? null,
+            awaySince: p.status === 'active' ? (p.awaySince ?? null) : null,
             rebalances: p.rebalances,
             tokenId: p.tokenId ?? null,
             exit: p.exit ?? null,
@@ -933,6 +983,21 @@ export class RatchetLp {
             log: p.log.slice(-10).reverse(),
           }
         : null,
+    }
+  }
+
+  private recentreView(p: LpPos | undefined) {
+    const run = this.book.recentre ?? freshRun()
+    const now = Date.now()
+    const d = p && p.status === 'active' ? this.recentreDecision(p) : null
+    return {
+      streak: run.streak,
+      last24h: recentresInDay(run.times, now),
+      perDay: PROP.ratchetLpRecentresPerDay,
+      waitMin: (d?.waitMs ?? 0) / 60_000,
+      nextAt: d && !d.due ? d.at : null,
+      heldSince: run.heldSince ?? null,
+      why: d?.why ?? null,
     }
   }
 

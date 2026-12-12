@@ -24,19 +24,23 @@ export function RatchetLpPanel({ view, now }: { view: RatchetLpView & { chain?: 
   const given = view.toBurnUsd ?? null
   const waitingEth = view.ethFeesWaitingUsd ?? (given === null ? null : Math.max(0, (view.feesEthUsd ?? 0) - given))
   const log = (p.log ?? []).slice(0, 4)
+  // a one-sided range set next to the price waits there: not in range, and nothing to re-centre
+  const beside = active && p.inRange === false && p.awaySince === null
+  const rc = view.recentre
+  const base = view.recentreMin ?? 30
   return (
     <Card
       title={`$RATCHET market making`}
       right={
         <span className="flex items-center gap-2">
           <ChainBadge chain={chain} short />
-          <Tag tone={active ? (p.inRange ? 'up' : 'down') : 'plain'}>{active ? (p.inRange ? 'in range' : 'out of range') : 'closed'}</Tag>
+          <Tag tone={active ? (p.inRange ? 'up' : beside ? 'plain' : 'down') : 'plain'}>{active ? (p.inRange ? 'in range' : beside ? 'beside the price' : 'out of range') : 'closed'}</Tag>
         </span>
       }
       pad={false}
     >
       <p className="px-5 pt-4 text-[13px] leading-relaxed text-muted">
-        The treasury provides both sides of $RATCHET's own launch pool on {getChain(chain).name} ({view.pool?.feePct ?? 3}% fee), in a range of about ±{view.widthPct ?? 30}% around the price, re-centred on one side without selling when the price stays out for {view.recentreMin ?? 30} minutes. Every {view.collectHours ?? 4} hours it collects the fees: the $RATCHET half is burned at once, the ETH half is set aside for the next buyback. It has no stop loss; the owners can close it.{' '}
+        The treasury provides both sides of $RATCHET's own launch pool on {getChain(chain).name} ({view.pool?.feePct ?? 3}% fee), in a range of about ±{view.widthPct ?? 30}% around the price, re-centred on one side without selling once the price leaves it: after {waitText(base)}, then {waitText(base * 4)} and {waitText(base * 12)} while the price keeps running, at most {view.recentresPerDay ?? 4} times in 24 hours. Every {view.collectHours ?? 4} hours it collects the fees: the $RATCHET half is burned at once, the ETH half is set aside for the next buyback. It has no stop loss; the owners can close it.{' '}
         <Link to="/pool/ratchet" className="text-ink underline underline-offset-2">
           Pool page →
         </Link>
@@ -72,7 +76,8 @@ export function RatchetLpPanel({ view, now }: { view: RatchetLpView & { chain?: 
             )
           }
         />
-        <Row k="Gas · re-centred" v={`${fine(p.gasUsd)} · ${p.rebalances ?? 0}×`} />
+        <Row k="Gas · re-centred" v={`${fine(p.gasUsd)} · ${p.rebalances ?? 0}×${rc ? ` (${rc.last24h} of ${rc.perDay} in 24 h)` : ''}`} />
+        {active && rc?.nextAt ? <Row k="Next re-centre" v={`${rc.why ?? 'waiting'} · from ${new Date(rc.nextAt).toISOString().slice(11, 16)} UTC`} /> : null}
       </div>
       {log.length > 0 && (
         <ul className="space-y-1.5 border-t border-line px-5 py-4 text-[12.5px] text-muted">
@@ -91,6 +96,11 @@ export function RatchetLpPanel({ view, now }: { view: RatchetLpView & { chain?: 
       )}
     </Card>
   )
+}
+
+/** A wait in minutes as words: "30 minutes", "2 hours". */
+function waitText(min: number) {
+  return min < 120 ? `${+min.toFixed(1)} minutes` : `${+(min / 60).toFixed(1)} hours`
 }
 
 function Cell({ label, value, sub }: { label: string; value: React.ReactNode; sub: string }) {

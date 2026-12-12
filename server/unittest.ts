@@ -27,13 +27,16 @@ import { checkRelayQuote, TREASURIES } from './agent/relay.ts'
 import { RATCHET_POOL, reviewedPool } from '../src/lib/reviewedPools.ts'
 import { basePrice, priceChange, toCandles } from './pools/candles.ts'
 import { buyAmount, liquidityFor, liquidityInBand, minOutInBand, perUnit, rangeAbove, rangeAround, share1, sqrtAtTick, token1InBand } from '../src/lib/lpMath.ts'
-import { allowed, approvalKey, BOOK, brakeOf, breakdown, entryCostBps, maxEntryCostBps, maxExitCostBps, centredTicks, collectDue, g2, gate, killReason, lpFeePips, net7d, oneSidedTicks, pauseDue, profitBook as ownProfitBook, realVolume, recentreCostOk, recentreDue as ownRecentreDue, reenterOk, sizeFor, stopReason, v4SwapFee, volumeFloorUsd, volumeOk, widthOf, type Approval, type Entry, type Marks, type SizeIn } from './ownlp/rules.ts'
+import { allowed, approvalKey, BOOK, brakeOf, breakdown, createPriceOk, entryCostBps, entryCostOk, entryFloorOut, entryGapBps, maxEntryCostBps, maxExitCostBps, centredTicks, collectDue, g2, gate, killReason, lpFeePips, net7d, oneSidedTicks, pauseDue, profitBook as ownProfitBook, realVolume, recentreCostOk, recentreDue as ownRecentreDue, reenterOk, sizeFor, stopReason, v4SwapFee, volumeFloorUsd, volumeOk, widthOf, type Approval, type Entry, type Marks, type SizeIn } from './ownlp/rules.ts'
 import { DEFAULT_ENTRIES, keepsOtherCoin } from './ownlp/entries.ts'
 import { sqrtPriceX96Of } from './ownlp/venues.ts'
 import { perDay, run as replayRun } from './pools/strategy.ts'
 import { outOfRangeSince } from './pools/fleet.ts'
 import { burnedSince, burnSplit, pickPrincipal, rlpPrincipal, rlpVsHold, toBurnOnChain, yearlyFeeRate } from '../src/lib/figures.ts'
 import { postWebhook, recentAlerts, sendStopAlert, stopAlertBody, stopsOffProblem, STOP_ALERT_TIMEOUT_MS } from './alerts.ts'
+import { minOut, type Leg } from './ownlp/route.ts'
+import { afterRecentre, freshRun, holdsPrice, RECENTRE, recentreDecision, recentresInDay, recentreWaitMs, trackHold, type RecentreRun } from './propamm/ratchetLpRules.ts'
+import { propModeOf, takerModeFor } from './propamm/config.ts'
 
 let passed = 0
 let failed = 0
@@ -280,6 +283,59 @@ check('at the position count limit: nothing', capacityFor({ ...cap, openPosition
   check('taker stop: halts past its loss limit, not at it', lossHalt(-1.51, 1.5) === 'down $1.51 against holding, over the $1.50 limit' && lossHalt(-1.5, 1.5) === null && lossHalt(2, 1.5) === null)
   const tH = 36_000_000
   check('taker stop: alerts once a halt, and a new halt within the hour stays quiet', stopAlertDue({ stopped: true, alerted: false, lastAlertAt: 0 }, tH) && !stopAlertDue({ stopped: true, alerted: true, lastAlertAt: 0 }, tH) && !stopAlertDue({ stopped: true, alerted: false, lastAlertAt: tH - STOP_REALERT_MS + 1 }, tH) && !stopAlertDue({ stopped: false, alerted: false, lastAlertAt: 0 }, tH))
+}
+
+// ---------------------------------------------------------------- $RATCHET market making: re-centre backoff (server/propamm/ratchetLpRules.ts)
+{
+  const M = 60_000
+  const HR = 60 * M
+  const t0 = Date.UTC(2026, 11, 12)
+  check('re-centre: 30 min, then 2 h, then 6 h (and 6 h after that)', recentreWaitMs(0, 30) === 30 * M && recentreWaitMs(1, 30) === 2 * HR && recentreWaitMs(2, 30) === 6 * HR && recentreWaitMs(7, 30) === 6 * HR)
+  const d = (run: RecentreRun, awayMin: number | undefined, now = t0) => recentreDecision({ now, awaySince: awayMin === undefined ? undefined : now - awayMin * M, run, baseMin: 30, perDay: RECENTRE.perDay })
+  check('re-centre: none while the range holds the price', !d(freshRun(), undefined).due)
+  check('re-centre: the first one after 30 min away, not before', !d(freshRun(), 29).due && d(freshRun(), 30).due)
+  const one = afterRecentre(freshRun(), t0 - 3 * HR)
+  check('re-centre: while the price keeps running, the next waits 2 h', !d(one, 119).due && d(one, 120).due && /waits 2 h/.test(d(one, 60).why))
+  const two = afterRecentre(one, t0 - 2 * HR)
+  check('re-centre: and the one after that 6 h', !d(two, 359).due && d(two, 360).due)
+  check('re-centre: a range beside the price where a re-centre would set it holds it; one that would move does not; an empty one never does', holdsPrice({ inRange: false, range: [600, 1_800], wouldSet: [600, 1_800] }) && holdsPrice({ inRange: true, range: [0, 10], wouldSet: [20, 30] }) && !holdsPrice({ inRange: false, range: [600, 1_800], wouldSet: [800, 2_000] }))
+  const held = trackHold(two, true, t0, 30)
+  check('re-centre: a range that holds the price for 6 h resets the wait to 30 min', trackHold(held, true, t0 + 6 * HR - 1, 30).streak === 2 && trackHold(held, true, t0 + 6 * HR, 30).streak === 0)
+  check('re-centre: a break before 6 h starts the count again', trackHold(trackHold(held, false, t0 + 5 * HR, 30), true, t0 + 5 * HR + M, 30).heldSince === t0 + 5 * HR + M && trackHold(held, false, t0 + HR, 30).heldSince === undefined)
+  const four: RecentreRun = { streak: 0, times: [t0 - 20 * HR, t0 - 10 * HR, t0 - 5 * HR, t0 - HR] }
+  const capped = d(four, 600)
+  check('re-centre: never more than 4 in 24 hours, and it says when the next is possible', RECENTRE.perDay === 4 && !capped.due && capped.capped && capped.at === t0 + 4 * HR && /4 re-centres in the last 24 hours/.test(capped.why))
+  check('re-centre: a slot frees once the oldest of the day is 24 hours old', d(four, 600, t0 + 4 * HR).due && recentresInDay(four.times, t0) === 4 && recentresInDay(four.times, t0 + 4 * HR) === 3)
+  check('re-centre: afterRecentre counts it and forgets re-centres older than a day', afterRecentre({ streak: 1, times: [t0 - 25 * HR, t0 - HR] }, t0).times.length === 2 && afterRecentre({ streak: 1, times: [] }, t0).streak === 2)
+  // a week of a price that never stops running out: the old rule re-centred every 30 min
+  let run = freshRun()
+  let away: number | undefined = t0
+  const done: number[] = []
+  for (let t = t0; t < t0 + 7 * 24 * HR; t += M) {
+    if (d(run, away === undefined ? undefined : (t - away) / M, t).due) {
+      run = afterRecentre(run, t)
+      done.push(t)
+      away = t + M // the price runs out of the new range at once
+    }
+  }
+  const worstDay = Math.max(...done.map((t) => done.filter((x) => x <= t && t - x < 24 * HR).length))
+  check('re-centre: a week of a runaway price, at most 4 in any 24 hours (the old rule: 48 a day)', worstDay <= 4 && done.length >= 7 * 3 && done.length <= 7 * 4 + 1, `${done.length} in 7 days, at most ${worstDay} in a day: about $${(worstDay * 0.013).toFixed(3)} of gas a day at $0.013 each`)
+  // a week beside the price with no move: nothing to do
+  let flat = freshRun()
+  for (let t = t0; t < t0 + 7 * 24 * HR; t += 30 * M) flat = trackHold(flat, holdsPrice({ inRange: false, range: [600, 1_800], wouldSet: [600, 1_800] }), t, 30)
+  check('re-centre: a week beside an unmoving price spends nothing', !d(flat, undefined).due && flat.times.length === 0)
+}
+
+// ---------------------------------------------------------------- Robinhood Chain: quoting and the pool arbitrage off unless its own setting turns them on (server/propamm/config.ts)
+{
+  check('Robinhood Chain quoter: off with no setting at all (a lost setting)', propModeOf('robinhood', {}, true) === 'off')
+  check('Robinhood Chain quoter: a shared PROPAMM_MODE=live cannot turn it on', propModeOf('robinhood', { PROPAMM_MODE: 'live' }, true) === 'off' && propModeOf('robinhood', { PROPAMM_MODE: 'shadow' }, true) === 'off')
+  check('Robinhood Chain quoter: only PROPAMM_MODE_ROBINHOOD does (shadow without the agent live)', propModeOf('robinhood', { PROPAMM_MODE_ROBINHOOD: 'live' }, true) === 'live' && propModeOf('robinhood', { PROPAMM_MODE_ROBINHOOD: 'live' }, false) === 'shadow' && propModeOf('robinhood', { PROPAMM_MODE_ROBINHOOD: 'shadow', PROPAMM_MODE: 'off' }, true) === 'shadow')
+  check('Robinhood Chain quoter: a setting it does not know is off', propModeOf('robinhood', { PROPAMM_MODE_ROBINHOOD: 'on' }, true) === 'off' && propModeOf('robinhood', { PROPAMM_MODE_ROBINHOOD: ' ' }, true) === 'off')
+  check('Elysium quoter: live by default, the shared or its own setting still apply', propModeOf('elysium', {}, true) === 'live' && propModeOf('elysium', { PROPAMM_MODE_ROBINHOOD: 'off' }, true) === 'live' && propModeOf('elysium', { PROPAMM_MODE: 'off' }, true) === 'off' && propModeOf('elysium', { PROPAMM_MODE: 'off', PROPAMM_MODE_ELYSIUM: 'shadow' }, true) === 'shadow' && propModeOf('elysium', {}, false) === 'shadow')
+  check('Robinhood Chain pool arbitrage: off with no setting, a shared PROPAMM_TAKER cannot turn it on', takerModeFor('robinhood', {}, true) === 'off' && takerModeFor('robinhood', { PROPAMM_TAKER: 'live' }, true) === 'off' && takerModeFor('robinhood', { PROPAMM_TAKER: 'watch' }, true) === 'off')
+  check('Robinhood Chain pool arbitrage: only PROPAMM_TAKER_ROBINHOOD does, and never without the agent live', takerModeFor('robinhood', { PROPAMM_TAKER_ROBINHOOD: 'watch' }, true) === 'watch' && takerModeFor('robinhood', { PROPAMM_TAKER_ROBINHOOD: 'live' }, true) === 'live' && takerModeFor('robinhood', { PROPAMM_TAKER_ROBINHOOD: 'live' }, false) === 'off')
+  check('Elysium pool arbitrage: live by default, its settings unchanged', takerModeFor('elysium', {}, true) === 'live' && takerModeFor('elysium', { PROPAMM_TAKER_ROBINHOOD: 'off' }, true) === 'live' && takerModeFor('elysium', { PROPAMM_TAKER: 'watch' }, true) === 'watch' && takerModeFor('elysium', {}, false) === 'off')
 }
 
 // ---------------------------------------------------------------- exits
@@ -554,6 +610,25 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
   check('own liquidity: a swap that gives more than the pool price costs nothing', entryCostBps(1e6, 2.1e6, 2) === 0 && entryCostBps(0, 1, 2) === Infinity)
   check('own liquidity: PLTR may pay up to 1.3% to enter (1% pool fee + 0.3%), ANT up to 0.55%', maxEntryCostBps(pltr) === 130 && maxEntryCostBps(ant) === 55)
   check('own liquidity: an exit sale may pay 5% more than an entry (PLTR 6.3%, ANT 5.55%); past it the venue is off the market', maxExitCostBps(pltr) === 630 && maxExitCostBps(ant) === 555 && BOOK.exitSlackBps === 500)
+
+  // the owners' entry rule: an entry's cost (fee + impact of its opening swap against the pool's mid) at most the pool's fee + 0.3%
+  check('entry rule: the allowance over the pool\'s fee is 0.3% at most', BOOK.maxEntryGapBps === 30 && DEFAULT_ENTRIES.every((e) => entryGapBps(e) <= 30 && e.maxEntryGapBps <= 30))
+  check('entry rule: an entry asking for a 1% allowance is held to 0.3%; one asking for less keeps it', entryGapBps({ ...pltr, maxEntryGapBps: 100 }) === 30 && maxEntryCostBps({ ...pltr, maxEntryGapBps: 100 }) === 130 && entryGapBps({ ...pltr, maxEntryGapBps: 10 }) === 10 && entryGapBps({ ...pltr, maxEntryGapBps: -5 }) === 0)
+  check('entry rule: the $RATCHET pools to create may pay at most their 1% fee + 0.3% to enter', DEFAULT_ENTRIES.filter((e) => e.category === 'ratchet').every((e) => maxEntryCostBps(e) === 130))
+  check('entry rule: PLTR enters at 1.30%, not at 1.31%; an unpriced swap never enters', entryCostOk(pltr, 130).ok && !entryCostOk(pltr, 130.01).ok && !entryCostOk(pltr, Infinity).ok && /1\.30%/.test(entryCostOk(pltr, 131).why ?? ''))
+  const quoted = 1_975_000n // 1e6 in at a mid of 2 out per in: a 1.25% cost
+  const floor = entryFloorOut(1_000_000n, 2, 130, quoted)
+  const costAt = (out: bigint) => entryCostBps(1e6, Number(out), 2)
+  check('entry rule: the swap\'s minimum output is where its cost reaches the cap', floor <= quoted && costAt(floor) <= 130 + 1e-9 && costAt(floor) > 129.99 && costAt(floor - 200n) > 130, `${floor}, ${costAt(floor).toFixed(4)} bp`)
+  check('entry rule: the minimum never asks more than the quote', entryFloorOut(1_000_000n, 2, 130, 1_900_000n) === 1_900_000n && entryFloorOut(0n, 2, 130, 5n) === 0n && entryFloorOut(1_000_000n, 0, 130, 5n) === 0n)
+  const leg = (out: bigint, f?: bigint): Leg => ({ venue: 'v3', pool: '0x', fee: 3000, zeroForOne: true, tokenIn: '0x', tokenOut: '0x', amountIn: 1_000_000n, out, quotedBy: 'pool curve', midRaw: 2, floor: f })
+  check('entry rule: a swap landing past the cap reverts where 1% slippage alone would let it in', minOut(leg(quoted, floor)) === floor && minOut(leg(quoted)) === (quoted * 9_900n) / 10_000n && costAt(minOut(leg(quoted))) > 130 && minOut(leg(quoted, 1_000n)) === (quoted * 9_900n) / 10_000n)
+
+  // the owners' creation rule: a pool the engine creates starts within 3% of the reference price
+  check('creation rule: within 3% of the reference starts, past it no pool', BOOK.createMaxDevBps === 300 && createPriceOk(103, 100).ok && createPriceOk(97, 100).ok && !createPriceOk(103.01, 100).ok && !createPriceOk(96.9, 100).ok)
+  check('creation rule: no price or a broken one is no pool', !createPriceOk(0, 100).ok && !createPriceOk(100, 0).ok && !createPriceOk(Number.NaN, 100).ok && !createPriceOk(Infinity, 100).ok)
+  check('creation rule: it says how far, against what', /4\.00% away from the reference price, more than 3%/.test(createPriceOk(104, 100).why ?? '') && Math.abs(createPriceOk(101, 100).devBps - 100) < 1e-9)
+  check('creation rule: a cheap token\'s exact sqrt price starts on its reference', [2e-11, 3_000].every((ref) => createPriceOk(back(sqrtPriceX96Of(ref, 18, 6), 18, 6), ref).devBps < 0.01))
 
   // the protocol fee is not LP income
   check('protocol fee: v4 USDG/PLTR swaps pay 1.099%, LPs keep 0.999%', v4SwapFee(10_000, 1_000) === 10_990 && lpFeePips('v4', 10_990, 0x3e83e8, true) === 9_990 && lpFeePips('v4', 10_990, 0x3e83e8, false) === 9_990)

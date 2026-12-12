@@ -9,7 +9,7 @@ import { agent } from '../agent/agent.ts'
 import { ADDR, ETH, NET, adminPub, chainDef, erc20Abi, permit2Abi, pub, treasury } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
 import { quoteExactIn, simulate, swapTx, type PoolKey, type Tx } from '../agent/v4.ts'
-import { PROP } from './config.ts'
+import { MODE_SETTING, PROP } from './config.ts'
 import { CREATE2_DEPLOYER, NATIVE, deployCalldata, hookAbi, hookInitcode, mineSalt, poolIdOf, poolKey, sqrtPriceX96Of, usdToPriceX96 } from './hook.ts'
 import { findHook, operatorAccount, operatorSource, rememberHook } from './operator.ts'
 import { propose } from '../safe/propose.ts'
@@ -204,7 +204,7 @@ export async function propammAdmin(amm: PropAmm, action: string, a: Args) {
     ]
     const r = await run(txs, send)
     if (r.sent) rememberHook(address, { chain: CONFIG.chain, owner: treasury.address, operator, poolId: poolIdOf(key), salt, deployedAt: Date.now(), txs: (r as { txs: string[] }).txs })
-    return { ...r, hook: address, poolId: poolIdOf(key), owner: treasury.address, operator, next: r.sent ? `fund it with propammFund, then set PROPAMM_MODE=live (optionally PROPAMM_HOOK=${address})` : undefined }
+    return { ...r, hook: address, poolId: poolIdOf(key), owner: treasury.address, operator, next: r.sent ? `fund it with propammFund, then set ${MODE_SETTING}=live (optionally PROPAMM_HOOK=${address})` : undefined }
   }
 
   const hook = await needHook()

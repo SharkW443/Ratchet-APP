@@ -118,10 +118,17 @@ Object.assign(process.env, {
   [`RPC_URL_${CHAIN.toUpperCase()}`]: RPC,
   TREASURY_PRIVATE_KEY: treasuryKey,
   DATA_DIR: dataDir,
+  // the quoter and the pool arbitrage send only while the chain's agent is live
+  AGENT_MODE: 'live',
+  [`AGENT_MODE_${CHAIN.toUpperCase()}`]: 'live',
+  // the chain's own settings: on Robinhood Chain the shared names cannot turn the quoter or the pool
+  // arbitrage on (both are off there unless PROPAMM_MODE_ROBINHOOD / PROPAMM_TAKER_ROBINHOOD say so)
   PROPAMM_MODE: 'live',
+  [`PROPAMM_MODE_${CHAIN.toUpperCase()}`]: 'live',
   PROPAMM_AUTO_DEPLOY: AUTO ? 'true' : 'false',
   PROPAMM_TEST_TRADE_USD: AUTO && !TAKER ? '1' : '0',
   PROPAMM_TAKER: TAKER ? 'live' : 'off',
+  [`PROPAMM_TAKER_${CHAIN.toUpperCase()}`]: TAKER ? 'live' : 'off',
   PROPAMM_HOOK: '',
   PROPAMM_OPERATOR_KEY: '',
 })

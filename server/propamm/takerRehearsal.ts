@@ -1,5 +1,6 @@
-// Pool arbitrage rehearsal on a local fork of Robinhood Chain, as it runs there: it starts in watch
-// (nothing sent), records the trades it would have made, goes live by itself once that record passes,
+// Pool arbitrage rehearsal on a local fork of Robinhood Chain, as it would run there once an owner sets
+// PROPAMM_TAKER_ROBINHOOD=watch (it is off on Robinhood Chain by default): it starts in watch (nothing
+// sent), records the trades it would have made, goes live by itself once that record passes,
 // makes its own small book from the treasury's ETH (leaving the treasury's other dollars alone),
 // trades the 0.05% pool back toward fair after a trader pushes it both ways, and stops trading when
 // an owner switches it back to watch, also across a restart. Nothing here touches mainnet.
@@ -111,6 +112,9 @@ Object.assign(process.env, {
 })
 // a chain's own setting wins over the shared one: none may point at a real wallet here
 for (const k of Object.keys(process.env)) if (/^(TREASURY_|PROPAMM_|AGENT_MODE_|DOLLAR_PICKS).*_ROBINHOOD$/.test(k) && !['AGENT_MODE_ROBINHOOD'].includes(k)) delete process.env[k]
+// on Robinhood Chain the pool arbitrage is off unless its own setting turns it on (the shared
+// PROPAMM_TAKER above is not read there): turn it on to watch, as an owner would
+process.env.PROPAMM_TAKER_ROBINHOOD = 'watch'
 const { ADDR, NET, chainDef, erc20Abi, permit2Abi, pub } = await import('../agent/chain.ts')
 const { swapTx } = await import('../agent/v4.ts')
 const { agent } = await import('../agent/agent.ts')

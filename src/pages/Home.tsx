@@ -284,6 +284,12 @@ export function Home() {
             </div>
           ))}
         </div>
+        <p className="mt-4 text-[14px] leading-relaxed text-muted">
+          Next on the roadmap: Solana, with paper agents on Meteora pools first.{' '}
+          <Link to="/docs?s=roadmap" className="text-ink underline underline-offset-4">
+            Roadmap →
+          </Link>
+        </p>
       </section>
 
       {/* ---- positions ---- */}

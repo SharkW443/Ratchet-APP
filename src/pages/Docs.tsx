@@ -379,6 +379,36 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     ),
   },
   {
+    id: 'roadmap',
+    title: 'Roadmap',
+    body: (
+      <>
+        <P>
+          What comes next, in order. Nothing here is live yet, and each step starts on paper: it runs on real pool data with no money until the numbers hold up, and goes live only with small sizes and the owners’ approval.
+        </P>
+        <List
+          items={[
+            <>
+              <B>Phase 2: the prop AMM hook on Robinhood Chain.</B> The hook is deployed and owned by the 2-of-3 multisig. It starts quoting again when routers can send it flow.
+            </>,
+            <>
+              <B>Solana.</B> A third chain for the agent. First a read-only indexer and paper agents on Meteora DLMM pools: the major pairs, and seasoned memecoin pools that pass strict filters (at least a week old, real volume, deep liquidity, the same safety gates as on the other chains). New launches stay out, since most of them die within two weeks. Live positions follow only if the paper results beat their costs with a 10x lower volume, with small caps and the owners’ approval. Fees earned on Solana go to the ${TOKEN} buyback and burn like the rest.
+            </>,
+            <>
+              <B>A prop AMM on Solana, later.</B> Quoting through a venue that aggregators already route, after a paper test of its prices against real swaps. Major pairs only, never memecoins.
+            </>,
+            <>
+              <B>Holder rewards beyond the burn.</B> Planned, not live. The design will be published before anything ships.
+            </>,
+            <>
+              <B>Borrowing.</B> Later, as described above.
+            </>,
+          ]}
+        />
+      </>
+    ),
+  },
+  {
     id: 'risks',
     title: 'Risks',
     body: (

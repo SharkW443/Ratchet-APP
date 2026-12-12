@@ -17,8 +17,9 @@
 // Nothing is swapped, so following the price costs gas only and never sells $RATCHET into its pool.
 //
 // Fees: collected every PROPAMM_RATCHET_LP_COLLECT_HOURS (and before every re-centre or close). The
-// $RATCHET part goes straight to the dead address; the ETH part is unwrapped and joins the buyback
-// through propProfit.ts, like the other books' profit.
+// $RATCHET part goes straight to the dead address; the ETH part is unwrapped, and within the hour the
+// agent sets that same ETH aside in the buyback vault (propProfit.ts, feeBooks.ts feeWeiToSet): it came
+// in as fees, so it is set aside even out of the gas reserve, down to a hard floor, and only once.
 //
 // No stop-loss: selling $RATCHET into its own pool on a fall would push it further down. An owner
 // takes the position out with ratchetLpClose, a brake: every coin comes back to the treasury.
@@ -26,7 +27,8 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { decodeEventLog, encodeFunctionData, parseAbi, parseEther, toHex, type Address, type Hex } from 'viem'
-import { agent, otherNativeReserved } from '../agent/agent.ts'
+import { addOtherFees, agent, logEvent, otherFeesCounted, otherNativeReserved } from '../agent/agent.ts'
+import { burnTxAfter, collectedUsd, entryCostNow, oldCollect, swapCost } from '../agent/feeBooks.ts'
 import { ADDR, DEAD, NET, erc20Abi, positionManagerAbi, pub, stateViewAbi, treasury } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
 import { amountsFor, feesOwed, liquidityForAmounts, sqrtAtTick, units } from '../agent/math.ts'
@@ -75,6 +77,14 @@ export interface LpPos {
   /** Fees collected so far, in dollars at the time; the ETH part is what goes to the buyback. */
   feesUsd: number
   feesEthUsd: number
+  /** The ETH fees unwrapped into the wallet (wei): what the agent sets aside for the burn. */
+  feesEthWei?: string
+  /** The opening's buy of $RATCHET in its pool: what it cost against the pool's price just before it
+   *  (the 3% fee, the hook's cut and the price it moved). Already inside the result against the ETH put
+   *  in; the comparison with holding charges it apart, since the coins held are those after the buy. */
+  entry?: { wethIn: number; ratchetOut: number; priceBefore: number; costEth: number; costUsd: number; pct: number; tx?: string }
+  /** Every fee burn: the $RATCHET half of the fees, sent to the dead address when collected. */
+  burns?: { t: number; ratchet: number; usd: number; tx?: string }[]
   lastCollect: number
   gasUsd: number
   rebalances: number
@@ -93,7 +103,16 @@ interface Book {
   positions: LpPos[]
   /** A mint sent without a receipt: its NFT is looked for once every send settles. */
   pending?: { at: number; nextId: string; liquidity: string; pos: LpPos }
+  /** Set once what the positions did before the decision log carried them is written there. */
+  logged?: boolean
 }
+
+/** The opening of 11 December 2026 (NFT 4477865): its buy of $RATCHET, read from the chain. The pool's
+ *  price before it comes from the swap just before it in the pool (block 135622306); the treasury got
+ *  1,494,003.37 $RATCHET, the 1,503,021.50 the pool paid out less the 9,018.13 its hook kept. */
+const FIRST_ENTRY = { tx: '0xb1d22db9dd7db6e208f6086e826a9ba307e66469b1336431be58e928771c852f', wethIn: 0.030990791716288567, ratchetOut: 1494003.366127191491644454, priceBefore: 1.98962198024093e-8 }
+/** Its first fee burn (the collect was 0x04273f90…; the burn transfer is this one). */
+const FIRST_BURN = { collect: '0x04273f909858c92b8fc30759b8928ba50ab1992ac1f729fc37348e7d198605bb', burn: '0x43d63a8f293ad72b680cb051708550d74d6f50c4312523eb4dc5cb62cdf55a0f' }
 
 interface Pool { id: Hex; key: PoolKey; ratchet: Address; decimals: number; ratchetIs0: boolean }
 
@@ -185,6 +204,7 @@ export class RatchetLp {
       if (!this.pool) await this.findPool()
       if (!this.pool) return
       if (this.status === 'starting' || this.status === 'off') this.status = 'watching'
+      this.backfill()
       if (this.book.pending) await this.locked(() => this.findPending())
       const p = this.active()
       if (p) {
@@ -243,6 +263,84 @@ export class RatchetLp {
     console.log(`[ratchet lp] ${text}`)
   }
 
+  /** A position's step in the agent's decision log, linked on the site by "$RATCHET market-making" in
+   *  its title. Only the treasury's live books carry it. */
+  private logged(kind: 'enter' | 'buyback' | 'rebalance' | 'exit', title: string, detail: string, tx?: string, t = Date.now()) {
+    if (!this.ownBooks()) return
+    logEvent({ kind, title, detail, tx }, t)
+  }
+
+  /** The agent's books are the treasury's live books (not paper, not another wallet's). */
+  private ownBooks() {
+    return isLive() && !!treasury && agent.s.mode === 'live' && agent.s.wallet === treasury.address.toLowerCase()
+  }
+
+  /** Once: what positions did before these records existed. The opening's buy cost and the first fee
+   *  burn (read from the chain), the ETH fees unwrapped in wei, the collect note's burn transaction, and
+   *  the steps the decision log did not carry yet. */
+  private backfill() {
+    const dead = agent.s.ratchet?.burns ?? []
+    for (const p of this.book.positions) {
+      if (!p.entry && p.txs.includes(FIRST_ENTRY.tx)) {
+        const c = swapCost(FIRST_ENTRY.wethIn, FIRST_ENTRY.ratchetOut, FIRST_ENTRY.priceBefore)
+        const E = p.depositEth > 0 ? p.depositUsd / p.depositEth : agent.s.ethUsd || 0
+        p.entry = { ...FIRST_ENTRY, costEth: c.cost, costUsd: c.cost * E, pct: c.pct }
+      }
+      if (p.feesEthWei === undefined) p.feesEthWei = p.feesEthUsd > 0 ? parseEther(p.feesEth.toFixed(18)).toString() : '0'
+      p.burns ??= []
+      // a collect before these records wrote one note and no burn: one burn for each such note. Its
+      // burn transfer was sent right after the collect (the step after it: burn, then unwrap), so it is
+      // the transaction after the note's collect in txs. Rewritten once, so it is never read again.
+      for (const l of p.log) {
+        const m = oldCollect(l.text)
+        if (!m) continue
+        const burnTx = l.tx === FIRST_BURN.collect ? FIRST_BURN.burn : burnTxAfter(l.tx, p.txs, m.ratchet)
+        if (m.ratchet > 0 && !p.burns.some((b) => b.tx !== undefined && b.tx === burnTx)) p.burns.push({ t: l.t, ratchet: m.ratchet, usd: Math.max(0, m.totalUsd - m.ethUsd), tx: burnTx })
+        if (burnTx) l.tx = burnTx
+        l.text = l.text.replace(' joins the buyback.', ' is set aside for the burn.')
+      }
+      p.burns.sort((a, b) => a.t - b.t)
+      // the exact $RATCHET of each burn, once the agent has read the token's transfers to the burn
+      // address (the notes round it to a whole $RATCHET)
+      for (const b of p.burns) {
+        const d = b.tx ? dead.find((x) => x.tx.toLowerCase() === b.tx!.toLowerCase()) : undefined
+        if (d && d.amount !== b.ratchet && Math.abs(d.amount - b.ratchet) < 1) b.ratchet = d.amount
+      }
+    }
+    if (this.book.logged || !this.ownBooks()) return
+    this.book.logged = true
+    const before = agent.s.events.length
+    for (const p of this.book.positions) {
+      for (const l of p.log) {
+        const m = /^Collected (\$[\d.,]+) of fees: burned ([\d,]+) \$RATCHET/.exec(l.text)
+        if (l.text.startsWith('Opened with')) this.logged('enter', `Opened $RATCHET market-making with ${usd(p.depositUsd)}`, l.text, l.tx, l.t)
+        else if (m) this.logged('buyback', `$RATCHET market-making: collected ${m[1]} of fees, burned ${Number(m[2].replace(/,/g, '')).toLocaleString('en-US')} $RATCHET`, l.text, l.tx, l.t)
+        else if (l.text.startsWith('The price was out of the range')) this.logged('rebalance', 'Re-centred $RATCHET market-making', l.text, l.tx, l.t)
+        else if (p.status === 'closed' && l.text.includes('Back in the treasury')) this.logged('exit', 'Closed $RATCHET market-making', l.text, l.tx, l.t)
+      }
+    }
+    if (agent.s.events.length > before) console.log(`[ratchet lp] wrote ${agent.s.events.length - before} earlier steps in the decision log`)
+  }
+
+  /** The position's fees in the agent's hourly fee totals (the site's 24-hour and all-time fees and its
+   *  chart), each dollar once. The first time, what it collected goes in the hour it was collected. */
+  private countFees(p: LpPos) {
+    if (!this.ownBooks()) return
+    const key = `ratchetLp:${this.book.startedAt}:${p.id}`
+    if (!otherFeesCounted(key)) {
+      // the first time, each collect so far in the hour it was collected
+      let sum = 0
+      for (const l of [...p.log].sort((a, b) => a.t - b.t)) {
+        const x = collectedUsd(l.text)
+        if (x === null) continue
+        sum += x
+        addOtherFees(key, Math.min(sum, p.feesUsd), l.t)
+      }
+      addOtherFees(key, p.feesUsd, p.lastCollect)
+    }
+    addOtherFees(key, p.feesUsd + (p.last?.owedUsd ?? 0))
+  }
+
   private gasUsd(wei: bigint) {
     return (Number(wei) / 1e18) * (agent.s.ethUsd || 0)
   }
@@ -285,6 +383,7 @@ export class RatchetLp {
       at: Date.now(), tick: sl.tick, ethUsd: E, ratchetUsd: ethPer * E, eth, ratchet,
       valueUsd: (eth + ratchet * ethPer) * E, owedUsd: (owedEth + owedRatchet * ethPer) * E, owedEth, owedRatchet, inRange,
     }
+    this.countFees(p)
   }
 
   private recentreDue(p: LpPos) {
@@ -355,12 +454,15 @@ export class RatchetLp {
     const q = await quoteExactIn(pool.key, buyZeroForOne, buyEth)
     const r0 = await bal(pool.ratchet, me)
     const w1 = await bal(ADDR.weth, me)
+    // the pool's price right before the buy, for what the buy cost against it
+    const before = this.ethPer((await slot0(pool.id)).sqrtP)
     const approvals = [...(await approvalTxs(ADDR.weth, me)), ...(await approvalTxs(pool.ratchet, me))]
     const s2 = await ex.step([...approvals, { ...swapTx(pool.key, buyZeroForOne, buyEth, slip(q, 2)), label: `buy ${usd((Number(buyEth) / 1e18) * E)} of $RATCHET in its pool` }])
     hashes.push(...s2.hashes)
     gasWei += s2.gasWei
     const bought = s2.ok ? pos0((await bal(pool.ratchet, me)) - r0) : 0n
-    const weth = s2.ok ? pos0(wrapped - pos0(w1 - (await bal(ADDR.weth, me)))) : wrapped
+    const paid = s2.ok ? pos0(w1 - (await bal(ADDR.weth, me))) : 0n
+    const weth = s2.ok ? pos0(wrapped - paid) : wrapped
     const t = Date.now()
     const pos: LpPos = {
       id: `r${++this.book.seq}`, status: 'active', openedAt: t,
@@ -368,8 +470,12 @@ export class RatchetLp {
       depositEth: ethF, depositUsd: inUsd,
       hold: { eth: units(weth, 18), ratchet: units(bought, pool.decimals) },
       spareWeth: weth.toString(), spareRatchet: bought.toString(),
-      feesEth: 0, feesRatchet: 0, feesUsd: 0, feesEthUsd: 0, lastCollect: t, gasUsd: 0, rebalances: 0,
-      txs: hashes, log: [],
+      feesEth: 0, feesRatchet: 0, feesUsd: 0, feesEthUsd: 0, feesEthWei: '0', lastCollect: t, gasUsd: 0, rebalances: 0,
+      burns: [], txs: hashes, log: [],
+    }
+    if (s2.ok && paid > 0n) {
+      const c = swapCost(units(paid, 18), units(bought, pool.decimals), before)
+      pos.entry = { wethIn: units(paid, 18), ratchetOut: units(bought, pool.decimals), priceBefore: before, costEth: c.cost, costUsd: c.cost * E, pct: c.pct, tx: s2.hashes.at(-1) }
     }
     // from here the coins are the position's, in or beside the range
     this.book.opened = true
@@ -390,7 +496,9 @@ export class RatchetLp {
       return this.close(pos, 'Opening failed half way.', ex)
     }
     this.reason = ''
-    this.note(pos, `Opened with ${usd(inUsd)} of the treasury's ${NET.native}: ${usd(units(bought, pool.decimals) * ethPer * E)} became $RATCHET in its own pool, both in a range from ${usd(this.ethPer(sqrtAtTick(pool.ratchetIs0 ? tl : tu)) * E * 1e6)} to ${usd(this.ethPer(sqrtAtTick(pool.ratchetIs0 ? tu : tl)) * E * 1e6)} per million $RATCHET.`, hashes.at(-1) ?? placed.hashes.at(-1))
+    const buyCost = pos.entry ? ` The buy cost ${usd(pos.entry.costUsd)} (${pos.entry.pct.toFixed(2)}%) against the pool's price: its ${pool.key.fee / 1e4}% fee, the hook's cut and the price it moved.` : ''
+    this.note(pos, `Opened with ${usd(inUsd)} of the treasury's ${NET.native}: ${usd(units(bought, pool.decimals) * ethPer * E)} became $RATCHET in its own pool, both in a range from ${usd(this.ethPer(sqrtAtTick(pool.ratchetIs0 ? tl : tu)) * E * 1e6)} to ${usd(this.ethPer(sqrtAtTick(pool.ratchetIs0 ? tu : tl)) * E * 1e6)} per million $RATCHET.${buyCost}`, hashes.at(-1) ?? placed.hashes.at(-1))
+    this.logged('enter', `Opened $RATCHET market-making with ${usd(inUsd)}`, pos.log.at(-1)!.text, pos.log.at(-1)!.tx)
   }
 
   /** Put coins the position holds (raw) into [tl, tu]. What the mint does not take stays as its spare. */
@@ -475,6 +583,7 @@ export class RatchetLp {
     if (fw > 0n) txs.push({ to: ADDR.weth, value: 0n, data: encodeFunctionData({ abi: wethAbi, functionName: 'withdraw', args: [fw] }), label: `unwrap ${units(fw, 18).toFixed(6)} ${NET.native} of fees` })
     let burned = 0
     let ethUsd = 0
+    let burnTx: string | undefined
     if (txs.length) {
       const b = await ex.step(txs)
       p.txs.push(...b.hashes)
@@ -487,13 +596,27 @@ export class RatchetLp {
       } else {
         burned = units(fr, pool.decimals)
         ethUsd = units(fw, 18) * E
+        // the ETH came into the wallet as fees: the agent sets this much aside for the burn
+        p.feesEthWei = (BigInt(p.feesEthWei ?? '0') + fw).toString()
+        // the burn transfer goes first in the step: its hash proves the burn
+        if (fr > 0n) burnTx = b.hashes[0]
       }
+    }
+    const t = Date.now()
+    if (burned > 0) {
+      p.burns ??= []
+      p.burns.push({ t, ratchet: burned, usd: burned * ethPer * E, tx: burnTx })
+      if (p.burns.length > 200) p.burns.splice(0, p.burns.length - 200)
     }
     p.feesEth += units(fw, 18)
     p.feesRatchet += units(fr, pool.decimals)
     p.feesUsd += units(fw, 18) * E + units(fr, pool.decimals) * ethPer * E
     p.feesEthUsd += ethUsd
-    if (fw > 0n || fr > 0n) this.note(p, `Collected ${usd(units(fw, 18) * E + units(fr, pool.decimals) * ethPer * E)} of fees: burned ${burned.toFixed(0)} $RATCHET, and ${usd(ethUsd)} of ${NET.native} joins the buyback.`, c.hashes.at(-1))
+    if (fw > 0n || fr > 0n) {
+      const total = usd(units(fw, 18) * E + units(fr, pool.decimals) * ethPer * E)
+      this.note(p, `Collected ${total} of fees: burned ${burned.toFixed(0)} $RATCHET, and ${usd(ethUsd)} of ${NET.native}, unwrapped, is set aside for the burn within the hour.`, burnTx ?? c.hashes.at(-1))
+      if (burned > 0 || ethUsd > 0) this.logged('buyback', `$RATCHET market-making: collected ${total} of fees, burned ${Math.round(burned).toLocaleString('en-US')} $RATCHET`, p.log.at(-1)!.text, burnTx ?? c.hashes.at(-1), t)
+    }
     return true
   }
 
@@ -548,6 +671,7 @@ export class RatchetLp {
     p.rebalances++
     const E = agent.s.ethUsd || 0
     this.note(p, `The price was out of the range for ${outMin} min. Set it again next to the price, without swapping: ${hold === 'eth' ? `${units(weth, 18).toFixed(4)} ${NET.native} as bids just under` : `${units(ratchet, pool.decimals).toFixed(0)} $RATCHET as asks just over`} $RATCHET's price (${usd(ethPer * E * 1e6)} per million).`, placed.hashes.at(-1))
+    this.logged('rebalance', 'Re-centred $RATCHET market-making', p.log.at(-1)!.text, placed.hashes.at(-1))
   }
 
   /** Take the position out: every coin back to the treasury, the ETH unwrapped; $RATCHET stays there. */
@@ -573,6 +697,7 @@ export class RatchetLp {
     p.closeAsked = undefined
     p.exit = { eth: units(weth, 18), ratchet: units(ratchet, pool.decimals), usd: (units(weth, 18) + units(ratchet, pool.decimals) * ethPer) * E }
     this.note(p, `${why} Back in the treasury: ${p.exit.eth.toFixed(5)} ${NET.native} and ${p.exit.ratchet.toFixed(0)} $RATCHET, ${usd(p.exit.usd)} in all, of ${usd(p.depositUsd)} put in; fees earned ${usd(p.feesUsd)}.`, p.txs.at(-1))
+    this.logged('exit', `Closed $RATCHET market-making: ${usd(p.exit.usd)} back`, p.log.at(-1)!.text, p.txs.at(-1))
   }
 
   /** A mint sent without a receipt: once every send has settled, look for its NFT. */
@@ -640,10 +765,15 @@ export class RatchetLp {
     return p?.tokenId ? [p.tokenId] : []
   }
 
+  /** The open position, or the one whose mint was sent without a receipt yet. */
+  private current() {
+    return this.active() ?? this.book.pending?.pos
+  }
+
   /** Raw coins of `token` this position keeps in the wallet beside its range (spare WETH and $RATCHET):
-   *  another book must not spend them. */
+   *  another book must not spend them. While a mint waits for its receipt, the coins it was given. */
   reservedOf(token: string): bigint {
-    const p = this.active()
+    const p = this.current()
     if (!p) return 0n
     const t = token.toLowerCase()
     if (t === ADDR.weth.toLowerCase()) return BigInt(p.spareWeth)
@@ -656,21 +786,56 @@ export class RatchetLp {
     return (p.last?.valueUsd ?? p.depositUsd) + (p.last?.owedUsd ?? 0)
   }
 
-  /** What the treasury's value must add for this position: the range, its fees owed and its spare
-   *  $RATCHET. Its spare WETH sits in the wallet and is counted there already. */
+  /** What the treasury's value must add for this position: the range and its spare $RATCHET. Its spare
+   *  WETH sits in the wallet and is counted there already; its fees owed go to the burn, not to the
+   *  treasury. While a mint waits for its receipt, the position at its last mark. A closed position's
+   *  $RATCHET is in the wallet, where the worker counts it. */
   treasuryUsd() {
-    const p = this.active()
+    const p = this.current()
     if (!p) return 0
     const spareW = units(BigInt(p.spareWeth), 18) * (p.last?.ethUsd ?? agent.s.ethUsd ?? 0)
-    return Math.max(0, this.worth(p) - spareW)
+    return Math.max(0, this.worth(p) - (p.last?.owedUsd ?? 0) - spareW)
   }
 
-  /** For the burn (propProfit.ts): the ETH fees collected and unwrapped. The $RATCHET fees are burned
-   *  directly and are not counted here. */
+  /** The $RATCHET price in dollars at the last mark, for the worker's count of the treasury's $RATCHET. */
+  ratchetUsd() {
+    const p = this.current() ?? this.book.positions.at(-1)
+    return p?.last?.ratchetUsd ?? 0
+  }
+
+  /** For the burn (propProfit.ts): the ETH fees collected and unwrapped, in dollars when collected and
+   *  in wei (the agent sets that very ETH aside). The $RATCHET fees are burned directly and are not
+   *  counted here. */
   profitBook() {
     if (!this.enabled || !this.book.positions.length) return null
     const eth = this.book.positions.reduce((s, p) => s + p.feesEthUsd, 0)
-    return { startedAt: this.book.startedAt, realizedUsd: eth, vsHoldUsd: eth }
+    const wei = this.book.positions.reduce((s, p) => s + BigInt(p.feesEthWei ?? (p.feesEthUsd > 0 ? parseEther(p.feesEth.toFixed(18)).toString() : '0')), 0n)
+    return { startedAt: this.book.startedAt, realizedUsd: eth, vsHoldUsd: eth, feeWei: wei }
+  }
+
+  /** Every position the book held: how many, how many closed ahead (fees in), and the principal's gain
+   *  or loss after gas, fees aside. */
+  private bookTotals() {
+    let principalUsd = 0
+    let active = 0
+    let closed = 0
+    let closedAhead = 0
+    for (const x of this.book.positions) {
+      const owed = x.status === 'active' ? (x.last?.owedUsd ?? 0) : 0
+      const principal = this.worth(x) - owed - x.depositUsd - x.gasUsd
+      principalUsd += principal
+      if (x.status === 'active') active++
+      else {
+        closed++
+        if (principal + x.feesUsd > 0) closedAhead++
+      }
+    }
+    return { opened: this.book.positions.length, active, closed, closedAhead, principalUsd }
+  }
+
+  /** Every fee burn of every position, newest first. */
+  burns() {
+    return this.book.positions.flatMap((p) => p.burns ?? []).sort((a, b) => b.t - a.t)
   }
 
   view() {
@@ -680,10 +845,15 @@ export class RatchetLp {
     const E = agent.s.ethUsd || 0
     const perM = (tick: number) => (pool ? this.ethPer(sqrtAtTick(tick)) * E * 1e6 : 0)
     const holdUsd = p?.last ? (p.hold.eth + p.hold.ratchet * (p.last.ratchetUsd / (p.last.ethUsd || 1))) * p.last.ethUsd : null
+    // the opening's buy cost is the $RATCHET it did not get (feeBooks.ts entryCostNow): valued, like the
+    // coins held, at today's $RATCHET price
+    const entryCost = p?.entry && p.last ? entryCostNow(p.entry, p.last.ratchetUsd) : (p?.entry?.costUsd ?? 0)
     return {
       status: this.status,
       reason: this.reason,
       error: this.error,
+      pendingSince: this.book.pending?.at ?? null,
+      burns: this.burns().slice(0, 50).map((b) => ({ ...b, tx: b.tx ?? null })),
       pool: pool ? { id: pool.id, feePct: pool.key.fee / 1e4, hook: pool.key.hooks } : null,
       targetUsd: PROP.ratchetLpUsd,
       widthPct: PROP.ratchetLpWidthPct,
@@ -693,6 +863,8 @@ export class RatchetLp {
       feesUsd: this.book.positions.reduce((s, x) => s + x.feesUsd + (x.status === 'active' ? (x.last?.owedUsd ?? 0) : 0), 0),
       burnedRatchet: this.book.positions.reduce((s, x) => s + x.feesRatchet, 0),
       feesEthUsd: this.book.positions.reduce((s, x) => s + x.feesEthUsd, 0),
+      // every position, open and closed (only the latest is sent in full): the site's totals read these
+      book: this.bookTotals(),
       position: p
         ? {
             id: p.id,
@@ -707,11 +879,26 @@ export class RatchetLp {
             eth: p.last?.eth ?? null,
             ratchet: p.last?.ratchet ?? null,
             owedUsd: p.status === 'active' ? (p.last?.owedUsd ?? 0) : 0,
+            // its $RATCHET half, burned straight at the collect (it never reaches the buyback vault)
+            owedRatchetUsd: p.status === 'active' ? (p.last?.owedRatchet ?? 0) * (p.last?.ratchetUsd ?? 0) : 0,
             feesUsd: p.feesUsd + (p.status === 'active' ? (p.last?.owedUsd ?? 0) : 0),
             burnedRatchet: p.feesRatchet,
             gasUsd: p.gasUsd,
+            // the opening's buy of $RATCHET against the pool's price: inside pnlUsd already (the ETH
+            // put in is counted before the buy), and charged in vsHoldUsd
+            entryCostUsd: p.entry?.costUsd ?? null,
+            entryCostEth: p.entry?.costEth ?? null,
+            entryCostPct: p.entry?.pct ?? null,
+            // the same cost as the $RATCHET it did not get, at today's price: what vsHoldUsd charges
+            entryCostNowUsd: p.entry ? entryCost : null,
+            entryTx: p.entry?.tx ?? null,
             pnlUsd: this.worth(p) - p.depositUsd - p.gasUsd,
-            vsHoldUsd: p.status === 'active' && holdUsd !== null ? this.worth(p) - holdUsd - p.gasUsd : null,
+            holdUsd,
+            vsHoldUsd: p.status === 'active' && holdUsd !== null ? this.worth(p) - holdUsd - p.gasUsd - entryCost : null,
+            spareEth: units(BigInt(p.spareWeth), 18),
+            spareRatchet: units(BigInt(p.spareRatchet), this.pool?.decimals ?? 18),
+            feesEthUsd: p.feesEthUsd,
+            burns: (p.burns ?? []).slice(-20).reverse().map((b) => ({ ...b, tx: b.tx ?? null })),
             inRange: p.status === 'active' ? (p.last?.inRange ?? null) : null,
             ratchetUsd: p.last?.ratchetUsd ?? null,
             loPerM: p.status === 'active' ? Math.min(perM(p.tickLower), perM(p.tickUpper)) : null,

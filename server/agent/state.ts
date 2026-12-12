@@ -111,8 +111,19 @@ export interface PosRec {
   collectedEth: number
   /** Fee tokens collected but not yet sold (raw). */
   feeTokens: string
-  /** Principal tokens outside the LP (rounding left from the buy, dust from fills), sold at exit. */
+  /** Principal tokens outside the LP (rounding left from the buy, dust from fills, what a mint did not
+   *  take), the position's: counted in its value, put back in at the next re-centre, sold at exit. */
   spareTokens: string
+  /** Native coin (wei) a mint handed back (SWEEP): the position's, kept in the wallet beside its range,
+   *  counted in its value and put back in at the next re-centre. Live only; absent before it existed. */
+  spareEth?: string
+  /** The coins it held once in place at the opening (whole units): the base for the comparison with
+   *  holding, valued at today's prices. Absent on positions opened before it existed. */
+  hold?: { tokens: number; eth: number }
+  /** A live position opened before spareEth existed: the native coin its re-centre mints handed back
+   *  went to the free balance. The agent measures it on the chain once (agent.ts recoverRefunds) from
+   *  the mints among txs[0, upTo) and adds it to spareEth; `wei` is what it found. */
+  oldRefunds?: { upTo: number; wei?: string; triedAt?: number }
   pendingUsd: number
   feesUsd: number
   scoreAtEntry: number
@@ -143,6 +154,9 @@ export interface PickPlan {
   edgePct: number
 }
 
+/** $RATCHET sent to the burn address (or to the zero address), read from the token's Transfer logs. */
+export interface DeadTransfer { t: number; block: string; from: string; amount: number; tx: string; log?: number }
+
 export interface BuybackRec { id: string; t: number; eth: number; usd: number; ratchet: number; price: number; positions: number; tx: string; paper: boolean }
 export interface EventRec { id: string; t: number; kind: 'enter' | 'create' | 'launch' | 'fill' | 'rebalance' | 'exit' | 'buyback' | 'reject'; title: string; detail: string; tokenId?: string; positionId?: string; tx?: string }
 
@@ -168,14 +182,18 @@ export interface AgentState {
   /** Fee ETH (wei) waiting for a RATCHET buyback. */
   feeEth: string
   /** What each prop AMM book has given the buyback vault so far (server/agent/propProfit.ts). */
-  propGiven?: Partial<Record<'quoter' | 'taker' | 'picks' | 'ratchetLp' | 'ownLp', { startedAt: number; usd: number }>>
+  propGiven?: Partial<Record<'quoter' | 'taker' | 'picks' | 'ratchetLp' | 'ownLp', { startedAt: number; usd: number; wei?: string }>>
   /** When each prop AMM book was last checked for profit to move into the vault, ms. */
   lastPropBook?: Partial<Record<'quoter' | 'taker' | 'picks' | 'ratchetLp' | 'ownLp', number>>
+  /** Fees of the other books' positions ($RATCHET market making, dollar picks) already counted in
+   *  feeHours, in dollars, by book and position ("ratchetLp:r1"). Kept here, with the hours, so a restart
+   *  never counts them twice. */
+  otherFees?: Record<string, number>
   startUsd: number
   paused: boolean
   lastCollect: number
   lastBuyback: number
-  ratchet?: { address: string; poolId?: Hex; c0: string; c1: string; fee: number; tickSpacing: number; hooks: string; decimals: number; supply: number; burned: number; price: number; history: { t: number; p: number; burned: number }[] }
+  ratchet?: { address: string; poolId?: Hex; c0: string; c1: string; fee: number; tickSpacing: number; hooks: string; decimals: number; supply: number; burned: number; price: number; history: { t: number; p: number; burned: number }[]; burns?: DeadTransfer[]; burnsFrom?: string; burnsDone?: boolean }
   /** Tokens a sale could not sell (an exit, or the sell-back after a failed entry), by pool id.
    *  Every tick retries the ones that are due, waiting longer after each failure. */
   leftovers?: Record<string, Leftover>
@@ -230,6 +248,23 @@ function migrate(s: AgentState & { bellows?: AgentState['ratchet'] }): AgentStat
     const old = b as BuybackRec & { bellows?: number }
     if (old.bellows !== undefined && old.ratchet === undefined) old.ratchet = old.bellows
     delete old.bellows
+    // the buyback of 11 December 18:34 UTC spent fees bridged from the HYPE/KNTQ position and the SPY/USDG
+    // dollar pick's fees; it was booked before the count covered other chains and other books
+    if (b.tx === '0xbd641cbaa8aa24ddd7214ee6a1833faf82babe965e6aa9e56a1b9f8acabe6d2f' && b.positions === 0) b.positions = 2
+  }
+  for (const pos of Object.values(s.positions ?? {})) {
+    // the HYPE/KNTQ pick on Elysium opened before its opening coins were written down: its buy (this
+    // transaction) paid 0.176611341955898 HYPE for 58.264842566289860 KNTQ, the rest of what it put in
+    // went into the range
+    if (!pos.hold && pos.txs?.[0] === '0x7df22d320ae1024adf26d0716a6a0ffefec7dbee5742acdb82fda34a545b0778')
+      pos.hold = { tokens: 58.26484256628986, eth: pos.depositedEth - 0.17661134195589817 }
+    // a live range opened before the native coin a mint hands back stayed the position's: its re-centre
+    // mints so far handed some back into the free balance (HYPE/KNTQ: 0.0409 HYPE over 9 re-centres).
+    // The agent measures it on the chain once and gives it back to the position.
+    if (pos.spareEth === undefined && pos.status === 'active' && !pos.paper && pos.strategy === 'range') {
+      pos.spareEth = '0'
+      if (pos.rebalances > 0) pos.oldRefunds = { upTo: pos.txs.length }
+    }
   }
   return s
 }

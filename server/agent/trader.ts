@@ -22,7 +22,18 @@ export const liveBlocked = () => liveBlock || null
 export const isLive = () => CONFIG.live && Boolean(wallet && treasury) && !liveBlock
 export const keyOf = (token: Address, fee: number, tickSpacing: number): PoolKey => ({ currency0: ETH, currency1: token, fee, tickSpacing, hooks: ETH })
 
-export interface StepResult { ok: boolean; error?: string; calls: SimCall[]; reads: SimCall[]; hashes: string[]; gasWei: bigint; unsettled?: boolean }
+export interface StepResult {
+  ok: boolean
+  error?: string
+  calls: SimCall[]
+  reads: SimCall[]
+  hashes: string[]
+  gasWei: bigint
+  unsettled?: boolean
+  /** Live: each sent transaction's block and gas (wei), in the order sent. */
+  blocks?: bigint[]
+  gasEach?: bigint[]
+}
 
 /** A live transaction that was sent but whose receipt did not come within the wait. */
 export interface Unsettled { hash: string; label: string; nonce: number; at: number }
@@ -94,6 +105,8 @@ export class Exec {
     }
     const hashes: string[] = []
     const calls: SimCall[] = []
+    const blocks: bigint[] = []
+    const gasEach: bigint[] = []
     let gasWei = 0n
     const wait = await settleUnsettled()
     if (wait) return { ok: false, error: wait, calls, reads: [], hashes, gasWei }
@@ -112,11 +125,13 @@ export class Exec {
       }
       sentNonce.delete(hash)
       gasWei += rc.gasUsed * rc.effectiveGasPrice
+      blocks.push(rc.blockNumber)
+      gasEach.push(rc.gasUsed * rc.effectiveGasPrice)
       calls.push({ status: rc.status === 'success', returnData: '0x', logs: rc.logs.map((l) => ({ address: l.address, topics: l.topics as Hex[], data: l.data })), gasUsed: rc.gasUsed })
-      if (rc.status !== 'success') return { ok: false, error: `${t.label} reverted on chain (${hash})`, calls, reads: [], hashes, gasWei }
+      if (rc.status !== 'success') return { ok: false, error: `${t.label} reverted on chain (${hash})`, calls, reads: [], hashes, gasWei, blocks, gasEach }
     }
     const r = reads.length ? await simulate(this.from, reads) : []
-    return { ok: true, calls, reads: r, hashes, gasWei }
+    return { ok: true, calls, reads: r, hashes, gasWei, blocks, gasEach }
   }
 }
 
@@ -135,7 +150,8 @@ export const transientError = (e: unknown) => !/revert|insufficient funds|exceed
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-async function retried<T>(f: () => Promise<T>, tries = 4): Promise<T> {
+/** A read asked again when the node drops it (a busy public node), up to `tries` times. */
+export async function retried<T>(f: () => Promise<T>, tries = 4): Promise<T> {
   for (let i = 0; ; i++) {
     try {
       return await f()
@@ -201,11 +217,35 @@ async function feeGrowthLast(poolId: Hex, n: { tokenId?: string; tickLower: numb
   return [r[1], r[2]] as const
 }
 
+/** A mint's fee growth inside its range, read right after it (asked again when the node drops the
+ *  request). If it still cannot be read the NFT is kept with it unknown ('') and read the next time its
+ *  fees are counted: a mint that landed is never turned into a failure by a read. */
+async function growthAfterMint(poolId: Hex, n: Nft) {
+  try {
+    const [g0, g1] = await retried(() => feeGrowthLast(poolId, n))
+    n.fg0 = g0.toString()
+    n.fg1 = g1.toString()
+  } catch (e) {
+    console.error(`[trader] fee growth of a new position not read yet, read again later: ${errText(e)}`)
+    n.fg0 = ''
+    n.fg1 = ''
+  }
+}
+
+/** Fill in a fee growth growthAfterMint could not read. */
+async function growthKnown(poolId: Hex, n: Nft) {
+  if (n.fg0 !== '' && n.fg1 !== '') return
+  const [g0, g1] = await feeGrowthLast(poolId, n)
+  n.fg0 = g0.toString()
+  n.fg1 = g1.toString()
+}
+
 /** Fees owed to each NFT right now, raw (ETH wei, token raw). */
 export async function owedFees(poolId: Hex, nfts: Nft[]) {
   const out: [bigint, bigint][] = []
   for (const n of nfts) {
     if (n.filledAt !== undefined) { out.push([0n, 0n]); continue }
+    await growthKnown(poolId, n)
     const [g0, g1] = await feeGrowthNow(poolId, n.tickLower, n.tickUpper)
     const L = BigInt(n.liquidity)
     out.push([feesOwed(L, g0, BigInt(n.fg0)), feesOwed(L, g1, BigInt(n.fg1))])
@@ -224,7 +264,30 @@ function mintedIds(calls: SimCall[], to: Address) {
   return ids
 }
 
-export interface Opened { ok: boolean; error?: string; transient?: boolean; nfts: Nft[]; ethSpent: bigint; tokensBought: bigint; tokensInLp: bigint; ethInLp: bigint; priceEth: number; hashes: string[]; gasWei: bigint }
+export interface Opened {
+  ok: boolean
+  error?: string
+  transient?: boolean
+  nfts: Nft[]
+  /** Native coin that left the wallet for good: the buy and what the range took. */
+  ethSpent: bigint
+  /** Every token on hand after the swap (the caller's leftovers are tokensBought - tokensInLp). */
+  tokensBought: bigint
+  tokensInLp: bigint
+  ethInLp: bigint
+  /** Native coin on hand that the range did not take: on success what the mint handed back (live: read
+   *  from the wallet), on failure everything not spent. The position's, beside its range. */
+  ethSpare: bigint
+  priceEth: number
+  hashes: string[]
+  gasWei: bigint
+}
+
+/** What a mint really took, read from the wallet around it (live), or the pool math's estimate when the
+ *  wallet answer is out of line (a node a block behind, a paper book). */
+export function mintTook(measured: bigint, estimate: bigint, offered: bigint) {
+  return measured >= (estimate * 9n) / 10n && measured <= offered ? measured : estimate
+}
 
 /** Buy with ETH, capping the buy so it moves the price at most `maxImpactPct`. */
 async function sizedBuy(key: PoolKey, ethIn: bigint, maxImpactPct: number) {
@@ -244,7 +307,7 @@ async function sizedBuy(key: PoolKey, ethIn: bigint, maxImpactPct: number) {
  */
 export async function openUpOnly(poolId: Hex, key: PoolKey, decimals: number, ethIn: bigint, o: { startPct: number; topPct: number; rungs: number; maxImpactPct: number }, paperEth: bigint): Promise<Opened> {
   const ex = new Exec(paperEth)
-  const fail = (error: string, hashes: string[] = [], gasWei = 0n): Opened => ({ ok: false, error, nfts: [], ethSpent: 0n, tokensBought: 0n, tokensInLp: 0n, ethInLp: 0n, priceEth: 0, hashes, gasWei })
+  const fail = (error: string, hashes: string[] = [], gasWei = 0n): Opened => ({ ok: false, error, nfts: [], ethSpent: 0n, tokensBought: 0n, tokensInLp: 0n, ethInLp: 0n, ethSpare: 0n, priceEth: 0, hashes, gasWei })
   const { amt, quote } = await sizedBuy(key, ethIn, o.maxImpactPct)
   const before = ex.live ? await tokenBalance(key.currency1, ex.from) : 0n
   const r1 = await ex.step([swapTx(key, true, amt, slippageMin(quote))], [balanceOfCall(key.currency1, ex.from)])
@@ -281,13 +344,13 @@ export async function openUpOnly(poolId: Hex, key: PoolKey, decimals: number, et
     nfts[i].fg1 = g1.toString()
   }
   const inLp = nfts.reduce((s, n) => s + BigInt(n.tokensFull), 0n)
-  return { ok: true, nfts, ethSpent: amt, tokensBought: bought, tokensInLp: inLp, ethInLp: 0n, priceEth: price, hashes: [...r1.hashes, ...r2.hashes], gasWei: r1.gasWei + r2.gasWei }
+  return { ok: true, nfts, ethSpent: amt, tokensBought: bought, tokensInLp: inLp, ethInLp: 0n, ethSpare: 0n, priceEth: price, hashes: [...r1.hashes, ...r2.hashes], gasWei: r1.gasWei + r2.gasWei }
 }
 
 /** Two-sided range around the price: buy the token share of the range, then mint. */
 export async function openRange(poolId: Hex, key: PoolKey, decimals: number, ethIn: bigint, halfWidth: number, paperEth: bigint): Promise<Opened> {
   const ex = new Exec(paperEth)
-  const fail = (error: string, hashes: string[] = [], gasWei = 0n): Opened => ({ ok: false, error, nfts: [], ethSpent: 0n, tokensBought: 0n, tokensInLp: 0n, ethInLp: 0n, priceEth: 0, hashes, gasWei })
+  const fail = (error: string, hashes: string[] = [], gasWei = 0n): Opened => ({ ok: false, error, nfts: [], ethSpent: 0n, tokensBought: 0n, tokensInLp: 0n, ethInLp: 0n, ethSpare: 0n, priceEth: 0, hashes, gasWei })
   let st = await slot0(poolId)
   const price = priceFromSqrt(st.sqrtP, decimals)
   const tickLower = floorTick(tickForPrice(price * (1 + halfWidth), decimals), key.tickSpacing)
@@ -311,13 +374,30 @@ export async function openRange(poolId: Hex, key: PoolKey, decimals: number, eth
   const max0 = need[0] + need[0] / 25n > ethLeft ? ethLeft : need[0] + need[0] / 25n
   const approvals = await approvalTxs(key.currency1, ex.from)
   const r2 = await ex.step([...approvals, mintTx(key, [{ tickLower, tickUpper, liquidity: L, amount0Max: max0, amount1Max: bought }], ex.from)])
-  if (!r2.ok) return { ...fail(r2.error!, [...r1.hashes, ...r2.hashes], r1.gasWei + r2.gasWei), ethSpent: buyEth, tokensBought: bought }
+  if (!r2.ok) return { ...fail(r2.error!, [...r1.hashes, ...r2.hashes], r1.gasWei + r2.gasWei), ethSpent: buyEth, tokensBought: bought, ethSpare: ethLeft }
+  const took = await mintTaken(r2, ex.live, key.currency1, ex.from, need, [max0, bought])
   const nft: Nft = { tickLower, tickUpper, liquidity: L.toString(), fg0: '0', fg1: '0', tokensFull: amount1For(sqrtAtTick(tickLower), sqrtAtTick(tickUpper), L).toString() }
   if (ex.live) nft.tokenId = mintedIds(r2.calls, ex.from)[0]?.toString()
-  const [g0, g1] = await feeGrowthLast(poolId, nft)
-  nft.fg0 = g0.toString()
-  nft.fg1 = g1.toString()
-  return { ok: true, nfts: [nft], ethSpent: buyEth + need[0], tokensBought: bought, tokensInLp: need[1], ethInLp: need[0], priceEth: price, hashes: [...r1.hashes, ...r2.hashes], gasWei: r1.gasWei + r2.gasWei }
+  await growthAfterMint(poolId, nft)
+  return { ok: true, nfts: [nft], ethSpent: buyEth + took[0], tokensBought: bought, tokensInLp: took[1], ethInLp: took[0], ethSpare: ethLeft - took[0], priceEth: price, hashes: [...r1.hashes, ...r2.hashes], gasWei: r1.gasWei + r2.gasWei }
+}
+
+/** What a mint took of each coin. Live: the wallet's native coin and `token` in the block before the
+ *  mint's and in the mint's own block (its gas added back). Every send waits for its receipt and every
+ *  book sends under one lock, so the mint is the treasury's only transaction in its block, and nothing
+ *  is read between the plan and the mint. Paper, or when a read fails: the pool math's estimate. */
+async function mintTaken(r: StepResult, live: boolean, token: Address, who: Address, need: [bigint, bigint], offered: [bigint, bigint]): Promise<[bigint, bigint]> {
+  const block = r.blocks?.at(-1)
+  const gas = r.gasEach?.at(-1)
+  if (!live || block === undefined || gas === undefined) return need
+  const at = (blockNumber: bigint) => retried(() => Promise.all([pub.getBalance({ address: who, blockNumber }), pub.readContract({ address: token, abi: erc20Abi, functionName: 'balanceOf', args: [who], blockNumber })]))
+  try {
+    const [before, after] = await Promise.all([at(block - 1n), at(block)])
+    return [mintTook(before[0] - after[0] - gas, need[0], offered[0]), mintTook(before[1] - after[1], need[1], offered[1])]
+  } catch (e) {
+    console.error(`[trader] could not read what the mint took, booked at pool math: ${errText(e)}`)
+    return need
+  }
 }
 
 /** A pick's range as the replay drew it (server/pools/strategy.ts): the price's tick rounded to the
@@ -335,8 +415,13 @@ export function pickTicks(tick: number, tickSpacing: number, width: number): [nu
  */
 export async function openBetween(poolId: Hex, key: PoolKey, decimals: number, ethIn: bigint, tokensIn: bigint, tickLower: number, tickUpper: number, paperEth: bigint): Promise<Opened> {
   const ex = new Exec(paperEth)
-  // on failure tokensBought is every token on hand, so the caller can sell back what is left
-  const fail = (error: string, hashes: string[] = [], gasWei = 0n, onHand = tokensIn): Opened => ({ ok: false, error, nfts: [], ethSpent: 0n, tokensBought: onHand, tokensInLp: 0n, ethInLp: 0n, priceEth: 0, hashes, gasWei })
+  // what is on hand, kept up to date as each send lands: on failure tokensBought is every token on hand
+  // and ethSpare every native coin not spent, so the caller can sell back or keep what is left
+  let ethLeft = ethIn
+  let tokens = tokensIn
+  const hashes: string[] = []
+  let gasWei = 0n
+  const fail = (error: string, transient?: boolean): Opened => ({ ok: false, error, ...(transient === undefined ? {} : { transient }), nfts: [], ethSpent: 0n, tokensBought: tokens, tokensInLp: 0n, ethInLp: 0n, ethSpare: ethLeft, priceEth: 0, hashes, gasWei })
   if (!ex.live && tokensIn > 0n) return fail('paper books hold no tokens: sell them first')
   let st = await slot0(poolId)
   if (!(tickLower < st.tick && st.tick < tickUpper)) return fail('range does not contain the price')
@@ -347,50 +432,62 @@ export async function openBetween(poolId: Hex, key: PoolKey, decimals: number, e
   const frac = tokVal / (tokVal + Number(a0) / 1e18)
   const haveTok = (Number(tokensIn) / 10 ** decimals) * price
   const wantTok = frac * (Number(ethIn) / 1e18 + haveTok)
-  let ethLeft = ethIn
-  let tokens = tokensIn
-  const hashes: string[] = []
-  let gasWei = 0n
-  if (wantTok > haveTok * 1.002) {
-    const buyEth = toWei18(wantTok - haveTok) < ethIn ? toWei18(wantTok - haveTok) : ethIn
-    const before = ex.live ? await tokenBalance(key.currency1, ex.from) : 0n
-    const q = await quoteExactIn(key, true, buyEth)
-    const r = await ex.step([swapTx(key, true, buyEth, slippageMin(q))], [balanceOfCall(key.currency1, ex.from)])
-    hashes.push(...r.hashes)
-    gasWei += r.gasWei
-    if (!r.ok) return fail(r.error!, hashes, gasWei)
-    tokens += (ex.live ? await tokenBalance(key.currency1, ex.from) : big(r.reads[0])) - before
-    ethLeft -= buyEth
-  } else if (haveTok > wantTok * 1.002 && haveTok - wantTok > 0) {
-    const sell = (tokensIn * BigInt(Math.round(((haveTok - wantTok) / haveTok) * 1_000_000))) / 1_000_000n
-    const q = await quoteExactIn(key, false, sell)
+  let minted = false
+  try {
+    if (wantTok > haveTok * 1.002) {
+      const buyEth = toWei18(wantTok - haveTok) < ethIn ? toWei18(wantTok - haveTok) : ethIn
+      const before = ex.live ? await tokenBalance(key.currency1, ex.from) : 0n
+      const q = await quoteExactIn(key, true, buyEth)
+      // live, the wallet is read after the swap (not a simulated read inside the step, which could
+      // fail after the swap landed and lose its hash)
+      const r = await ex.step([swapTx(key, true, buyEth, slippageMin(q))], ex.live ? [] : [balanceOfCall(key.currency1, ex.from)])
+      hashes.push(...r.hashes)
+      gasWei += r.gasWei
+      if (!r.ok) return fail(r.error!)
+      ethLeft -= buyEth
+      const now = ex.live ? await retried(() => tokenBalance(key.currency1, ex.from)).catch(() => undefined) : big(r.reads[0])
+      // if the wallet cannot be read, count the least the swap could have bought
+      const got = now !== undefined ? now - before : slippageMin(q)
+      tokens += got > 0n ? got : 0n
+    } else if (haveTok > wantTok * 1.002 && haveTok - wantTok > 0) {
+      const sell = (tokensIn * BigInt(Math.round(((haveTok - wantTok) / haveTok) * 1_000_000))) / 1_000_000n
+      const q = await quoteExactIn(key, false, sell)
+      const approvals = await approvalTxs(key.currency1, ex.from)
+      const before = await pub.getBalance({ address: ex.from })
+      const r = await ex.step([...approvals, swapTx(key, false, sell, slippageMin(q))])
+      hashes.push(...r.hashes)
+      gasWei += r.gasWei
+      if (!r.ok) return fail(r.error!)
+      tokens -= sell
+      const after = await retried(() => pub.getBalance({ address: ex.from })).catch(() => undefined)
+      ethLeft += after !== undefined ? after - before + r.gasWei : slippageMin(q)
+    }
+    st = await retried(() => slot0(poolId))
+    if (!(tickLower < st.tick && st.tick < tickUpper)) return fail('the price left the range while swapping')
+    const L = (liquidityForAmounts(st.sqrtP, tickLower, tickUpper, ethLeft, tokens) * 97n) / 100n
+    const need = amountsFor(st.sqrtP, tickLower, tickUpper, L)
+    const max0 = need[0] + need[0] / 25n > ethLeft ? ethLeft : need[0] + need[0] / 25n
     const approvals = await approvalTxs(key.currency1, ex.from)
-    const before = await pub.getBalance({ address: ex.from })
-    const r = await ex.step([...approvals, swapTx(key, false, sell, slippageMin(q))])
-    hashes.push(...r.hashes)
-    gasWei += r.gasWei
-    if (!r.ok) return fail(r.error!, hashes, gasWei)
-    const after = await pub.getBalance({ address: ex.from })
-    ethLeft += after - before + r.gasWei
-    tokens -= sell
+    const r2 = await ex.step([...approvals, mintTx(key, [{ tickLower, tickUpper, liquidity: L, amount0Max: max0, amount1Max: tokens }], ex.from)])
+    hashes.push(...r2.hashes)
+    gasWei += r2.gasWei
+    if (!r2.ok) return fail(r2.error!)
+    minted = true
+    // what the 97% sizing left (the room for the price to move between the read and the mint) stays on
+    // hand: the mint hands back the native coin, the token is never taken. Both are the position's.
+    const took = await mintTaken(r2, ex.live, key.currency1, ex.from, need, [max0, tokens])
+    const nft: Nft = { tickLower, tickUpper, liquidity: L.toString(), fg0: '0', fg1: '0', tokensFull: amount1For(sqrtAtTick(tickLower), sqrtAtTick(tickUpper), L).toString() }
+    if (ex.live) nft.tokenId = mintedIds(r2.calls, ex.from)[0]?.toString()
+    await growthAfterMint(poolId, nft)
+    // tokensBought: every token on hand after the swap (the caller's leftovers are tokensBought - tokensInLp)
+    return { ok: true, nfts: [nft], ethSpent: ethIn - ethLeft + took[0], tokensBought: tokens, tokensInLp: took[1], ethInLp: took[0], ethSpare: ethLeft - took[0], priceEth: price, hashes, gasWei }
+  } catch (e) {
+    // nothing sent yet: the caller still holds exactly what it passed in
+    if (!hashes.length || minted) throw e
+    // once a swap landed, a refused read or send never loses track of the coins: what is on hand
+    // goes back to the caller
+    return fail(errText(e), transientError(e))
   }
-  st = await slot0(poolId)
-  if (!(tickLower < st.tick && st.tick < tickUpper)) return fail('the price left the range while swapping', hashes, gasWei, tokens)
-  const L = (liquidityForAmounts(st.sqrtP, tickLower, tickUpper, ethLeft, tokens) * 97n) / 100n
-  const need = amountsFor(st.sqrtP, tickLower, tickUpper, L)
-  const max0 = need[0] + need[0] / 25n > ethLeft ? ethLeft : need[0] + need[0] / 25n
-  const approvals = await approvalTxs(key.currency1, ex.from)
-  const r2 = await ex.step([...approvals, mintTx(key, [{ tickLower, tickUpper, liquidity: L, amount0Max: max0, amount1Max: tokens }], ex.from)])
-  hashes.push(...r2.hashes)
-  gasWei += r2.gasWei
-  if (!r2.ok) return fail(r2.error!, hashes, gasWei, tokens)
-  const nft: Nft = { tickLower, tickUpper, liquidity: L.toString(), fg0: '0', fg1: '0', tokensFull: amount1For(sqrtAtTick(tickLower), sqrtAtTick(tickUpper), L).toString() }
-  if (ex.live) nft.tokenId = mintedIds(r2.calls, ex.from)[0]?.toString()
-  const [g0, g1] = await feeGrowthLast(poolId, nft)
-  nft.fg0 = g0.toString()
-  nft.fg1 = g1.toString()
-  // tokensBought: every token on hand after the swap (the caller's leftovers are tokensBought - tokensInLp)
-  return { ok: true, nfts: [nft], ethSpent: ethIn - ethLeft + need[0], tokensBought: tokens, tokensInLp: need[1], ethInLp: need[0], priceEth: price, hashes, gasWei }
 }
 
 const toWei18 = (x: number) => BigInt(Math.floor(x * 1e18))

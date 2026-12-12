@@ -2,7 +2,8 @@
 // (server/agent/view.ts builds it per chain from live chain data; server/hub.ts merges them), plus the helpers
 // that value positions from it. Prices are USD per token.
 
-import type { ChainId } from './chains'
+import { CHAINS, type ChainId } from './chains'
+import { burnSplit, pickPrincipal, rlpPrincipal, toBurnOnChain } from './figures'
 import type { FactorKey, Gates, Signals } from './policy'
 import { inRange, positionAmounts } from './univ3'
 
@@ -133,8 +134,18 @@ export interface Position {
   hi: number
   rungs: Rung[]
   entryPrice: number
-  /** Amounts at the last (re)open, for the comparison with holding. */
+  /** The coins it held once in place at the opening (the native coin at today's price), for the
+   *  comparison with holding. */
   base: { token: number; usd: number }
+  /** The same coins with both at today's price; `estimated` when they were not written down then. */
+  hold?: { tokens: number; eth: number; usd: number; estimated: boolean }
+  /** Coins it keeps in the wallet beside its range (a mint's change): part of its value. */
+  spareTokens?: number
+  spareEth?: number
+  spareUsd?: number
+  /** Fee tokens it collected and has not sold yet: they go to the burn, not to its value. */
+  feeTokens?: number
+  feeTokensUsd?: number
   /** Quote withdrawn from filled rungs, already back in the treasury. */
   realizedUsd: number
   feesUsd: number
@@ -219,6 +230,30 @@ export interface LiveInfo {
   reconcile?: string | null
   cursor: string
   watching: number
+  /** What waits to be burned. One chain's figure has its parts; the merged state has every chain's
+   *  total. Absent from a server older than these figures. */
+  toBurn?: ToBurnView
+}
+
+export interface ToBurnView {
+  totalUsd: number
+  byChain?: Record<string, number>
+  vaultUsd?: number
+  agentOwedUsd?: number
+  feeTokensUsd?: number
+  ratchetLpOwedUsd?: number
+  booksUsd?: number
+}
+
+/** One transfer to the burn address: a buyback, fees the treasury burned as they came (the market
+ *  making's $RATCHET half), or another wallet's. */
+export interface DeadBurn {
+  t: number
+  ratchet: number
+  kind: 'buyback' | 'fees' | 'marketMaking' | 'other'
+  from: string
+  tx: string
+  usd: number | null
 }
 
 export interface World {
@@ -233,8 +268,9 @@ export interface World {
   events: AgentEvent[]
   /** picksUsd: the dollar picks' positions (server/agent/dollarPicks.ts), outside the wallet.
    *  ownLpUsd: Phase 1's live agent-managed own liquidity (server/ownlp/manager.ts), outside the wallet. */
-  treasury: { startUsd: number; idleUsd: number; picksUsd?: number; ratchetLpUsd?: number; ownLpUsd?: number }
-  ratchet: { supply0: number; burned: number; price: number; L: number; history: { t: number; p: number; burned: number }[] }
+  treasury: { startUsd: number; idleUsd: number; picksUsd?: number; ratchetLpUsd?: number; ownLpUsd?: number; spareUsd?: number }
+  /** burnedBy and burns come from the token's transfers to the burn address (null until read). */
+  ratchet: { supply0: number; burned: number; price: number; L: number; history: { t: number; p: number; burned: number }[]; burnedBy?: { buybacks: number; fees: number; others: number } | null; burns?: DeadBurn[] | null }
   /** Fees earned per hour bucket (key: hour index since epoch). */
   feeHours: Record<number, number>
   scanned: number
@@ -253,24 +289,11 @@ export interface World {
   live?: LiveInfo
   /** The prop AMM on each chain, as the server sends it; only its mode and its hook's coins are read here.
    *  parked: with quoting off (Phase 1), the coins kept in the hook for Phase 2. */
-  propamm?: { chain: string; mode?: string; inventory?: { totalUsd?: number } | null; parked?: { totalUsd?: number } | null; ownLp?: OwnLpView | null; ratchetLp?: RatchetLpFees | null }[]
+  propamm?: { chain: string; mode?: string; inventory?: { totalUsd?: number } | null; parked?: { totalUsd?: number } | null; ownLp?: OwnLpView | null; ratchetLp?: RatchetLpView | null }[]
   /** What the multisig holds on each chain: coins sent to it before they go into the prop AMM. */
   multisig?: { chain: string; native: number; stable: number; usd: number | null; at: number }[]
   /** Ratchet Picks with no native coin in the pool, held in dollars, per chain. */
   dollarPicks?: DollarPicksView[]
-}
-
-/** The fee figures of the treasury's market making in $RATCHET's own pool (server/propamm/ratchetLp.ts). */
-export interface RatchetLpFees {
-  /** Every fee it earned, collected or not: the $RATCHET half (burned as it comes) and the ETH half. */
-  feesUsd?: number
-  /** The ETH half of the collected fees, in dollars. */
-  feesEthUsd?: number
-  /** ETH fees already set aside for the burn, when the server reports it. */
-  toBurnUsd?: number
-  /** ETH fees collected and not yet set aside, when the server reports it. */
-  ethFeesWaitingUsd?: number
-  position?: { status?: string; owedUsd?: number } | null
 }
 
 /** One position of Phase 1, agent-managed own liquidity (server/ownlp/manager.ts). */
@@ -360,10 +383,106 @@ export interface DollarPicksView {
   picks: { pair: string; verdict: string; confidence: string; label: string | null; edgePct: number | null; beatHold: number; days: number; wanted: boolean }[]
   valueUsd: number
   feesUsd: number
+  /** Every pick, open and closed (positions holds the open ones and the last ten closed). */
+  book?: BookTotals
   startedAt: number
   toBurnUsd: number
   leftovers: { symbol: string; tries: number; lastError: string | null }[]
   positions: DollarPickRow[]
+}
+
+/** A book's every position, open and closed, as the server counts it: how many, how many closed ahead
+ *  (fees in), and the principal's gain or loss after gas, fees aside. */
+export interface BookTotals {
+  opened: number
+  active: number
+  closed: number
+  closedAhead: number
+  principalUsd: number
+}
+
+/** A fee burn of the $RATCHET market making: the $RATCHET half of its fees, sent to the burn address
+ *  when collected, in dollars then. */
+export interface RatchetLpBurn {
+  t: number
+  ratchet: number
+  usd: number
+  tx: string | null
+}
+
+/** The treasury's range in $RATCHET's own pool (server/propamm/ratchetLp.ts), as the server reports it. */
+export interface RatchetLpPos {
+  status: 'active' | 'closed'
+  openedAt: number
+  closedAt: number | null
+  closeReason?: string | null
+  depositUsd: number
+  depositEth?: number
+  /** Active: the range and the coins beside it, with its fees not collected yet. Closed: what came back. */
+  worthUsd: number
+  /** Coins in the range and beside it now. */
+  eth?: number | null
+  ratchet?: number | null
+  /** Fees earned and not collected yet, and their $RATCHET half (burned straight at the collect, never
+   *  in the buyback vault). */
+  owedUsd?: number
+  owedRatchetUsd?: number
+  /** Every fee, collected or not. */
+  feesUsd: number
+  /** Its ETH fees collected, which go to the burn through the buyback. */
+  feesEthUsd?: number
+  burnedRatchet?: number
+  gasUsd: number
+  /** What the opening's buy of $RATCHET in its own pool cost against the pool's price (its fee, the
+   *  hook's cut and the price it moved). Already inside pnlUsd and vsHoldUsd. */
+  entryCostUsd?: number | null
+  entryCostEth?: number | null
+  entryCostPct?: number | null
+  /** The same cost as the $RATCHET it did not get, at today's price: what vsHoldUsd charges. */
+  entryCostNowUsd?: number | null
+  entryTx?: string | null
+  /** Worth less what went in and gas, fees included. */
+  pnlUsd: number
+  holdUsd?: number | null
+  /** Worth against holding the coins it bought, after gas and the opening's buy. */
+  vsHoldUsd: number | null
+  spareEth?: number
+  spareRatchet?: number
+  burns?: RatchetLpBurn[]
+  inRange: boolean | null
+  ratchetUsd?: number | null
+  loPerM: number | null
+  hiPerM: number | null
+  pricePerM: number | null
+  rebalances?: number
+  outSince?: number | null
+  tokenId?: string | null
+  tickLower?: number | null
+  tickUpper?: number | null
+  exit?: { eth: number; ratchet: number; usd: number } | null
+  txs?: string[]
+  log?: { t: number; text: string; tx?: string }[]
+}
+
+export interface RatchetLpView {
+  status: string
+  reason?: string
+  error?: string | null
+  pool: { id: string; feePct: number; hook: string } | null
+  widthPct?: number
+  recentreMin?: number
+  collectHours?: number
+  startedAt?: number
+  feesUsd?: number
+  burnedRatchet?: number
+  feesEthUsd?: number
+  /** Its ETH fees set aside for the burn so far, and those unwrapped and not set aside yet. */
+  toBurnUsd?: number
+  ethFeesWaitingUsd?: number
+  burns?: RatchetLpBurn[]
+  /** Every position, open and closed (position is the latest). */
+  book?: BookTotals
+  position: RatchetLpPos | null
 }
 
 
@@ -377,7 +496,10 @@ export function positionValue(pos: Position, token: Token) {
   return positionAmounts(pos.L, token.price, pos.lo, pos.hi).value
 }
 
-export const positionWorth = (pos: Position, token: Token) => positionValue(pos, token) + pos.realizedUsd
+/** Coins an open position keeps in the wallet beside its range, in dollars: part of its value. */
+export const spareUsd = (pos: Position) => (pos.status === 'active' ? Number(pos.spareUsd) || 0 : 0)
+
+export const positionWorth = (pos: Position, token: Token) => positionValue(pos, token) + pos.realizedUsd + spareUsd(pos)
 
 /** Gain or loss on the principal, fees excluded (they all go to the burn). */
 export const positionPnl = (pos: Position, token: Token) => positionWorth(pos, token) - pos.depositedUsd
@@ -408,11 +530,12 @@ export function isInRange(pos: Position, token: Token) {
   return activeL(pos, token.price) > 0
 }
 
+/** The agent's open positions: their ranges and the coins they keep beside them. */
 export function deployedUsd(w: World) {
   let s = 0
   for (const id of w.positionOrder) {
     const p = w.positions[id]
-    if (p.status === 'active') s += positionValue(p, w.tokens[p.tokenId])
+    if (p.status === 'active') s += positionValue(p, w.tokens[p.tokenId]) + spareUsd(p)
   }
   return s
 }
@@ -475,32 +598,134 @@ export function feesEarned(w: World) {
   return s
 }
 
-/** The part of feesEarned that is not burned yet: the fee vaults on every chain, fees still in the
- *  pools, the market making's ETH fees not yet set aside, and what the dollar picks and live own
- *  liquidity have not given to the burn yet. */
-export function feesWaiting(w: World) {
-  let s = 0
-  const chains = w.live?.chains ?? (w.live ? [w.live] : [])
-  for (const c of chains) s += n(c.feeVaultUsd)
-  for (const id of w.positionOrder) {
-    const p = w.positions[id]
-    if (!p.paper && p.status === 'active') s += n(p.pendingUsd)
-  }
-  for (const m of w.propamm ?? []) {
-    const r = m.ratchetLp
-    if (!r) continue
-    if (r.position?.status === 'active') s += n(r.position.owedUsd)
-    s += r.ethFeesWaitingUsd !== undefined ? n(r.ethFeesWaitingUsd) : Math.max(0, n(r.feesEthUsd) - n(r.toBurnUsd))
-  }
-  for (const d of w.dollarPicks ?? []) s += Math.max(0, n(d.feesUsd) - n(d.toBurnUsd))
-  for (const o of ownLpViews(w)) s += Math.max(0, o.positions.reduce((a, p) => a + (p.paper ? 0 : n(p.feesUsd)), 0) - n(o.toBurnUsd))
-  return s
-}
-
 export function pendingFees(w: World) {
   let s = 0
   for (const id of w.positionOrder) s += w.positions[id].pendingUsd
   return s
+}
+
+/** The treasury's $RATCHET market making (on $RATCHET's chain), with or without a position. */
+export function ratchetLpView(w: World): (RatchetLpView & { chain: string }) | null {
+  for (const p of w.propamm ?? []) if (p.ratchetLp) return { ...p.ratchetLp, chain: p.chain }
+  return null
+}
+
+/** Its position while it is open. */
+export function activeRatchetLp(w: World) {
+  const p = ratchetLpView(w)?.position
+  return p?.status === 'active' ? p : null
+}
+
+/** Every dollar pick, open and closed, with its chain. */
+export function dollarPickRows(w: World) {
+  return (w.dollarPicks ?? []).flatMap((d) => d.positions.map((p) => ({ ...p, chain: d.chain as ChainId })))
+}
+
+
+/** The gain or loss on what the treasury put into pools, fees aside (they all go to the burn): the
+ *  agent's positions, the market making (after gas and its opening buy) and the dollar picks (after
+ *  gas), open and closed. */
+export function poolsPnl(w: World) {
+  let s = 0
+  for (const id of w.positionOrder) {
+    const p = w.positions[id]
+    const t = w.tokens[p.tokenId]
+    if (t) s += positionPnl(p, t)
+  }
+  // the books' own totals cover every position, not just the rows sent
+  const rlp = ratchetLpView(w)
+  if (rlp?.book) s += rlp.book.principalUsd
+  else if (rlp?.position) s += rlpPrincipal(rlp.position)
+  for (const d of w.dollarPicks ?? []) s += d.book ? d.book.principalUsd : d.positions.reduce((a, p) => a + pickPrincipal(p), 0)
+  return s
+}
+
+/** How many positions the treasury opened in pools, open and closed, and how many closed ahead (fees
+ *  in): the agent's (all sent), and the market making's and the dollar picks' from their books' own
+ *  counts when the server sends them (it sends only the latest rows). */
+export function positionCounts(w: World) {
+  let opened = 0
+  let active = 0
+  let closed = 0
+  let closedAhead = 0
+  for (const id of w.positionOrder) {
+    const p = w.positions[id]
+    const t = w.tokens[p.tokenId]
+    opened++
+    if (p.status === 'active') active++
+    else {
+      closed++
+      if (t && positionPnl(p, t) + p.feesUsd > 0) closedAhead++
+    }
+  }
+  const add = (b: BookTotals) => {
+    opened += b.opened
+    active += b.active
+    closed += b.closed
+    closedAhead += b.closedAhead
+  }
+  const rlp = ratchetLpView(w)
+  if (rlp?.book) add(rlp.book)
+  else if (rlp?.position) {
+    const p = rlp.position
+    add({ opened: 1, active: p.status === 'active' ? 1 : 0, closed: p.status === 'active' ? 0 : 1, closedAhead: p.status !== 'active' && rlpPrincipal(p) + p.feesUsd > 0 ? 1 : 0, principalUsd: 0 })
+  }
+  for (const d of w.dollarPicks ?? []) {
+    if (d.book) add(d.book)
+    else for (const p of d.positions) add({ opened: 1, active: p.status === 'active' ? 1 : 0, closed: p.status === 'active' ? 0 : 1, closedAhead: p.status !== 'active' && p.pnlUsd > 0 ? 1 : 0, principalUsd: 0 })
+  }
+  return { opened, active, closed, closedAhead }
+}
+
+/** What waits to be burned, on every chain and on each. The server's own count when it sends one (the
+ *  fee vault, fees still in the ranges, fee tokens not sold, the market making's fees, every book's
+ *  profit not yet set aside); before that, the same parts the site can see. */
+export function waitingToBurn(w: World): { totalUsd: number; byChain: { chain: ChainId; name: string; ratchetChain: boolean; usd: number }[] } {
+  const all = w.live?.chains ?? (w.live ? [w.live] : [])
+  // paper vaults hold simulated fees: list them only while no chain is live
+  const chains = all.filter((c, _, a) => c.mode === 'live' || !a.some((x) => x.mode === 'live'))
+  const rlp = ratchetLpView(w)
+  const byChain = chains.map((c) => {
+    let usd = c.toBurn?.totalUsd ?? w.live?.toBurn?.byChain?.[c.chain]
+    if (usd === undefined) {
+      let owed = 0
+      let feeTokens = 0
+      for (const id of w.positionOrder) {
+        const p = w.positions[id]
+        if (p.chain !== c.chain) continue
+        owed += p.pendingUsd
+        if (p.status === 'active') feeTokens += Number(p.feeTokensUsd) || 0
+      }
+      const pos = rlp?.chain === c.chain ? rlp.position : null
+      usd = toBurnOnChain({
+        vaultUsd: c.feeVaultUsd,
+        agentOwedUsd: owed,
+        feeTokensUsd: feeTokens,
+        rlp: pos && rlp ? { owedUsd: pos.status === 'active' ? (pos.owedUsd ?? 0) : 0, ethFeesUsd: rlp.feesEthUsd ?? 0, givenUsd: rlp.toBurnUsd ?? 0 } : null,
+        picks: (w.dollarPicks ?? []).filter((d) => d.chain === c.chain).map((d) => ({ feesUsd: d.feesUsd, givenUsd: d.toBurnUsd ?? 0 })),
+      })
+    }
+    return { chain: c.chain, name: c.chainName || CHAINS.find((x) => x.id === c.chain)?.name || c.chain, ratchetChain: c.ratchetChain, usd: Math.max(0, usd) }
+  })
+  const sum = byChain.reduce((s, c) => s + c.usd, 0)
+  return { totalUsd: chains.length ? sum : Math.max(0, w.live?.toBurn?.totalUsd ?? 0), byChain }
+}
+
+/** Fee burns: the $RATCHET the treasury sent to the burn address as fees came in (the market making's
+ *  $RATCHET half), newest first. From the token's own transfers when the server read them, else from
+ *  the market making's book. */
+export function feeBurns(w: World): { t: number; ratchet: number; usd: number | null; tx: string | null; source: 'marketMaking' | 'fees' }[] {
+  const dead = w.ratchet.burns
+  if (dead) return dead.filter((b) => b.kind === 'fees' || b.kind === 'marketMaking').map((b) => ({ t: b.t, ratchet: b.ratchet, usd: b.usd, tx: b.tx, source: b.kind === 'marketMaking' ? 'marketMaking' : 'fees' }))
+  return (ratchetLpView(w)?.burns ?? []).map((b) => ({ t: b.t, ratchet: b.ratchet, usd: b.usd, tx: b.tx, source: 'marketMaking' }))
+}
+
+/** Where the $RATCHET at the burn address came from: buybacks, fees burned directly, other wallets. */
+export function burnedBy(w: World) {
+  if (w.ratchet.burnedBy) return w.ratchet.burnedBy
+  const buybacks = w.buybacks.filter((b) => !b.paper).reduce((s, b) => s + b.ratchet, 0)
+  const fees = (w.propamm ?? []).reduce((s, p) => s + (p.ratchetLp?.burnedRatchet ?? 0), 0)
+  return burnSplit(w.ratchet.burned, buybacks, fees)
 }
 
 export function dailyFees(w: World, days: number) {

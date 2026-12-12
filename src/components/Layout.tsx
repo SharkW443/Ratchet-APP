@@ -4,7 +4,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import { APP_NAME, CONTACTS, LAUNCH_URL, LAUNCH_VENUE, TOKEN, X_URL } from '../lib/config'
 import { CHAINS, getChain } from '../lib/chains'
 import { fmtUsd } from '../lib/format'
-import type { LiveInfo } from '../lib/world'
+import { activeRatchetLp, type LiveInfo } from '../lib/world'
 import { useDataTime, useFeedStatus, useWorld } from '../lib/store'
 import { TokenArt } from './TokenArt'
 import { WalletButton } from './WalletButton'
@@ -202,16 +202,30 @@ function StatusBar() {
   )
 }
 
-/** Running strip along the bottom: the newest pools the agent has looked at. */
+/** Running strip along the bottom: the newest pools the agent has looked at, after the treasury's own
+ *  market making in $RATCHET's pool while it is open. */
 function Ticker() {
   const { w, v } = useWorld()
   const items = useMemo(() => {
     const ids = [...w.tokenOrder].reverse().slice(0, 24)
     return ids.map((id) => w.tokens[id]).filter(Boolean)
   }, [w, v])
-  if (!items.length) return null
-  const row = (dup: boolean) =>
-    items.map((t, k) => (
+  const rlp = activeRatchetLp(w)
+  if (!items.length && !rlp) return null
+  const row = (dup: boolean) => [
+    ...(rlp
+      ? [
+          <Link key={`${dup ? 'b' : 'a'}ratchet`} to="/pool/ratchet" className="flex shrink-0 items-center gap-2 px-5 font-mono text-[11px] uppercase tracking-[0.08em] text-muted hover:text-ink" tabIndex={dup ? -1 : 0}>
+            <TokenArt seed={7} ticker={TOKEN} className="h-4 w-4 rounded-full" />
+            <span className="text-accent">{TOKEN}</span>
+            <span>market making</span>
+            <span>{fmtUsd(rlp.worthUsd - (rlp.owedUsd ?? 0))}</span>
+            <span className={rlp.inRange ? 'text-up' : 'text-down'}>{rlp.inRange ? 'In range' : 'Out of range'}</span>
+            <span className="h-1.5 w-1.5 rounded-full" style={{ background: getChain('robinhood').color }} />
+          </Link>,
+        ]
+      : []),
+    ...items.map((t, k) => (
       <Link key={`${dup ? 'b' : 'a'}${t.id}`} to={t.positionId ? `/pool/${t.positionId}` : '/agent#log'} className="flex shrink-0 items-center gap-2 px-5 font-mono text-[11px] uppercase tracking-[0.08em] text-muted hover:text-ink" tabIndex={dup ? -1 : 0}>
         <span className="text-dim">{k + 1}</span>
         <TokenArt seed={t.artSeed} ticker={t.symbol} className="h-4 w-4 rounded-full" />
@@ -221,7 +235,8 @@ function Ticker() {
         <span className={t.verdict === 'entered' ? 'text-up' : t.rugged ? 'text-down' : 'text-dim'}>{t.verdict === 'entered' ? 'In' : t.rugged ? 'Rug' : 'Passed'}</span>
         <span className="h-1.5 w-1.5 rounded-full" style={{ background: getChain(t.chain).color }} />
       </Link>
-    ))
+    )),
+  ]
   return (
     <div className="fixed inset-x-0 bottom-0 z-30 h-[34px] overflow-hidden border-t border-white/[0.06] bg-black/90 backdrop-blur" aria-label="Pools the agent looked at most recently">
       <div className="marquee flex h-full w-max items-center">

@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom'
 import { getChain } from '../lib/chains'
-import { fmtUsd, timeAgo } from '../lib/format'
-import { isInRange, positionPnl, type Position, type World } from '../lib/world'
+import { fmtAmount, fmtUsd, timeAgo } from '../lib/format'
+import { isInRange, positionPnl, spareUsd, type Position, type World } from '../lib/world'
 import { Floor } from './Floor'
 import { aprText, feeApr } from './kit'
 import { TokenArt } from './TokenArt'
@@ -29,6 +29,9 @@ export function PoolCard({ pos, w }: { pos: Position; w: World }) {
   const pct = pnl / Math.max(1e-9, pos.depositedUsd)
   const active = pos.status === 'active'
   const inRange = active && isInRange(pos, tok)
+  // coins a mint did not take, kept in the wallet beside the range: part of the position's value
+  const spare = spareUsd(pos)
+  const spareText = [(pos.spareTokens ?? 0) > 0 ? fmtAmount(pos.spareTokens ?? 0, tok.symbol) : '', (pos.spareEth ?? 0) > 0 ? fmtAmount(pos.spareEth ?? 0, pos.pair) : ''].filter(Boolean).join(' + ')
   return (
     <Link
       to={`/pool/${pos.id}`}
@@ -69,6 +72,12 @@ export function PoolCard({ pos, w }: { pos: Position; w: World }) {
             <span>Yearly rate</span>
             <span className="num">{aprText(feeApr(pos, w.now))}</span>
           </span>
+          {spare >= 0.01 && (
+            <span className="pill" title={`Kept beside the range: ${spareText}. It counts in the position's value.`}>
+              <span>Left over</span>
+              <span className="num">{fmtUsd(spare)}</span>
+            </span>
+          )}
         </div>
       </div>
       <div className="relative flex items-end justify-between gap-3 border-t border-white/[0.06] bg-gradient-to-b from-black/40 to-black px-4 pb-4 pt-3">

@@ -85,6 +85,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
             ['Prop AMM', 'Ratchet’s own trading desk. Phase 1: agent-managed own liquidity in plain pools. Phase 2: a pool where Ratchet sets the price itself, from the live market price, instead of a formula setting it.'],
             ['Spread', 'The gap between the price it buys at and the price it sells at. That gap is what it earns on each trade.'],
             ['Arbitrage', 'Trading a pool whose price has drifted from the market back to the right price, and keeping the difference.'],
+            ['Market making', `Keeping both coins of a pool in a range around the price so that buyers and sellers always find a price. The treasury does this in ${TOKEN}’s own pool, and the fees go to the burn.`],
           ]}
         />
         <P>The rest of this page explains each part in detail.</P>
@@ -121,7 +122,7 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
     body: (
       <>
         <P>
-          The agent runs on two chains, Robinhood Chain and Elysium, with one process and one treasury wallet per chain. On each it reads the Uniswap v4 PoolManager directly: every <B>Initialize</B> (a new pool), every <B>Swap</B> and every <B>ModifyLiquidity</B>. It sees a new pool in the block it is created, before it shows up on any screener, and it rebuilds each pool’s liquidity from its events, so a liquidity pull is caught the moment it happens. It trades hookless pools against the chain’s gas coin: TOKEN/ETH at 1% on Robinhood Chain, TOKEN/HYPE at 0.5% and 1% on Elysium. Pools run by a launchpad hook are not traded yet.
+          The agent runs on two chains, Robinhood Chain and Elysium, with one process and one treasury wallet per chain. On each it reads the Uniswap v4 PoolManager directly: every <B>Initialize</B> (a new pool), every <B>Swap</B> and every <B>ModifyLiquidity</B>. It sees a new pool in the block it is created, before it shows up on any screener, and it rebuilds each pool’s liquidity from its events, so a liquidity pull is caught the moment it happens. It trades hookless pools against the chain’s gas coin: TOKEN/ETH at 1% on Robinhood Chain, TOKEN/HYPE at 0.5% and 1% on Elysium. The agent’s screening skips pools run by a launchpad hook; the treasury’s own market making in the QHooks ${TOKEN} pool is the exception, and it is described under the Prop AMM below.
         </P>
         <P>
           A pool is then watched for {POLICY.observeMinutes} minutes of trading before it is scored. It needs at least {fmtUsd(POLICY.minLiquidityUsd)} of exit liquidity, counted as twice the ETH or HYPE actually in the pool, so launch supply parked above the price does not count. Launch-stage tokens are scored as soon as that window closes, which is what makes the up-only range below possible.
@@ -273,6 +274,9 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
           Every {POLICY.collectEveryHours} hours the agent collects the fees from its open positions; fees paid in the token are sold for ETH. The ETH buys ${TOKEN} in its pool, and the router sends it straight to the burn address in the same transaction. Each buyback is in the burn log with its transaction. Until ${TOKEN}’s address is configured, fees wait in a fee vault that is kept apart from the principal and shown on the dashboard; the first buyback spends all of it. ${TOKEN} trades on Robinhood Chain, so fees earned on Elysium (in HYPE) wait in Elysium’s vault until they are bridged to Robinhood Chain; each transfer is logged, and they burn with the next buyback there.
         </P>
         <P>
+          The treasury’s market making in ${TOKEN}’s own pool pays the burn too: the ${TOKEN} half of its fees is sent to the burn address the moment they are collected, and the ETH half is set aside in the vault for the next buyback.
+        </P>
+        <P>
           The Prop AMM’s profit joins the same vault. Every hour, whatever it has newly made after gas goes to the burn: the treasury sets that much aside, and the coins the Prop AMM trades with stay in place as its capital. Profit counts the cautious way, the smaller of what its trades made over the fair price and how far it is ahead of simply holding its coins, so a gain from the price alone never counts and a loss is never paid out.
         </P>
         <P>
@@ -327,6 +331,9 @@ const SECTIONS: { id: string; title: string; body: ReactNode }[] = [
             </>,
             <>
               <B>Phase 2: its own quotes through the hook.</B> On Robinhood Chain, a Uniswap v4 pool where Ratchet is the only market maker: a hook fills every swap at the buy or sell price the agent posted, Binance’s live price plus a small gap, the spread. A posted price expires after 60 seconds. It returns once routers send swaps to the hook; until then the hook posts nothing and its coins stay parked in it, still counted in the treasury.
+            </>,
+            <>
+              <B>Market making in ${TOKEN}’s own pool.</B> On Robinhood Chain the treasury keeps ETH and ${TOKEN} in a range of about ±30% around the price in the QHooks WETH/${TOKEN} pool, which charges a 3% fee. When the price leaves the range for a while, the agent moves the range back around it on one side, with the coin it already holds, so it never sells ${TOKEN} to do it. Every 4 hours it collects the fees: the ${TOKEN} is burned at once and the ETH is set aside for the buyback. There is no stop-loss; the owners can close it at any time. The live figures are on the <Link to="/pool/ratchet" className="text-ink underline underline-offset-4">${TOKEN} pool page</Link>.
             </>,
             <>
               <B>Elysium: fixing prices that drift.</B> Swaps in the public HYPE and USDC pool sometimes leave its price off the market for a few seconds. The agent trades the pool back to the right price and keeps the difference. It only trades when the difference beats the pool fee and the network cost, at most $25 at a time.

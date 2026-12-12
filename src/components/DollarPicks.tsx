@@ -28,7 +28,7 @@ export function DollarPicksCard({ d, now }: { d: DollarPicksView; now: number })
       </p>
       {d.reason && <p className="px-5 pt-2 text-[13px] text-dim">{d.reason}</p>}
       <div className="mt-4 grid grid-cols-2 gap-px border-y border-line bg-line md:grid-cols-4">
-        <Cell label="Working now" value={fmtUsd(d.valueUsd, { compact: false })} sub={`${open.length} open · ${closed.length} closed`} />
+        <Cell label="Working now" value={fmtUsd(d.valueUsd, { compact: false })} sub={`${open.length} open · ${d.book?.closed ?? closed.length} closed`} />
         <Cell label="Fees earned" value={<Signed value={d.feesUsd} f={fine} />} sub={d.startedAt ? `since ${new Date(d.startedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}` : ''} />
         <Cell label="Given to the burn" value={fine(d.toBurnUsd ?? 0)} sub="From fees earned" />
         <Cell label="Picks read" value={<span className="num">{d.picks.length}</span>} sub={d.picksAt ? `${timeAgo(d.picksAt, now)} ago · ${d.picks.filter((p) => p.wanted).length} qualify` : 'Waiting for the pool finder'} />
@@ -41,7 +41,9 @@ export function DollarPicksCard({ d, now }: { d: DollarPicksView; now: number })
                 <th className="py-2 font-normal">Pair</th>
                 <th className="py-2 font-normal">Range</th>
                 <th className="py-2 text-right font-normal">Deposit</th>
-                <th className="py-2 text-right font-normal">Worth</th>
+                <th className="py-2 text-right font-normal" title="Worth now (or what came back), and the result after gas with its fees in; the Pools page shows the principal, fees aside">
+                  Worth · with fees
+                </th>
                 <th className="hidden py-2 text-right font-normal sm:table-cell">Fees</th>
                 <th className="py-2 text-right font-normal">vs holding</th>
                 <th className="hidden py-2 pl-4 font-normal md:table-cell">Last</th>
@@ -110,8 +112,8 @@ function PickRow({ p, now }: { p: DollarPickRow; now: number }) {
       <td className="num py-2 text-right">{fmtUsd(p.depositUsd, { compact: false })}</td>
       <td className="py-2 text-right">
         <span className="num">{fmtUsd(p.worthUsd, { compact: false })}</span>
-        <span className="block text-[12px]">
-          <Signed value={p.pnlUsd} f={fine} />
+        <span className="block text-[12px]" title={`After gas, fees included. Principal, fees aside: ${p.pnlUsd - p.feesUsd >= 0 ? '+' : '−'}${fine(p.pnlUsd - p.feesUsd)}`}>
+          <Signed value={p.pnlUsd} f={fine} /> <span className="text-dim">with fees</span>
         </span>
       </td>
       <td className="num hidden py-2 text-right sm:table-cell">{fine(p.feesUsd)}</td>

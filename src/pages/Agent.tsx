@@ -3,10 +3,11 @@ import { useMemo, useState } from 'react'
 import { AgentChat } from '../components/AgentChat'
 import { DollarPicksCard } from '../components/DollarPicks'
 import { Card, ChainBadge, FeedItem, PageHead } from '../components/kit'
-import { fmtNum, fmtUsd } from '../lib/format'
+import { RatchetLpPanel } from '../components/RatchetLpPanel'
+import { fmtAmount, fmtNum, fmtUsd } from '../lib/format'
 import { FACTORS, GATES, POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
-import type { EventKind } from '../lib/world'
+import { dollarPickRows, ratchetLpView, type EventKind } from '../lib/world'
 import { TOKEN } from '../lib/config'
 
 const FILTERS: { key: string; label: string; kinds: EventKind[] | null }[] = [
@@ -47,6 +48,11 @@ export function Agent() {
   const passedGates = w.candidates - w.rejectedByLiquidity - w.rejectedByGate
   const kinds = FILTERS.find((f) => f.key === filter)?.kinds ?? null
   const log = w.events.filter((e) => !kinds || kinds.includes(e.kind))
+  // the treasury's positions beside the agent's own: they do not count against its position cap
+  const rlp = ratchetLpView(w)
+  const rlpOpen = rlp?.position?.status === 'active'
+  const picksOpen = dollarPickRows(w).filter((p) => p.status === 'active').length
+  const beside = [...(rlpOpen ? [`$${TOKEN} market making`] : []), ...(picksOpen ? [`${picksOpen} dollar pick${picksOpen > 1 ? 's' : ''}`] : [])]
 
   return (
     <div>
@@ -76,9 +82,14 @@ export function Agent() {
                     <div key={c.chain}>
                       <ChainBadge chain={c.chain} /> <span className="text-dim">· {c.mode === 'live' ? 'live' : 'paper'}</span>
                       {c.wallet && (
-                        <a className="block font-mono text-[12px] text-muted underline underline-offset-2" href={`${c.explorer}/address/${c.wallet}`} target="_blank" rel="noreferrer">
-                          treasury {c.wallet.slice(0, 6)}…{c.wallet.slice(-4)} · {fmtUsd(c.walletEth * c.ethUsd)}
-                        </a>
+                        <>
+                          <a className="block font-mono text-[12px] text-muted underline underline-offset-2" href={`${c.explorer}/address/${c.wallet}`} target="_blank" rel="noreferrer" title={`The treasury wallet on ${c.chainName}. The treasury's whole value is on the home page; this is only the ${c.native} in the wallet.`}>
+                            treasury {c.wallet.slice(0, 6)}…{c.wallet.slice(-4)}
+                          </a>
+                          <span className="block font-mono text-[12px] text-dim">
+                            {fmtAmount(c.walletEth, c.native)} in the wallet · {fmtUsd(c.walletEth * c.ethUsd, { compact: false })}
+                          </span>
+                        </>
                       )}
                     </div>
                   ))}
@@ -92,6 +103,7 @@ export function Agent() {
                 <dt className="label">Positions</dt>
                 <dd className="mt-1">
                   {all.filter((p) => p.status === 'active').length} of {POLICY.maxPositions}
+                  {beside.length > 0 && <span className="block text-[12px] text-dim">+ {beside.join(', ')}</span>}
                 </dd>
               </div>
               <div>
@@ -120,6 +132,12 @@ export function Agent() {
           <DollarPicksCard d={d} now={w.now} />
         </div>
       ))}
+
+      {rlp?.position && (
+        <div className="mt-3">
+          <RatchetLpPanel view={rlp} now={w.now} />
+        </div>
+      )}
 
       <section className="mt-10" id="rules">
         <p className="label">Rulebook</p>

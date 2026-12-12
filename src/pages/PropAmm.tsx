@@ -2,11 +2,12 @@ import { Check, Minus, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { Card, ChainBadge, PageHead, Signed, Tag, useSize } from '../components/kit'
+import { RatchetLpPanel } from '../components/RatchetLpPanel'
 import { Empty } from '../components/ui'
 import type { ChainId } from '../lib/chains'
 import { fmtAmount, fmtPrice, fmtUsd, shortAddr, timeAgo } from '../lib/format'
 import { API } from '../lib/api'
-import type { OwnLpRow, OwnLpView } from '../lib/world'
+import type { OwnLpRow, OwnLpView, RatchetLpView } from '../lib/world'
 import { Scouts } from './PropAmmScouts'
 
 interface Fill {
@@ -70,6 +71,8 @@ interface View {
   parked?: { hook: string; native: number; stable: number; totalUsd: number; paused: boolean; at: number } | null
   /** Phase 1, agent-managed own liquidity on this chain. */
   ownLp?: OwnLpView | null
+  /** The treasury's market making in $RATCHET's own pool, on $RATCHET's chain. */
+  ratchetLp?: RatchetLpView | null
 }
 interface TakerTrade {
   t: number
@@ -194,6 +197,7 @@ const signedFine = (x: number) => `${x >= 0 ? '+' : '−'}${fine(Math.abs(x))}`
 export function PropAmm() {
   const { data, failed } = usePropAmm()
   const chains = data?.chains ?? []
+  const rlp = chains.find((v) => v.ratchetLp?.position)
   // The operator's view (live checks, loss limits, errors) opens with ?ops: #/propamm?ops
   const ops = new URLSearchParams(useLocation().search).has('ops')
   return (
@@ -210,6 +214,12 @@ export function PropAmm() {
       {!data && !failed && <Empty title="Loading…" />}
       {data && !chains.length && <Empty title="Starting">The agent server is starting the market maker.</Empty>}
       <OwnLpPanel views={chains.map((v) => v.ownLp).filter((x): x is OwnLpView => !!x)} now={data?.now ?? Date.now()} ops={ops} />
+      {rlp?.ratchetLp && (
+        <>
+          <p className="label mb-3 mt-6">The treasury's market making in $RATCHET's own pool</p>
+          <RatchetLpPanel view={{ ...rlp.ratchetLp, chain: rlp.chain }} now={data?.now ?? Date.now()} />
+        </>
+      )}
       <p className="label mb-3 mt-6">Phase 2: own quotes through the hook</p>
       <div className="grid gap-4">
         {chains.map((v) => (
@@ -387,7 +397,7 @@ function OwnLpPanel({ views, now, ops }: { views: OwnLpView[]; now: number; ops:
   const closed = rows.filter((p) => p.status === 'closed')
   const waiting = views.flatMap((v) => v.entries.filter((e) => !v.positions.some((p) => p.entryId === e.id && p.status !== 'closed' && !p.paper)).map((e) => ({ ...e, chain: v.chain as ChainId, mode: v.mode })))
   return (
-    <Card title="Phase 1: Agent-managed own liquidity" right={<span className="flex gap-2">{views.map((v) => <Tag key={v.chain} tone={v.live ? 'accent' : 'plain'} title={v.reason}>{v.chain} · {v.mode}</Tag>)}</span>} pad={false}>
+    <Card title="Phase 1: Agent-managed own liquidity" right={<span className="flex flex-wrap justify-end gap-2">{views.map((v) => <Tag key={v.chain} tone={v.live ? 'accent' : 'plain'} title={v.reason}>{v.chain} · {v.mode}</Tag>)}</span>} pad={false}>
       <p className="px-5 pb-4 text-[13px] leading-relaxed text-muted">
         The agent's own ranges in plain Uniswap pools (no hook). Each one is marked every minute on the pool's real price and fees, net of the protocol's cut. It collects at $2 of fees (or weekly) and changes them into ETH for the burn; it pauses after 24 hours out of range and goes back in after 24 hours only if the pool's real volume and the cost check pass; it stops at −15% of the dollars put in or −5% against holding. Paper positions follow the same rules with nothing sent.
       </p>

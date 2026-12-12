@@ -12,6 +12,7 @@ import { API } from '../lib/api'
 import { getChain } from '../lib/chains'
 import { fmtDateTime, fmtNum, fmtPct, fmtUsd, shortAddr, timeAgo } from '../lib/format'
 import { usePoolsApi, type CandlesAnswer, type PoolRow } from '../lib/pools'
+import { rlpPrincipal, rlpVsHold } from '../lib/figures'
 import { RATCHET_POOL } from '../lib/reviewedPools'
 import { useWorld } from '../lib/store'
 import { DAY, HOUR, type PricePoint } from '../lib/world'
@@ -80,11 +81,17 @@ export function RatchetPool() {
   const active = p?.status === 'active'
   const inRange = active && p?.inRange === true
   const held = p ? (p.closedAt ?? now) - p.openedAt : 0
-  const owed = p?.owedUsd ?? 0
-  const principal = p ? p.worthUsd - owed - p.depositUsd : 0
-  // against holding the coins it put in: the range alone, fees aside (vsHoldUsd counts the uncollected
-  // fees and the gas in)
-  const vsHold = p && p.vsHoldUsd !== null ? p.vsHoldUsd + p.gasUsd - owed : null
+  const owed = active ? (p?.owedUsd ?? 0) : 0
+  // after gas, fees aside; the ETH put in is counted before the opening's buy of $RATCHET, so that
+  // buy's cost (the pool fee, the launchpad's cut and the price it moved) is inside
+  const principal = p ? rlpPrincipal(p) : 0
+  const entry = p?.entryCostUsd ?? null
+  // against holding the coins it bought at the opening, fees aside, after gas and that buy
+  const vsHold = p ? rlpVsHold(p) : null
+  const after = `after gas${entry !== null ? ` and the ${fmtUsd(entry, { compact: false })} opening buy` : ''}`
+  // holding is valued at today's prices, so the buy's cost is too: the $RATCHET it did not get, at today's price
+  const entryNow = p?.entryCostNowUsd ?? null
+  const afterNow = `after gas${entryNow !== null ? ` and the opening buy (${fmtUsd(entryNow, { compact: false })} at today's $RATCHET price)` : entry !== null ? ` and the ${fmtUsd(entry, { compact: false })} opening buy` : ''}`
   const apr = p && p.depositUsd > 0 ? (p.feesUsd / p.depositUsd) * ((365 * DAY) / Math.max(HOUR, held)) : 0
   const band = p && active && p.loPerM && p.hiPerM ? { lo: p.loPerM / 1e6, hi: p.hiPerM / 1e6, label: 'OUR RANGE' } : undefined
   const scrollToDeposit = () => document.getElementById('deposit')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -131,11 +138,11 @@ export function RatchetPool() {
       <section className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
         {[
           { k: 'Deposited', v: p ? fmtUsd(p.depositUsd) : dash, s: p ? `${timeAgo(p.openedAt, now)} ago, from the treasury` : 'no position yet' },
-          { k: active || !p ? 'Value now' : 'Returned', v: p ? fmtUsd(p.worthUsd) : dash, s: !p ? '' : active ? 'if withdrawn now, fees included' : `closed ${timeAgo(p.closedAt ?? now, now)} ago` },
-          { k: 'Principal', v: p ? <Signed value={principal} /> : dash, s: p ? fmtPct(principal / Math.max(1e-9, p.depositUsd)) : '' },
+          { k: active || !p ? 'Value now' : 'Returned', v: p ? fmtUsd(p.worthUsd - owed) : dash, s: !p ? '' : active ? 'in the range and beside it, fees aside' : `closed ${timeAgo(p.closedAt ?? now, now)} ago` },
+          { k: 'Principal', v: p ? <Signed value={principal} /> : dash, s: p ? `${fmtPct(principal / Math.max(1e-9, p.depositUsd), 2)} ${after}` : '' },
           { k: 'Fees → burn', v: p ? <span className="text-accent">{fmtUsd(p.feesUsd)}</span> : dash, s: p ? `${fmtUsd(owed, { compact: false })} waiting for the next collection` : '' },
           { k: 'Fee APR', v: p ? aprText(apr) : dash, s: p ? `over ${held < DAY ? `${Math.max(1, Math.round(held / HOUR))}h` : `${(held / DAY).toFixed(1)} days`}` : '' },
-          { k: 'vs holding', v: vsHold !== null ? <Signed value={vsHold} /> : dash, s: 'impermanent loss, fees excluded' },
+          { k: 'vs holding', v: vsHold !== null ? <Signed value={vsHold} /> : dash, s: `the coins it bought, fees aside, ${afterNow}` },
         ].map((x) => (
           <div key={x.k} className="panel px-4 py-3.5">
             <p className="label">{x.k}</p>
@@ -177,7 +184,8 @@ export function RatchetPool() {
         <div className="space-y-3">
           <Card title="How the treasury makes this market" right={p ? <span className="label">{fmtDateTime(p.openedAt)}</span> : undefined}>
             <p className="text-[15px] leading-relaxed">
-              The treasury puts ETH into $RATCHET’s own launch pool: it buys the $RATCHET half in the pool and holds both coins in a range of ±{view?.widthPct ?? 30}% around the price, so buyers and sellers find liquidity near the price. When the price stays out of the range for {view?.recentreMin ?? 30} minutes it moves the range back around it. Every {view?.collectHours ?? 4} hours it collects the fees: the $RATCHET part is burned at once, and the ETH part joins the next $RATCHET buyback.
+              The treasury puts ETH into $RATCHET’s own launch pool: it buys the $RATCHET half in the pool and holds both coins in a range of ±{view?.widthPct ?? 30}% around the price, so buyers and sellers find liquidity near the price. When the price stays out of the range for {view?.recentreMin ?? 30} minutes it moves the range back around it. Every {view?.collectHours ?? 4} hours it collects the fees: the $RATCHET part is burned at once, and the ETH part is set aside in the buyback vault within the hour, so it burns with the next $RATCHET buyback.
+              {entry !== null && p ? ` Its opening bought the $RATCHET half in this pool, which cost ${fmtUsd(entry, { compact: false })} (${(p.entryCostPct ?? 0).toFixed(2)}%) against the pool's price: the ${P.fee / 1e4}% fee, the launchpad's cut and the price it moved. The principal and the comparison with holding count it.` : ''}
             </p>
             {view?.reason ? <p className="mt-3 text-[13px] text-muted">Now: {view.reason}</p> : null}
             {!view && <p className="mt-3 text-[13px] text-muted">Waiting for the treasury’s figures.</p>}
@@ -262,6 +270,24 @@ export function RatchetPool() {
                 <Row k="In range">{active ? (inRange ? 'yes' : 'no') : dash}</Row>
                 <Row k="Holds">{p.eth != null && p.ratchet != null ? `${fmtNum(p.eth, 4)} ETH + ${fmtNum(p.ratchet, 0)} $RATCHET` : dash}</Row>
                 <Row k="$RATCHET burned from its fees">{fmtNum(p.burnedRatchet ?? 0, 0)}</Row>
+                {view?.toBurnUsd !== undefined && (
+                  <Row k="ETH fees set aside for the burn">
+                    {view.toBurnUsd >= 0.005 ? fmtUsd(view.toBurnUsd, { compact: false }) : 'none yet'}
+                    {(view.ethFeesWaitingUsd ?? 0) >= 0.005 ? ` · ${fmtUsd(view.ethFeesWaitingUsd ?? 0, { compact: false })} waiting` : ''}
+                  </Row>
+                )}
+                {entry !== null && (
+                  <Row k="Opening buy of $RATCHET">
+                    {p.entryTx ? (
+                      <a href={`${CHAIN.explorer}/tx/${p.entryTx}`} target="_blank" rel="noreferrer" className="underline underline-offset-2">
+                        {fmtUsd(entry, { compact: false })} ({(p.entryCostPct ?? 0).toFixed(2)}%)
+                      </a>
+                    ) : (
+                      `${fmtUsd(entry, { compact: false })} (${(p.entryCostPct ?? 0).toFixed(2)}%)`
+                    )}
+                    {entryNow !== null && Math.abs(entryNow - entry) >= 0.005 ? ` · ${fmtUsd(entryNow, { compact: false })} at today's price` : ''}
+                  </Row>
+                )}
                 <Row k="Re-centred">{p.rebalances ?? 0}×</Row>
                 <Row k="Gas so far">{fmtUsd(p.gasUsd, { compact: false })}</Row>
                 <Row k="Position NFT">

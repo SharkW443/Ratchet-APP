@@ -1,25 +1,49 @@
 import { LayoutGrid, List, Search } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Card, PageHead, PositionsTable, Stat, feeApr } from '../components/kit'
+import { Card, PageHead, PositionsTable, Stat, feeApr, type TableRow } from '../components/kit'
+import { DollarPickCard, pickRow, rlpRow } from '../components/OtherPositions'
 import { PoolCard } from '../components/PoolCard'
-import { RatchetLpCard, RatchetLpNote, useRatchetLp } from '../components/RatchetLpCard'
+import { RatchetLpCard, RatchetLpNote } from '../components/RatchetLpCard'
 import { Empty, Select } from '../components/ui'
 import { CHAINS, type ChainId } from '../lib/chains'
 import { RATCHET_ADDRESS, TOKEN } from '../lib/config'
 import { fmtUsd } from '../lib/format'
 import { useWorld } from '../lib/store'
-import { positionPnl, positionValue, type Position } from '../lib/world'
+import { dollarPickRows, feesEarned, positionCounts, positionPnl, positionValue, ratchetLpView, spareUsd, type Position } from '../lib/world'
 
 type Status = 'active' | 'exited' | 'all'
-type Kind = 'all' | 'join' | 'create' | 'upOnly'
+type Kind = 'all' | 'join' | 'create' | 'upOnly' | 'mm' | 'dollar'
 type Sort = 'fees' | 'apr' | 'pnl' | 'value' | 'newest'
 
 const KINDS: { value: Kind; label: string }[] = [
   { value: 'all', label: 'Strategy · All' },
   { value: 'join', label: 'Strategy · Range' },
   { value: 'upOnly', label: 'Strategy · Up-only' },
+  { value: 'mm', label: 'Strategy · Market making' },
+  { value: 'dollar', label: 'Strategy · Dollar pick' },
 ]
+
+/** One position on this page: the agent's own, the $RATCHET market making or a dollar pick. */
+interface Item {
+  key: string
+  status: 'active' | 'exited'
+  chain: ChainId
+  kind: Kind
+  /** Lower-case words a search matches (an address only whole): ticker, name, address. */
+  words: string[]
+  name: string
+  fees: number
+  apr: number
+  /** Principal change over what went in, fees aside; `won`: principal plus fees above zero. */
+  pnlPct: number
+  won: boolean
+  /** What it is worth now while open, what went in once closed. */
+  size: number
+  openedAt: number
+  row: TableRow
+  card: ReactNode
+}
 
 const SORTS: { value: Sort; label: string }[] = [
   { value: 'fees', label: 'Sort · Fees' },
@@ -49,47 +73,65 @@ export function Pools() {
   }, [params])
 
   const all = useMemo(() => w.positionOrder.map((id) => w.positions[id]), [w, v])
+  // The treasury's market making in $RATCHET's own pool (propamm/ratchetLp.ts) and the dollar picks
+  // (agent/dollarPicks.ts) live outside the agent's positions; they are listed and counted with them.
+  const items = useMemo(() => {
+    const out: Item[] = all.map((p: Position) => {
+      const t = w.tokens[p.tokenId]
+      const pnl = positionPnl(p, t)
+      return {
+        key: p.id, status: p.status, chain: p.chain, kind: kindOf(p), words: [t.symbol.toLowerCase(), t.name.toLowerCase(), t.address.toLowerCase()], name: `$${t.symbol}`,
+        fees: p.feesUsd, apr: feeApr(p, w.now), pnlPct: pnl / p.depositedUsd, won: pnl + p.feesUsd > 0,
+        size: p.status === 'active' ? positionValue(p, t) + spareUsd(p) : p.depositedUsd, openedAt: p.openedAt, row: p, card: <PoolCard key={p.id} pos={p} w={w} />,
+      }
+    })
+    const rlp = ratchetLpView(w)
+    const rr = rlp ? rlpRow(rlp, rlp.chain as ChainId, w.now) : null
+    if (rlp && rr) {
+      out.push({
+        key: rr.key, status: rlp.position!.status === 'active' ? 'active' : 'exited', chain: rr.chain, kind: 'mm', words: ['ratchet', RATCHET_ADDRESS.toLowerCase()], name: `$${TOKEN}`,
+        fees: rr.feesUsd, apr: rr.apr, pnlPct: rr.principalUsd / Math.max(1e-9, rr.depositUsd), won: rr.principalUsd + rr.feesUsd > 0,
+        size: rr.valueUsd ?? rr.depositUsd, openedAt: rr.openedAt, row: rr, card: <RatchetLpCard key={rr.key} view={rlp} now={w.now} />,
+      })
+    }
+    for (const p of dollarPickRows(w)) {
+      const r = pickRow(p, w.now)
+      out.push({
+        key: r.key, status: p.status, chain: p.chain, kind: 'dollar', words: [p.symbol.toLowerCase(), p.pair.toLowerCase()], name: p.pair,
+        fees: r.feesUsd, apr: r.apr, pnlPct: r.principalUsd / Math.max(1e-9, r.depositUsd), won: r.principalUsd + r.feesUsd > 0,
+        size: r.valueUsd ?? r.depositUsd, openedAt: r.openedAt, row: r, card: <DollarPickCard key={r.key} p={p} now={w.now} />,
+      })
+    }
+    return out
+  }, [all, w, v])
   const list = useMemo(() => {
     const query = q.trim().toLowerCase().replace(/^\$/, '')
-    const key: Record<Sort, (p: Position) => number> = {
-      fees: (p) => p.feesUsd,
-      apr: (p) => feeApr(p, w.now),
-      pnl: (p) => positionPnl(p, w.tokens[p.tokenId]) / p.depositedUsd,
-      value: (p) => (p.status === 'active' ? positionValue(p, w.tokens[p.tokenId]) : p.depositedUsd),
+    const key: Record<Sort, (p: Item) => number> = {
+      fees: (p) => p.fees,
+      apr: (p) => p.apr,
+      pnl: (p) => p.pnlPct,
+      value: (p) => p.size,
       newest: (p) => p.openedAt,
     }
-    return all
+    return items
       .filter((p) => status === 'all' || p.status === status)
       .filter((p) => chain === 'all' || p.chain === chain)
-      .filter((p) => kind === 'all' || kindOf(p) === kind)
-      .filter((p) => {
-        if (!query) return true
-        const t = w.tokens[p.tokenId]
-        return t.symbol.toLowerCase().includes(query) || t.name.toLowerCase().includes(query) || t.address.toLowerCase() === query
-      })
+      .filter((p) => kind === 'all' || p.kind === kind)
+      .filter((p) => !query || p.words.some((x) => (x.startsWith('0x') && x.length === 42 ? x === query : x.includes(query))))
       .sort((a, b) => key[sort](b) - key[sort](a))
-  }, [all, status, chain, kind, sort, q, w, v])
+  }, [items, status, chain, kind, sort, q])
+  const rlp = ratchetLpView(w)
+  const showRlp = list.some((p) => p.kind === 'mm')
 
-  // The treasury's market making in $RATCHET's own pool (propamm/ratchetLp.ts) lives outside the
-  // agent's positions; it is shown first, and counted in the totals above.
-  const rlp = useRatchetLp()
-  const rp = rlp?.position ?? null
-  const rq = q.trim().toLowerCase().replace(/^\$/, '')
-  const showRlp =
-    !!rp &&
-    (status === 'all' || (status === 'active') === (rp.status === 'active')) &&
-    (chain === 'all' || chain === 'robinhood') &&
-    kind === 'all' &&
-    (!rq || 'ratchet'.includes(rq) || rq === RATCHET_ADDRESS.toLowerCase())
-
-  const exited = all.filter((p) => p.status === 'exited')
-  const winners = exited.filter((p) => positionPnl(p, w.tokens[p.tokenId]) + p.feesUsd > 0).length
-  const fees = all.reduce((s, p) => s + p.feesUsd, 0) + (rp?.feesUsd ?? 0)
-  const best = [...all].sort((a, b) => b.feesUsd - a.feesUsd)[0]
-  const rlpBest = !!rp && (!best || rp.feesUsd > best.feesUsd)
-  const opened = all.length + (rp ? 1 : 0)
-  const activeCount = all.length - exited.length + (rp?.status === 'active' ? 1 : 0)
-  const closedCount = exited.length + (rp && rp.status !== 'active' ? 1 : 0)
+  // the books' own counts and fees: the server sends only the latest rows of the dollar picks and the
+  // market making, so the list can be shorter than the totals
+  const counts = positionCounts(w)
+  const fees = feesEarned(w)
+  const best = [...items].sort((a, b) => b.fees - a.fees)[0]
+  const opened = counts.opened
+  const activeCount = counts.active
+  const closedCount = counts.closed
+  const winners = counts.closedAhead
   const chainOptions: { value: ChainId | 'all'; label: string }[] = [{ value: 'all', label: 'Chain · All' }, ...CHAINS.map((c) => ({ value: c.id, label: `Chain · ${c.name.replace(' Chain', '')}` }))]
 
   return (
@@ -101,12 +143,8 @@ export function Pools() {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Positions opened" value={opened} sub={`${activeCount} active, ${closedCount} closed`} />
         <Stat label="Fees earned" value={fmtUsd(fees)} sub={`all of it buys and burns $${TOKEN}`} accent />
-        <Stat label="Closed with a profit" value={`${exited.length ? Math.round((winners / exited.length) * 100) : 0}%`} sub="principal change plus fees, on closed positions" />
-        <Stat
-          label="Top earner"
-          value={rlpBest ? '$RATCHET' : best ? `$${w.tokens[best.tokenId].symbol}` : '—'}
-          sub={rlpBest && rp ? `${fmtUsd(rp.feesUsd)} in fees` : best ? `${fmtUsd(best.feesUsd)} in fees` : 'no positions yet'}
-        />
+        <Stat label="Closed with a profit" value={`${closedCount ? Math.round((winners / closedCount) * 100) : 0}%`} sub={`principal change plus fees, on ${closedCount} closed position${closedCount === 1 ? '' : 's'}`} />
+        <Stat label="Top earner" value={best ? <span className={best.name.length > 6 ? 'text-[24px] sm:text-[40px]' : ''}>{best.name}</span> : '—'} sub={best ? `${fmtUsd(best.fees)} in fees` : 'no positions yet'} />
       </div>
 
       <div className="mt-10 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
@@ -141,18 +179,13 @@ export function Pools() {
       </div>
 
       <div className="mt-4">
-        {!list.length && !showRlp ? (
-          <Empty title={all.length ? 'No positions match' : 'No positions yet'}>{all.length ? 'Try another chain, strategy or status.' : 'The agent is screening new pools. Its decisions are in the log on the Agent page.'}</Empty>
+        {!list.length ? (
+          <Empty title={items.length ? 'No positions match' : 'No positions yet'}>{items.length ? 'Try another chain, strategy or status.' : 'The agent is screening new pools. Its decisions are in the log on the Agent page.'}</Empty>
         ) : view === 'grid' ? (
-          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-            {showRlp && rlp && <RatchetLpCard view={rlp} now={w.now} />}
-            {list.map((p) => (
-              <PoolCard key={p.id} pos={p} w={w} />
-            ))}
-          </div>
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{list.map((p) => p.card)}</div>
         ) : (
           <Card pad={false}>
-            <PositionsTable list={list} w={w} />
+            <PositionsTable list={list.map((p) => p.row)} w={w} />
           </Card>
         )}
         {showRlp && rlp && <RatchetLpNote view={rlp} />}

@@ -174,6 +174,27 @@ function shareOwnLp() {
 setTimeout(shareOwnLp, 120_000).unref()
 setInterval(shareOwnLp, 5 * 60_000).unref()
 
+/** Every minute each agent hears how many positions earn fees on the other chains (the agent's own,
+ *  the dollar picks, the $RATCHET market making, live own liquidity): fees bridged from there feed its
+ *  buyback, which counts them among its sources. */
+function shareSources() {
+  const count = (c: ChainKey) => {
+    const w = workers.get(c)
+    if (!w?.world || w.world.live?.mode !== 'live') return 0
+    const own = Object.values((w.world.positions ?? {}) as Record<string, Obj>).filter((p) => p.status === 'active').length
+    const picks = ((w.world.dollarPicks ?? []) as Obj[]).flatMap((d) => (d.positions ?? []) as Obj[]).filter((p) => p.status === 'active').length
+    const rlp = ((w.propamm?.ratchetLp as Obj | null | undefined)?.position as Obj | null | undefined)?.status === 'active' ? 1 : 0
+    const ownLp = (((w.propamm?.ownLp as Obj | null | undefined)?.positions ?? []) as Obj[]).filter((p) => !p.paper && p.status !== 'closed').length
+    return own + picks + rlp + ownLp
+  }
+  for (const c of CHAINS) {
+    const w = workers.get(c)
+    if (!w?.proc) continue
+    w.proc.send({ type: 'sources', otherChains: sum(CHAINS.filter((x) => x !== c).map(count)) })
+  }
+}
+setInterval(shareSources, 60_000).unref()
+
 /** The treasury's value on every live chain (every chain while none is live), as the site counts it
  *  less the prop AMM hooks and the multisig: the base of the Phase 1 caps. */
 function wholeTreasuryUsd() {
@@ -315,6 +336,7 @@ export function health() {
       reconcile: (live?.reconcile as string | null | undefined) ?? null,
       propamm: (workers.get(c)?.propamm?.error as string | null | undefined) ?? null,
       ownLp: ((workers.get(c)?.propamm?.ownLp as Obj | null | undefined)?.reason as string | undefined) ?? null,
+      ratchetLp: ((workers.get(c)?.propamm?.ratchetLp as Obj | null | undefined)?.error as string | undefined) ?? null,
     }
   })
   return { ok: chains.every((c) => Date.now() - lastTick(c.lastTickAt) < STALE_MS), problems: [...problems().values()], chains, build }
@@ -347,6 +369,17 @@ function problems() {
     const own = w?.propamm?.ownLp as Obj | null | undefined
     if (own?.error) out.set(`${c}:ownlp`, `${c}: agent-managed own liquidity error: ${own.error}`)
     for (const a of (own?.alerts ?? []) as { t: number; text: string }[]) if (Date.now() - a.t < 24 * 3_600_000) out.set(`${c}:ownlp:${a.t}`, `${c}: ${a.text}`)
+    const rlp = w?.propamm?.ratchetLp as Obj | null | undefined
+    if (rlp) {
+      if (rlp.error) out.set(`${c}:ratchetlp`, `${c}: $RATCHET market making error: ${rlp.error}`)
+      const pend = Number(rlp.pendingSince) || 0
+      if (pend && Date.now() - pend > 10 * 60_000) out.set(`${c}:ratchetlp:pending`, `${c}: $RATCHET market making: ${rlp.reason || 'a mint was sent without a receipt'} (${Math.round((Date.now() - pend) / 60_000)} min)`)
+      const pos = rlp.position as Obj | null | undefined
+      const out0 = Number(pos?.outSince) || 0
+      const limit = 2 * (Number(rlp.recentreMin) || 0) * 60_000
+      if (pos?.status === 'active' && out0 && limit && Date.now() - out0 > limit) out.set(`${c}:ratchetlp:out`, `${c}: $RATCHET market making has been out of range for ${Math.round((Date.now() - out0) / 60_000)} min, twice the re-centre wait`)
+      if (typeof rlp.reason === 'string' && /^opening failed/.test(rlp.reason)) out.set(`${c}:ratchetlp:open`, `${c}: $RATCHET market making: ${rlp.reason}`)
+    }
   }
   return out
 }
@@ -454,7 +487,7 @@ export function mergedWorld(): Obj {
     positionOrder: Object.values(positions as Record<string, Obj>).sort((a, b) => a.openedAt - b.openedAt).map((p) => p.id),
     buybacks: money.flatMap((w) => w.buybacks).sort((a, b) => b.t - a.t),
     events: ws.flatMap((w) => w.events).sort((a, b) => b.t - a.t).slice(0, 900),
-    treasury: { startUsd: sum(money.map((w) => w.treasury.startUsd || 0)), idleUsd: sum(money.map((w) => w.treasury.idleUsd || 0)), picksUsd: sum(money.map((w) => w.treasury.picksUsd || 0)), ratchetLpUsd: sum(money.map((w) => w.treasury.ratchetLpUsd || 0)), ownLpUsd: sum(money.map((w) => w.treasury.ownLpUsd || 0)) },
+    treasury: { startUsd: sum(money.map((w) => w.treasury.startUsd || 0)), idleUsd: sum(money.map((w) => w.treasury.idleUsd || 0)), picksUsd: sum(money.map((w) => w.treasury.picksUsd || 0)), ratchetLpUsd: sum(money.map((w) => w.treasury.ratchetLpUsd || 0)), ownLpUsd: sum(money.map((w) => w.treasury.ownLpUsd || 0)), spareUsd: sum(money.map((w) => w.treasury.spareUsd || 0)) },
     dollarPicks: money.flatMap((w) => w.dollarPicks ?? []),
     ratchet: ratchetW.ratchet,
     feeHours,
@@ -475,6 +508,8 @@ export function mergedWorld(): Obj {
       mode: anyLive ? 'live' : 'paper',
       paused: lives.every((l) => l.paused),
       feeVaultUsd: sum(moneyLives.map((l) => l.feeVaultUsd)),
+      // what waits to be burned on every chain: each chain's breakdown is in chains[].toBurn
+      toBurn: { totalUsd: sum(moneyLives.map((l) => Number((l.toBurn as Obj | undefined)?.totalUsd) || 0)), byChain: Object.fromEntries(moneyLives.map((l) => [l.chain, Number((l.toBurn as Obj | undefined)?.totalUsd) || 0])) },
       caps: { totalUsd: sum(moneyLives.map((l) => l.caps.totalUsd)), positionUsd: Math.max(...moneyLives.map((l) => l.caps.positionUsd)) },
       review: lives.some((l) => l.review),
       lastTickAt: Math.min(...lives.map((l) => l.lastTickAt)),

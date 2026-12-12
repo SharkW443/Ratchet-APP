@@ -15,7 +15,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { getChain, type ChainId } from '../lib/chains'
 import { fmtDateTime, fmtPct, fmtUsd, timeAgo } from '../lib/format'
-import { isInRange, positionPnl, positionValue, STRATEGY_LABEL, type AgentEvent, type EventKind, type Position, type World } from '../lib/world'
+import { isInRange, positionPnl, positionValue, spareUsd, STRATEGY_LABEL, type AgentEvent, type EventKind, type Position, type World } from '../lib/world'
 import { TokenArt } from './TokenArt'
 import { toast } from './ui'
 
@@ -407,7 +407,49 @@ export function ScoreBar({ label, value, weight, reads }: { label: string; value
 
 // ---- positions table ------------------------------------------------------------
 
-export function PositionsTable({ list, w, compact = false }: { list: Position[]; w: World; compact?: boolean }) {
+/** A position the table lists beside the agent's own: the treasury's $RATCHET market making or a
+ *  dollar pick. Its own page or panel is `to`. */
+export interface OtherPosition {
+  other: true
+  key: string
+  to: string
+  symbol: string
+  pair: string
+  chain: ChainId
+  artSeed: number
+  tag: ReactNode
+  /** For the phone list: the strategy in words. */
+  kindText: string
+  depositUsd: number
+  /** Worth now while open (fees owed aside); null once closed. */
+  valueUsd: number | null
+  feesUsd: number
+  apr: number
+  /** Gain or loss on what went in, fees aside. */
+  principalUsd: number
+  status: ReactNode
+  openedAt: number
+}
+
+export type TableRow = Position | OtherPosition
+const isOther = (r: TableRow): r is OtherPosition => 'other' in r
+
+function OtherCell({ r, sub = true }: { r: OtherPosition; sub?: boolean }) {
+  return (
+    <span className="flex items-center gap-3">
+      <TokenArt seed={r.artSeed} ticker={r.symbol} className="h-9 w-9 shrink-0 rounded-lg" />
+      <span className="min-w-0">
+        <span className="block truncate font-medium">
+          ${r.symbol}
+          <span className="text-dim">/{r.pair}</span>
+        </span>
+        {sub && <ChainBadge chain={r.chain} short />}
+      </span>
+    </span>
+  )
+}
+
+export function PositionsTable({ list, w, compact = false }: { list: TableRow[]; w: World; compact?: boolean }) {
   return (
     <>
       <div className="hidden overflow-x-auto md:block">
@@ -426,7 +468,35 @@ export function PositionsTable({ list, w, compact = false }: { list: Position[];
             </tr>
           </thead>
           <tbody>
-            {list.map((p) => {
+            {list.map((r) => {
+              if (isOther(r)) {
+                return (
+                  <tr key={r.key} className="group border-t border-line hover:bg-card-2/60">
+                    <td className="px-5 py-3">
+                      <Link to={r.to} className="block">
+                        <OtherCell r={r} />
+                      </Link>
+                    </td>
+                    <td className="px-3 py-3">{r.tag}</td>
+                    <td className="num px-3 py-3 text-right">{fmtUsd(r.depositUsd)}</td>
+                    {!compact && <td className="num px-3 py-3 text-right">{r.valueUsd !== null ? fmtUsd(r.valueUsd) : <span className="text-dim">—</span>}</td>}
+                    <td className="num px-3 py-3 text-right text-accent">{fmtUsd(r.feesUsd)}</td>
+                    <td className="num px-3 py-3 text-right">{aprText(r.apr)}</td>
+                    <td className="px-3 py-3 text-right">
+                      <Signed value={r.principalUsd} />
+                      <span className="block text-[11px] text-dim">{fmtPct(r.principalUsd / Math.max(1e-9, r.depositUsd))}</span>
+                    </td>
+                    <td className="px-3 py-3">{r.status}</td>
+                    <td className="whitespace-nowrap px-5 py-3 text-right text-muted">
+                      <Link to={r.to} className="inline-flex items-center gap-1 group-hover:text-ink">
+                        {timeAgo(r.openedAt, w.now)}
+                        <ArrowUpRight size={13} />
+                      </Link>
+                    </td>
+                  </tr>
+                )
+              }
+              const p = r
               const tok = w.tokens[p.tokenId]
               const pnl = positionPnl(p, tok)
               return (
@@ -440,7 +510,7 @@ export function PositionsTable({ list, w, compact = false }: { list: Position[];
                     <KindTag pos={p} />
                   </td>
                   <td className="num px-3 py-3 text-right">{fmtUsd(p.depositedUsd)}</td>
-                  {!compact && <td className="num px-3 py-3 text-right">{p.status === 'active' ? fmtUsd(positionValue(p, tok)) : <span className="text-dim">—</span>}</td>}
+                  {!compact && <td className="num px-3 py-3 text-right">{p.status === 'active' ? fmtUsd(positionValue(p, tok) + spareUsd(p)) : <span className="text-dim">—</span>}</td>}
                   <td className="num px-3 py-3 text-right text-accent">{fmtUsd(p.feesUsd)}</td>
                   <td className="num px-3 py-3 text-right">{aprText(feeApr(p, w.now))}</td>
                   <td className="px-3 py-3 text-right">
@@ -463,24 +533,25 @@ export function PositionsTable({ list, w, compact = false }: { list: Position[];
         </table>
       </div>
       <ul className="divide-y divide-line md:hidden">
-        {list.map((p) => {
-          const tok = w.tokens[p.tokenId]
-          const pnl = positionPnl(p, tok)
+        {list.map((r) => {
+          const other = isOther(r)
+          const tok = other ? null : w.tokens[r.tokenId]
+          const pnl = other ? r.principalUsd : positionPnl(r, tok!)
           return (
-            <li key={p.id}>
-              <Link to={`/pool/${p.id}`} className="block px-5 py-4">
+            <li key={other ? r.key : r.id}>
+              <Link to={other ? r.to : `/pool/${r.id}`} className="block px-5 py-4">
                 <div className="flex items-center justify-between gap-3">
-                  <TokenCell pos={p} w={w} />
-                  <StatusTag pos={p} w={w} />
+                  {other ? <OtherCell r={r} /> : <TokenCell pos={r} w={w} />}
+                  {other ? r.status : <StatusTag pos={r} w={w} />}
                 </div>
                 <div className="mt-3 grid grid-cols-3 gap-2 text-[13px]">
                   <div>
                     <p className="label">Deposited</p>
-                    <p className="num mt-1">{fmtUsd(p.depositedUsd)}</p>
+                    <p className="num mt-1">{fmtUsd(other ? r.depositUsd : r.depositedUsd)}</p>
                   </div>
                   <div>
                     <p className="label">Fees</p>
-                    <p className="num mt-1 text-accent">{fmtUsd(p.feesUsd)}</p>
+                    <p className="num mt-1 text-accent">{fmtUsd(r.feesUsd)}</p>
                   </div>
                   <div>
                     <p className="label">Principal</p>
@@ -488,7 +559,7 @@ export function PositionsTable({ list, w, compact = false }: { list: Position[];
                   </div>
                 </div>
                 <p className="mt-2 text-[12px] text-dim">
-                  {STRATEGY_LABEL[p.strategy]} · {p.kind === 'create' ? 'pair created by the agent' : 'existing pool'} · opened {timeAgo(p.openedAt, w.now)}
+                  {other ? r.kindText : `${STRATEGY_LABEL[r.strategy]} · ${r.kind === 'create' ? 'pair created by the agent' : 'existing pool'}`} · opened {timeAgo(r.openedAt, w.now)}
                 </p>
               </Link>
             </li>

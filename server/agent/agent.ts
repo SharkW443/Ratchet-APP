@@ -1,5 +1,5 @@
 // The agent loop: read the chain, score new pools, enter, manage, collect, buy back RATCHET.
-import { BaseError, formatEther, MethodNotFoundRpcError, MethodNotSupportedRpcError, parseEther, type Address } from 'viem'
+import { BaseError, formatEther, MethodNotFoundRpcError, MethodNotSupportedRpcError, parseAbiItem, parseEther, type Address, type Hex } from 'viem'
 import { checkGates, POLICY, rangeHalfWidth, scoreFactors, sizePct, totalScore, upOnlyTopPct, type Gates, type Signals } from '../../src/lib/policy.ts'
 import { capacityFor, exitReason, plannedSizeUsd } from './rules.ts'
 import { ADDR, DEAD, ETH, erc20Abi, positionManagerAbi, pub, treasury, NET } from './chain.ts'
@@ -11,9 +11,10 @@ import { findRatchetPool } from './ratchetPool.ts'
 import { claimIndexFees } from '../indexes/fees.ts'
 import { reviewEntry } from './review.ts'
 import { freshState, loadState, saveState, type AgentState, type EventRec, type Leftover, type PoolRec, type PosRec, archiveState } from './state.ts'
-import { actor, buyAndBurn, closeNfts, Exec, collectFees, errText, isLive, keyOf, openBetween, openRange, openUpOnly, owedFees, pickTicks, restoreUnsettled, sellTokens, settled, transientError, unsettledTxs, walletEth, blockLive, liveBlocked, type Opened } from './trader.ts'
+import { actor, buyAndBurn, closeNfts, Exec, collectFees, errText, isLive, keyOf, openBetween, openRange, openUpOnly, owedFees, pickTicks, restoreUnsettled, retried, sellTokens, settled, transientError, unsettledTxs, walletEth, blockLive, liveBlocked, type Opened } from './trader.ts'
 import type { PickFeed } from './pickFeed.ts'
 import { profitDue, type PropBook } from './propProfit.ts'
+import { feeRoom, feeWeiToSet, givenWeiOf, newFees, refundOf } from './feeBooks.ts'
 import { PROP } from '../propamm/config.ts'
 import { slot0, type PoolKey, simulate } from './v4.ts'
 import { relayQuote, TREASURIES } from './relay.ts'
@@ -51,11 +52,35 @@ function event(e: Omit<EventRec, 'id' | 't'>, t = now()) {
   if (st.events.length > 1500) st.events.splice(0, st.events.length - 1500)
 }
 
+/** An entry in the decision log from another book on this chain (the $RATCHET market making). It has
+ *  no position id: the site links it by its title. */
+export function logEvent(e: Omit<EventRec, 'id' | 't'>, t = now()) {
+  event(e, t)
+}
+
 function addFeeHour(t: number, usd: number) {
   if (!(usd > 0)) return
   const k = Math.floor(t / HOUR)
   s().feeHours[k] = (s().feeHours[k] ?? 0) + usd
 }
+
+/** Fees of another book's position (the $RATCHET market making, a dollar pick) for the hourly fee totals
+ *  the site's 24-hour and all-time figures and its chart read. `totalUsd` is all it earned so far,
+ *  collected and owed; only the increase since the last call is added, in the hour of `t`, so a call
+ *  every round never counts a dollar twice. `key` names the book and position ("ratchetLp:r1"). */
+export function addOtherFees(key: string, totalUsd: number, t = now()) {
+  const st = s()
+  st.otherFees ??= {}
+  const add = newFees(totalUsd, st.otherFees[key])
+  if (add > 0) {
+    addFeeHour(t, add)
+    st.otherFees[key] = totalUsd
+  }
+  return add
+}
+
+/** Whether another book's position was counted in the fee hours before (its backlog goes in once). */
+export const otherFeesCounted = (key: string) => s().otherFees?.[key] !== undefined
 
 const key = (p: PoolRec): PoolKey => keyOf(p.token, p.fee, p.tickSpacing)
 const activePositions = () => s().positionOrder.map((id) => s().positions[id]).filter((p) => p.status === 'active')
@@ -87,8 +112,51 @@ let reservedNative: () => bigint = () => 0n
 export function setReservedNative(read: () => bigint) {
   reservedNative = read
 }
-/** The native coin other books keep in the wallet, for the dollar picks' sizing. */
-export const otherNativeReserved = () => reservedNative()
+/** Native coin (wei) the agent's own live positions keep in the wallet beside their ranges: what a
+ *  mint handed back, which goes back in at the next re-centre. */
+function spareNativeWei() {
+  let w = 0n
+  for (const p of activePositions()) if (p.spareEth) w += BigInt(p.spareEth)
+  return w
+}
+/** Native coin (wei) that came into the wallet as a book's fees (the $RATCHET market making's
+ *  unwrapped ETH) and is not set aside in the vault yet: the burn's from the moment it arrives, so no
+ *  entry, pick or other book spends it while it waits for the hourly booking, and the treasury's value
+ *  leaves it out (it shows in what waits to be burned). */
+export function unbookedFeeWei() {
+  if (!isLive()) return 0n
+  let w = 0n
+  for (const b of propBooks()) {
+    if (b.feeWei === undefined) continue
+    const g = s().propGiven?.[b.source]
+    const left = b.feeWei - givenWeiOf(g && g.startedAt === b.startedAt ? g : undefined, b.realizedUsd, b.feeWei)
+    if (left > 0n) w += left
+  }
+  return w
+}
+/** The native coin other books keep in the wallet (and the agent's positions beside their ranges, and
+ *  fees waiting to be set aside), for the dollar picks' sizing and the other books' openings. */
+export const otherNativeReserved = () => reservedNative() + spareNativeWei() + unbookedFeeWei()
+
+/** Raw coins of `token` (the zero address: the native coin) that the agent keeps in the wallet for its
+ *  positions: spare and fee tokens beside their ranges, tokens an exit could not sell yet, the native
+ *  coin a mint handed back, and native coin that came in as fees and waits to be set aside. Another
+ *  book must not spend them. */
+export function heldBeside(token: string) {
+  const t = token.toLowerCase()
+  if (t === ETH.toLowerCase()) return spareNativeWei() + unbookedFeeWei()
+  let w = 0n
+  for (const p of activePositions()) if (p.token.toLowerCase() === t) w += BigInt(p.spareTokens) + BigInt(p.feeTokens)
+  for (const [id, l] of Object.entries(s().leftovers ?? {})) if (s().pools[id]?.token.toLowerCase() === t) w += BigInt(l.amount)
+  return w
+}
+
+/** Positions on this chain beside the agent's own (the dollar picks, the $RATCHET market making, live
+ *  own liquidity) and on the other chains, whose fees feed the buyback: its "positions" count. */
+let otherSources: () => number = () => 0
+export function setBuybackSources(read: () => number) {
+  otherSources = read
+}
 
 /** The prop AMM books on this chain, as the worker reads them (server/worker.ts). */
 let propBooks: () => PropBook[] = () => []
@@ -97,15 +165,22 @@ export function setPropBooks(read: () => PropBook[]) {
 }
 /** Smaller amounts of new prop AMM profit wait for the next hour. */
 const PROP_MIN_USD = 0.25
+/** A book with no open position books what remains down to this. */
+const IDLE_MIN_USD = 0.01
+/** Fees that came into the wallet as native coin are set aside even from the gas reserve, down to this
+ *  share of it: the hard floor every book leaves for gas. */
+const FEE_FLOOR_SHARE = 0.25
+export const feeFloorWei = () => toWei(CONFIG.gasReserveEth * FEE_FLOOR_SHARE)
 const picksFresh = () => now() - picks.at < PICKS_FRESH_MS
 /** After a failed pick entry, wait this long before trying that pool again. */
 const pickRetry = new Map<string, number>()
 
 /** ETH the agent may still put to work: wallet (or paper) balance minus fees owed to the buyback, the gas
- *  reserve and the native coin other books keep in the wallet. */
+ *  reserve, the native coin other books keep in the wallet, the positions' spare native coin and native
+ *  coin that came in as fees and is not set aside yet. */
 function idleWei() {
   const st = s()
-  const bal = isLive() ? agent.walletWei - toWei(CONFIG.gasReserveEth) - reservedNative() : BigInt(st.paperEth)
+  const bal = isLive() ? agent.walletWei - toWei(CONFIG.gasReserveEth) - reservedNative() - spareNativeWei() - unbookedFeeWei() : BigInt(st.paperEth)
   const r = bal - BigInt(st.feeEth)
   return r > 0n ? r : 0n
 }
@@ -216,6 +291,7 @@ async function tick() {
     flagRugs()
     const steps: (() => Promise<unknown>)[] = [
       async () => { if (!reconciled || st.cycle % 30 === 0 || st.reconcile) { await reconcile(); reconciled = true } },
+      recoverRefunds,
       managePositions,
       sweepLeftovers,
       async () => { if (!st.paused && !st.reconcile) await enterPicks() },
@@ -441,23 +517,32 @@ async function enter(p: PoolRec, strategy: 'upOnly' | 'range', sizeUsd: number, 
     if (isLive()) await sweepToken(p)
     return
   }
-  const spentEth = eth(o.ethSpent)
+  const spentEth = eth(putIn(o))
   const pos = bookOpen(p, o, strategy, score, thesis, t, strategy === 'upOnly' ? `Bought ${fmt(units(o.tokensBought, p.decimals))} ${p.symbol} for ${usd(spentEth * st.ethUsd)} and placed ${o.nfts.length} rungs.` : `Opened a two-sided range with ${usd(spentEth * st.ethUsd)}.`)
   event({ kind: strategy === 'upOnly' ? 'launch' : 'enter', title: `${strategy === 'upOnly' ? 'Launch position' : 'Entered'} ${p.symbol}`, detail: `${usd(sizeUsd)} · score ${score}${pos.paper ? ' · paper' : ''}`, tokenId: p.id, positionId: pos.id, tx: o.hashes[0] }, t)
 }
+
+/** Native coin a mint handed back that the position keeps beside its range: live only (a paper book's
+ *  rest simply stays in its paper balance). */
+const spareOf = (o: Opened) => (isLive() && o.ethSpare > 0n ? o.ethSpare : 0n)
+/** What an opening took from the treasury's free native coin: what it spent and what it keeps beside. */
+const putIn = (o: Opened) => o.ethSpent + spareOf(o)
 
 /** Write down a position the trader just opened, and mark its pool entered. */
 function bookOpen(p: PoolRec, o: Opened, strategy: 'upOnly' | 'range', score: number, thesis: string, t: number, openText: string): PosRec {
   const st = s()
   const id = `p${++st.seq}`
-  const spentEth = eth(o.ethSpent)
+  const spentEth = eth(putIn(o))
   const spare = o.tokensBought - o.tokensInLp
   const pos: PosRec = {
     id, poolId: p.id, token: p.token, symbol: p.symbol, decimals: p.decimals, strategy, status: 'active', paper: !isLive(),
     openedAt: t, nfts: o.nfts, entryPriceEth: o.priceEth, ethUsdAtEntry: st.ethUsd,
     depositedEth: spentEth, depositedUsd: spentEth * st.ethUsd,
     base: { tokens: units(o.tokensInLp, p.decimals), eth: eth(o.ethInLp) },
+    // what it held once in place: every token bought and the native coin not swapped, in the range or beside it
+    hold: { tokens: units(o.tokensBought, p.decimals), eth: eth(o.ethInLp + spareOf(o)) },
     realizedEth: 0, realizedUsd: 0, collectedUsd: 0, collectedEth: 0, feeTokens: '0', spareTokens: (spare > 0n ? spare : 0n).toString(),
+    spareEth: spareOf(o).toString(),
     pendingUsd: 0, feesUsd: 0, scoreAtEntry: score, score, thesis, lastReview: t, rebalances: 0,
     events: [{ t, kind: 'open', text: openText, tx: o.hashes[0] }],
     txs: o.hashes,
@@ -588,9 +673,12 @@ async function refreshFees(pos: PosRec, p: PoolRec, t: number) {
   pos.feesUsd = Math.max(pos.feesUsd, total)
 }
 
+/** The position's principal now: its ranges at the pool's price and the coins it keeps beside them
+ *  (spare tokens, and the native coin a mint handed back). Fees are counted apart. */
 function valueUsd(pos: PosRec, p: PoolRec) {
   const sp = BigInt(p.sqrtP)
-  let e = 0, tok = 0
+  let e = eth(pos.spareEth ?? '0')
+  let tok = units(BigInt(pos.spareTokens), p.decimals)
   for (const n of pos.nfts) {
     if (n.filledAt !== undefined) continue
     const a = amountsFor(sp, n.tickLower, n.tickUpper, BigInt(n.liquidity))
@@ -692,7 +780,9 @@ async function exit(pos: PosRec, p: PoolRec, reason: string, t: number, opts: { 
   const feePart = toWei(eth(soldEth) * feeShare)
   st.feeEth = (BigInt(st.feeEth) + feePart).toString()
   if (!isLive()) st.paperEth = (BigInt(st.paperEth) + soldEth).toString()
-  const principalEth = eth(c.eth) + eth(soldEth) - eth(feePart)
+  // the native coin the position kept beside its range is back in the treasury's hands with the rest
+  const principalEth = eth(c.eth) + eth(soldEth) - eth(feePart) + eth(pos.spareEth ?? '0')
+  pos.spareEth = '0'
   pos.feeTokens = '0'
   pos.spareTokens = sold.ok ? '0' : tokens.toString()
   pos.txs.push(...sold.hashes)
@@ -741,11 +831,55 @@ async function rebalance(pos: PosRec, p: PoolRec, t: number) {
   pos.nfts = o.nfts
   pos.base = { tokens: units(o.tokensInLp, p.decimals), eth: eth(o.ethInLp) }
   pos.spareTokens = (BigInt(pos.spareTokens) + o.tokensBought - o.tokensInLp).toString()
+  pos.spareEth = spareOf(o).toString()
   pos.rebalances++
   pos.outSince = undefined
   pos.txs.push(...o.hashes)
   pos.events.push({ t, kind: 'rebalance', text: `Re-centred on ${(o.priceEth * st.ethUsd).toPrecision(4)} USD.`, tx: o.hashes[0] })
   event({ kind: 'rebalance', title: `Re-centred ${p.symbol}`, detail: 'Price ran above the range; moved it up.', tokenId: p.id, positionId: pos.id, tx: o.hashes[0] }, t)
+}
+
+/** Once, for a live range opened before the native coin a mint hands back stayed the position's
+ *  (state.ts marks it oldRefunds): what each of its re-centre mints handed back went to the free
+ *  balance. Measured on the chain (the treasury's balance in the block before each mint and in its
+ *  block, gas added back, feeBooks.ts refundOf) and given back to the position beside its range, where
+ *  it counts in its value and goes back in at the next re-centre. The first mint is the opening's: what
+ *  it handed back was never in the deposit. A failed read tries again ten minutes later. */
+async function recoverRefunds() {
+  if (!isLive()) return
+  const me = actor().toLowerCase()
+  for (const pos of activePositions()) {
+    const due = pos.oldRefunds
+    if (!due || due.wei !== undefined || now() - (due.triedAt ?? 0) < 10 * 60_000) continue
+    due.triedAt = now()
+    try {
+      let mints = 0
+      let sum = 0n
+      for (const h of pos.txs.slice(0, due.upTo)) {
+        const tx = await retried(() => pub.getTransaction({ hash: h as Hex }))
+        if (tx.from.toLowerCase() !== me || tx.to?.toLowerCase() !== ADDR.positionManager.toLowerCase() || tx.value === 0n) continue
+        if (mints++ === 0) continue
+        const rc = await retried(() => pub.getTransactionReceipt({ hash: h as Hex }))
+        if (rc.status !== 'success') continue
+        const [before, after] = await retried(() => Promise.all([pub.getBalance({ address: actor(), blockNumber: rc.blockNumber - 1n }), pub.getBalance({ address: actor(), blockNumber: rc.blockNumber })]))
+        sum += refundOf(tx.value, before, after, rc.gasUsed * rc.effectiveGasPrice)
+      }
+      // only what the free balance still holds (fresh reading): coin spent since is not there to give back
+      agent.walletWei = await retried(() => walletEth())
+      const room = idleWei()
+      const back = sum < room ? sum : room
+      due.wei = sum.toString()
+      if (back > 0n) {
+        pos.spareEth = (BigInt(pos.spareEth ?? '0') + back).toString()
+        const part = back < sum ? ` (${eth(back).toFixed(6)} of the ${eth(sum).toFixed(6)} still free)` : ''
+        const text = `${eth(back).toFixed(6)} ${NET.native} (${usd(eth(back) * s().ethUsd)}) that ${mints - 1} earlier re-centres handed back sat in the treasury's free balance${part}; it is the position's again, beside its range, and goes back in at the next re-centre.`
+        pos.events.push({ t: now(), kind: 'rebalance', text })
+        console.log(`[agent] ${pos.symbol}: ${text}`)
+      }
+    } catch (e) {
+      console.error(`[agent] ${pos.symbol}: could not read what its earlier mints handed back, trying again later: ${errText(e)}`)
+    }
+  }
 }
 
 // ---------------------------------------------------------------- Ratchet Picks
@@ -780,7 +914,7 @@ async function enterPicks() {
   }
 }
 
-const failedOpen = (e: Error, onHand = 0n): Opened => ({ ok: false, error: errText(e), transient: transientError(e), nfts: [], ethSpent: 0n, tokensBought: onHand, tokensInLp: 0n, ethInLp: 0n, priceEth: 0, hashes: [], gasWei: 0n })
+const failedOpen = (e: Error, onHand = 0n, ethOnHand = 0n): Opened => ({ ok: false, error: errText(e), transient: transientError(e), nfts: [], ethSpent: 0n, tokensBought: onHand, tokensInLp: 0n, ethInLp: 0n, ethSpare: ethOnHand, priceEth: 0, hashes: [], gasWei: 0n })
 
 async function enterPick(f: PickFeed, sizeUsd: number, t: number) {
   const st = s()
@@ -813,7 +947,7 @@ async function enterPick(f: PickFeed, sizeUsd: number, t: number) {
   }
   st.pools[p.id] = p
   const thesis = `Ratchet Pick ${f.pair}: ${spec.label}. Replayed on real swaps, this range beat holding ${NET.native} and ${f.symbol} on ${f.beatHold} of ${f.days} days, a median ${(f.edgePct ?? 0).toFixed(2)}% a day.`
-  const pos = bookOpen(p, o, 'range', 0, thesis, t, `Opened ${spec.label} with ${usd(eth(o.ethSpent) * st.ethUsd)}.`)
+  const pos = bookOpen(p, o, 'range', 0, thesis, t, `Opened ${spec.label} with ${usd(eth(putIn(o)) * st.ethUsd)}.`)
   pos.pick = { pair: f.pair, specId: spec.id, label: spec.label, width: spec.width!, rebalanceAfterSec: spec.rebalanceAfterSec, edgePct: f.edgePct ?? 0 }
   event({ kind: 'enter', title: `Entered ${f.pair} (Ratchet Pick)`, detail: `${usd(sizeUsd)} · ${spec.label}${pos.paper ? ' · paper' : ''}`, tokenId: p.id, positionId: pos.id, tx: o.hashes[0] }, t)
 }
@@ -855,17 +989,23 @@ async function recentrePick(pos: PosRec, p: PoolRec, t: number, f?: PickFeed) {
     bookFees(pos, p, c.fee0, c.fee1)
     pos.txs.push(...c.hashes)
     for (const n of active) n.filledAt = t
+    // everything the position holds goes back in: the closed range, and the coins it kept beside it
+    // (spare tokens, and the native coin the last mint handed back)
     const tokensIn = c.tokens + BigInt(pos.spareTokens)
+    const ethIn = c.eth + BigInt(pos.spareEth ?? '0')
     pos.spareTokens = tokensIn.toString()
-    o = await openBetween(p.id, key(p), p.decimals, c.eth, tokensIn, lo, hi, BigInt(st.paperEth)).catch((e: Error) => failedOpen(e, tokensIn))
+    pos.spareEth = ethIn.toString()
+    o = await openBetween(p.id, key(p), p.decimals, ethIn, tokensIn, lo, hi, BigInt(st.paperEth)).catch((e: Error) => failedOpen(e, tokensIn, ethIn))
     pos.txs.push(...o.hashes)
     if (!o.ok) {
       // the old range is closed; what is on hand goes back to the native coin
       pos.spareTokens = o.tokensBought.toString()
+      pos.spareEth = o.ethSpare.toString()
       return exit(pos, p, `Re-centre failed (${o.error}); left the pick in ${NET.native}.`, t)
     }
     const left = o.tokensBought - o.tokensInLp
     pos.spareTokens = (left > 0n ? left : 0n).toString()
+    pos.spareEth = o.ethSpare.toString()
   } else {
     const back = await exit(pos, p, 'Re-centring.', t, { rebalance: true })
     if (back === undefined) return
@@ -991,25 +1131,60 @@ export async function maybeBookPropProfit() {
     if (t - (last[b.source] ?? 0) < HOUR) continue
     last[b.source] = t
     const given = st.propGiven?.[b.source]
+    const same = given && given.startedAt === b.startedAt ? given : undefined
     const due = profitDue(b, given)
-    if (due < PROP_MIN_USD) continue
-    // only what the wallet holds past the gas reserve and the fees already waiting
-    const room = idleWei()
-    const want = toWei(due / st.ethUsd)
-    const wei = want < room ? want : room
-    const usdIn = eth(wei) * st.ethUsd
-    if (usdIn < PROP_MIN_USD) {
-      console.log(`[agent] prop AMM profit ${usd(due)} waits: the treasury has ${usd(eth(room) * st.ethUsd)} of ${NET.native} to set aside`)
+    // a book with nothing open earns no more: what remains goes in whatever its size
+    const min = b.idle ? IDLE_MIN_USD : PROP_MIN_USD
+    if (due < min) continue
+    let wei: bigint
+    let usdIn: number
+    let room: bigint
+    let givenWei = 0n
+    if (b.feeWei !== undefined) {
+      // fees that came into the wallet as native coin (the market making's unwrapped ETH): that coin is
+      // the burn's, so it is set aside even out of the gas reserve, down to the hard floor, and never
+      // past what came in less what was already given. The balance is read again here: the tick's
+      // entries may have spent native coin since its first reading.
+      agent.walletWei = await walletEth()
+      room = feeRoom(agent.walletWei, feeFloorWei(), BigInt(st.feeEth) + reservedNative() + spareNativeWei())
+      givenWei = givenWeiOf(same, b.realizedUsd, b.feeWei)
+      ;({ wei, usd: usdIn } = feeWeiToSet({ dueUsd: due, feeWei: b.feeWei, givenWei, availWei: room }))
+    } else {
+      // only what the wallet holds past the gas reserve and the fees already waiting
+      room = idleWei()
+      const want = toWei(due / st.ethUsd)
+      wei = want < room ? want : room
+      usdIn = eth(wei) * st.ethUsd
+    }
+    if (usdIn < min) {
+      console.log(`[agent] ${b.source} profit ${usd(due)} waits: the treasury has ${usd(eth(room) * st.ethUsd)} of ${NET.native} to set aside`)
       continue
     }
     st.feeEth = (BigInt(st.feeEth) + wei).toString()
-    const before = given && given.startedAt === b.startedAt ? given.usd : 0
-    st.propGiven = { ...st.propGiven, [b.source]: { startedAt: b.startedAt, usd: before + usdIn } }
+    const before = same ? same.usd : 0
+    st.propGiven = { ...st.propGiven, [b.source]: { startedAt: b.startedAt, usd: before + usdIn, ...(b.feeWei !== undefined ? { wei: (givenWei + wei).toString() } : {}) } }
     const what = b.source === 'quoter' ? 'prop AMM profit' : b.source === 'taker' ? 'pool arbitrage profit' : b.source === 'ratchetLp' ? '$RATCHET market-making fees' : b.source === 'ownLp' ? 'agent-managed own liquidity fees' : 'dollar pick fees'
     const where = b.source === 'quoter' ? 'in the hook' : b.source === 'taker' ? 'in the treasury' : 'in its range'
     const later = CONFIG.ratchetAddress ? 'It burns with the next buyback.' : `It burns once ${NET.name}'s fees are bridged to Robinhood Chain.`
-    event({ kind: 'buyback', title: `Added ${usd(usdIn)} of ${what} to the burn`, detail: `${b.source === 'picks' || b.source === 'ratchetLp' || b.source === 'ownLp' ? 'Fees earned' : 'New profit after gas'}, past what it already gave. Its capital stays ${where}; the treasury set the same amount aside. ${later}` }, t)
+    const detail = b.source === 'ratchetLp'
+      ? `The ${NET.native} half of the fees it collected, unwrapped into the treasury, past what it already gave; the $RATCHET half was burned when collected. Its capital stays ${where}. ${later}`
+      : `${b.source === 'picks' || b.source === 'ownLp' ? 'Fees earned' : 'New profit after gas'}, past what it already gave. Its capital stays ${where}; the treasury set the same amount aside. ${later}`
+    event({ kind: 'buyback', title: `Added ${usd(usdIn)} of ${what} to the burn`, detail }, t)
   }
+}
+
+/** What the agent's positions owe the burn and have not yet collected or sold, for the "waiting to burn"
+ *  figure: their fees still in the ranges, and the fee tokens collected and not sold, in dollars. */
+export function owedToBurn() {
+  const st = s()
+  let owed = 0
+  let feeTokens = 0
+  for (const pos of activePositions()) {
+    owed += pos.pendingUsd
+    const p = st.pools[pos.poolId]
+    if (p) feeTokens += units(BigInt(pos.feeTokens), pos.decimals) * p.price * st.ethUsd
+  }
+  return { owedUsd: owed, feeTokensUsd: feeTokens }
 }
 
 async function refreshRatchet() {
@@ -1029,6 +1204,7 @@ async function refreshRatchet() {
   ])
   r.supply = units(supply, r.decimals)
   r.burned = units(burned + burned0, r.decimals)
+  await scanBurns(r).catch((e: Error) => console.error('[agent] reading the $RATCHET burns:', errText(e).slice(0, 200)))
   if (r.poolId) {
     const sl = await slot0(r.poolId)
     const P = (Number(sl.sqrtP) / 2 ** 96) ** 2
@@ -1040,6 +1216,39 @@ async function refreshRatchet() {
   const last = r.history[r.history.length - 1]
   if (!last || t - last.t >= HOUR) r.history.push({ t, p: r.price, burned: r.burned })
   if (r.history.length > 24 * 120) r.history.splice(0, r.history.length - 24 * 120)
+}
+
+const transferEvent = parseAbiItem('event Transfer(address indexed from, address indexed to, uint256 value)')
+/** eth_getLogs spans at most this many blocks on Robinhood Chain's public RPC, and only with one value
+ *  in each topic position (two receivers in one query are held to 100,000 blocks). */
+const LOG_SPAN = 9_000_000n
+
+/** Every $RATCHET transfer to the burn address (or the zero address), read from the token's logs: from
+ *  the first block on the first call, then from where the last call stopped. One query per receiver.
+ *  `burnsDone` is set once a pass reached the head, so a first pass cut short by the node never shows
+ *  as a split with the burns missing. The site splits the burned supply by where it came from
+ *  (feeBooks.ts splitBurns). */
+async function scanBurns(r: NonNullable<AgentState['ratchet']>) {
+  const head = await pub.getBlockNumber()
+  let from = r.burnsFrom !== undefined ? BigInt(r.burnsFrom) : 0n
+  const list = r.burns ?? []
+  while (from <= head) {
+    const to = from + LOG_SPAN - 1n < head ? from + LOG_SPAN - 1n : head
+    const logs = []
+    for (const receiver of [DEAD, ETH]) logs.push(...(await pub.getLogs({ address: r.address as Address, event: transferEvent, args: { to: receiver }, fromBlock: from, toBlock: to })))
+    const times = new Map<bigint, number>()
+    for (const l of logs) {
+      if (l.blockNumber === null || !l.transactionHash) continue
+      // a window read again after a failure half way never adds a transfer twice
+      if (list.some((d) => d.tx === l.transactionHash && d.log === l.logIndex)) continue
+      if (!times.has(l.blockNumber)) times.set(l.blockNumber, Number((await pub.getBlock({ blockNumber: l.blockNumber })).timestamp) * 1000)
+      list.push({ t: times.get(l.blockNumber)!, block: String(l.blockNumber), from: String(l.args.from).toLowerCase(), amount: units(l.args.value ?? 0n, r.decimals), tx: l.transactionHash, log: l.logIndex ?? undefined })
+    }
+    r.burns = list
+    from = to + 1n
+    r.burnsFrom = String(from)
+  }
+  r.burnsDone = true
 }
 
 /** The middle value, or 0 for none. */
@@ -1085,7 +1294,18 @@ async function buyback(t: number, forced: boolean): Promise<BuybackResult> {
     return { ok: false, error: `buyback waits: ${why}`, feeVault: vault() }
   }
   const key: PoolKey = { currency0: r.c0 as Address, currency1: r.c1 as Address, fee: r.fee, tickSpacing: r.tickSpacing, hooks: r.hooks as Address }
-  const res = await buyAndBurn(key, token, fee, BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: errText(e), burned: 0n, spent: 0n, hashes: [] as string[] }))
+  // live, never past what the wallet holds now less the hard floor kept for gas
+  let maxIn = fee
+  if (isLive()) {
+    agent.walletWei = await walletEth()
+    const free = agent.walletWei - feeFloorWei()
+    if (free < maxIn) maxIn = free > 0n ? free : 0n
+    if (maxIn <= 0n) {
+      retrySoon()
+      return { ok: false, error: `buyback waits: the wallet holds ${eth(agent.walletWei)} ${NET.native}, not more than the gas floor`, feeVault: vault() }
+    }
+  }
+  const res = await buyAndBurn(key, token, maxIn, BigInt(st.paperEth)).catch((e: Error) => ({ ok: false as const, error: errText(e), burned: 0n, spent: 0n, hashes: [] as string[] }))
   // fees recorded while the swap was out, and any part the size limit left, stay for the next buyback
   const used = res.spent
   const spend = () => { st.feeEth = (BigInt(st.feeEth) > used ? BigInt(st.feeEth) - used : 0n).toString() }
@@ -1100,7 +1320,9 @@ async function buyback(t: number, forced: boolean): Promise<BuybackResult> {
   if (!isLive()) st.paperEth = (BigInt(st.paperEth) - used).toString()
   const burned = units(res.burned, r.decimals)
   const spentUsd = eth(used) * st.ethUsd
-  st.buybacks.push({ id: `b${++st.seq}`, t, eth: eth(used), usd: spentUsd, ratchet: burned, price: burned > 0 ? spentUsd / burned : 0, positions: activePositions().length, tx: res.hashes[0] ?? '', paper: !isLive() })
+  // every position whose fees fed the vault: the agent's own, the other books' on this chain and the
+  // positions on the other chains whose fees are bridged here
+  st.buybacks.push({ id: `b${++st.seq}`, t, eth: eth(used), usd: spentUsd, ratchet: burned, price: burned > 0 ? spentUsd / burned : 0, positions: activePositions().length + otherSources(), tx: res.hashes[0] ?? '', paper: !isLive() })
   event({ kind: 'buyback', title: `Bought back and burned ${fmt(burned)} RATCHET`, detail: `${usd(spentUsd)} of fees${forced ? ', started by the operator' : ''}${isLive() ? '' : ' · paper'}`, tx: res.hashes[0] }, t)
   await refreshRatchet()
   return { ok: true, burned, spentEth: eth(used), spentUsd, tx: res.hashes[0], feeVault: vault() }

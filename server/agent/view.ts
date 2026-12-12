@@ -16,6 +16,7 @@ import { priceFromTick, units } from './math.ts'
 import { agent, pickStatus } from './agent.ts'
 import { actor, isLive, liveBlocked } from './trader.ts'
 import type { PoolRec, PosRec } from './state.ts'
+import { holdOf, splitBurns } from './feeBooks.ts'
 
 const CH = CONFIG.chain
 // ids are prefixed by chain: the same pool id or token address can exist on both chains
@@ -96,6 +97,11 @@ function positionOf(pos: PosRec, p: PoolRec, E: number, mine: number): Position 
   })
   const range = pos.strategy === 'range'
   const liqUsd = activeLiquidityEth(p) * E
+  const hold = holdOf(pos)
+  const open = pos.status === 'active'
+  const spareTok = open ? units(BigInt(pos.spareTokens), d) : 0
+  const spareEth = open ? Number(BigInt(pos.spareEth ?? '0')) / 1e18 : 0
+  const feeTok = open ? units(BigInt(pos.feeTokens), d) : 0
   return {
     id: pid(pos.id), tokenId: tid(pos.poolId), chain: CH, dex: 'Uniswap v4', strategy: pos.strategy, kind: 'join', pair: NET.native,
     poolAddress: pos.poolId, volShare: 1, rivalLiq: Math.max(0, liqUsd - mine),
@@ -104,7 +110,14 @@ function positionOf(pos: PosRec, p: PoolRec, E: number, mine: number): Position 
     L: range ? rungs[0].L : 0, lo: range ? rungs[0].lo : rungs[0]?.lo ?? 0, hi: range ? rungs[0].hi : rungs[rungs.length - 1]?.hi ?? 0,
     rungs: range ? [] : rungs,
     entryPrice: pos.entryPriceEth * pos.ethUsdAtEntry,
-    base: { token: pos.base.tokens, usd: pos.base.eth * pos.ethUsdAtEntry },
+    // the coins it held once in place at the opening, its native coin at today's price (the site values
+    // the token leg at today's price too): what holding them instead would be worth now
+    base: { token: hold.tokens, usd: hold.eth * E },
+    hold: { tokens: hold.tokens, eth: hold.eth, usd: hold.tokens * p.price * E + hold.eth * E, estimated: hold.estimated },
+    // coins the position keeps in the wallet beside its range: part of its value (positionValue + spareUsd)
+    spareTokens: spareTok, spareEth: spareEth, spareUsd: (spareTok * p.price + spareEth) * E,
+    // fee tokens collected and not sold yet: they go to the burn, not to the position's value
+    feeTokens: feeTok, feeTokensUsd: feeTok * p.price * E,
     realizedUsd: pos.realizedUsd, feesUsd: pos.feesUsd, pendingUsd: pos.pendingUsd, collectedUsd: pos.collectedUsd,
     outSince: pos.outSince, outAbove: pos.outAbove, lastReview: pos.lastReview, rebalances: pos.rebalances,
     exitValueUsd: pos.exitValueUsd, exitReason: pos.exitReason,
@@ -128,9 +141,11 @@ function stubPool(pos: PosRec): PoolRec {
 
 /** Wrapped native coin and stablecoin the treasury holds beside its native balance: the pool
  *  arbitrage trades with them (see server/propamm/taker.ts). Read by the worker every 20 s. */
-let walletTokens = { wrapped: 0, stable: 0 }
-export function setWalletTokens(t: { wrapped: number; stable: number }) {
-  walletTokens = t
+let walletTokens = { wrapped: 0, stable: 0, ratchetUsd: 0 }
+/** `ratchetUsd`: the treasury's $RATCHET (on the chain it trades on) that no position keeps beside its
+ *  range, at the pool's price: it would be counted nowhere else. */
+export function setWalletTokens(t: { wrapped: number; stable: number; ratchetUsd?: number }) {
+  walletTokens = { ratchetUsd: 0, ...t }
 }
 
 export function buildWorld(): LiveWorld {
@@ -162,16 +177,35 @@ export function buildWorld(): LiveWorld {
   const buybacks: Buyback[] = [...st.buybacks].reverse().map((b) => ({ id: pid(b.id), t: b.t, usd: b.usd, ratchet: b.ratchet, price: b.price, positions: b.positions, tx: b.tx, ...(b.paper ? { paper: true } : {}) }))
   const feeEth = Number(BigInt(st.feeEth)) / 1e18
   const balEth = isLive() ? Number(agent.walletWei) / 1e18 : Number(BigInt(st.paperEth)) / 1e18
-  const idleEth = Math.max(0, balEth - feeEth)
+  // the native coin positions keep beside their ranges is theirs: counted in treasury.spareUsd
+  const spareUsd = Object.values(positions).reduce((a, x) => a + (Number(x.spareUsd) || 0), 0)
+  const spareNative = Object.values(positions).reduce((a, x) => a + (Number(x.spareEth) || 0), 0)
+  const idleEth = Math.max(0, balEth - feeEth - spareNative)
   const r = st.ratchet
+  // only once a pass over the token's logs reached the head: a cut-short first pass would miss burns
+  const split = r?.burns && r.burnsDone ? splitBurns(r.burns, st.buybacks.filter((b) => !b.paper).map((b) => b.tx), treasury?.address) : null
+  const boughtBy = new Map(st.buybacks.filter((b) => !b.paper).map((b) => [b.tx.toLowerCase(), b]))
   return {
     now: Date.now(),
     startedAt: st.startedAt,
     tokens, tokenOrder, positions, positionOrder: st.positionOrder.map(pid).filter((id) => positions[id]),
     buybacks, events,
     // the native coin outside the fee vault, plus the wrapped coin and dollars the treasury also holds
-    treasury: { startUsd: st.startUsd, idleUsd: idleEth * E + (isLive() ? walletTokens.wrapped * E + walletTokens.stable : 0) },
-    ratchet: { supply0: r?.supply ?? 0, burned: r?.burned ?? 0, price: r?.price ?? 0, L: 0, history: r?.history ?? [] },
+    treasury: { startUsd: st.startUsd, idleUsd: idleEth * E + (isLive() ? walletTokens.wrapped * E + walletTokens.stable + walletTokens.ratchetUsd : 0), spareUsd },
+    ratchet: {
+      supply0: r?.supply ?? 0, burned: r?.burned ?? 0, price: r?.price ?? 0, L: 0, history: r?.history ?? [],
+      // where the burned supply came from, once the token's logs are read (null before)
+      burnedBy: split,
+      // every transfer to the burn address, newest first: a buyback, fees the treasury burned as they
+      // came (the worker adds the dollars of the market making's), or anyone else
+      burns: split
+        ? [...r!.burns!].sort((a, b) => b.t - a.t).slice(0, 100).map((d) => {
+            const b = boughtBy.get(d.tx.toLowerCase())
+            const kind = b ? 'buyback' : treasury && d.from === treasury.address.toLowerCase() ? 'fees' : 'other'
+            return { t: d.t, ratchet: d.amount, kind, from: d.from, tx: d.tx, usd: b ? b.usd : null }
+          })
+        : null,
+    },
     feeHours: st.feeHours,
     // pools that reached a verdict, so each funnel step is a subset of the one above
     scanned: st.counters.scanned,

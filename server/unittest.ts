@@ -16,6 +16,8 @@ import { sizeForImpact } from './agent/trader.ts'
 import { clientIp } from './clientip.ts'
 import { parseIndexKey } from '../src/lib/indexKey.ts'
 import { profitDue } from './agent/propProfit.ts'
+import { burnTxAfter, collectedUsd, entryCostNow, feeRoom, feeWeiToSet, givenWeiOf, holdOf, newFees, oldCollect, refundOf, splitBurns, swapCost, toBurn } from './agent/feeBooks.ts'
+import { mintTook } from './agent/trader.ts'
 import { assign, buildTrades, replayBook, verdictOf, type BookOpts, type PairView, type PoolTape, type Ref, type SpreadResult, type Trade } from './pools/propscout.ts'
 import { DOLLAR, dollarExitReason, dollarWanted, funding, recentreDue, tokenShare, tokenUsd } from './agent/dollarRules.ts'
 import { slimPick, toDollarFeed, toFeed, type DollarFeed } from './agent/pickFeed.ts'
@@ -30,6 +32,7 @@ import { DEFAULT_ENTRIES, keepsOtherCoin } from './ownlp/entries.ts'
 import { sqrtPriceX96Of } from './ownlp/venues.ts'
 import { perDay, run as replayRun } from './pools/strategy.ts'
 import { outOfRangeSince } from './pools/fleet.ts'
+import { burnedSince, burnSplit, pickPrincipal, rlpPrincipal, rlpVsHold, toBurnOnChain, yearlyFeeRate } from '../src/lib/figures.ts'
 
 let passed = 0
 let failed = 0
@@ -520,6 +523,145 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
   const d = perDay(r, 0.5)
   check('replay: net a day = fees - gas - IL, and 10x lower volume earns less', !!r && Math.abs(d.netQ - (d.feesQ - d.gasQ - d.ilQ)) < 1e-9 && d.net10xLowerQ < d.netQ)
   check('fleet: a fixed range knows when the price left it', outOfRangeSince(series, spec, 10, 0) === 10_800 && outOfRangeSince({ ...series, s: [1, 1, 1, 1, 1] }, spec, 10, 0) === null)
+}
+
+// ---------------------------------------------------------------- fees to the burn, burns, entry cost, holding (server/agent/feeBooks.ts)
+
+{
+  const E = 1441.95
+  const wei = (eth: number) => BigInt(Math.round(eth * 1e18))
+  // the $RATCHET market making's ETH fees: 0.000466 ETH unwrapped ($0.6727 when collected)
+  const feeWei = wei(0.000466524)
+  const book = { source: 'ratchetLp' as const, startedAt: 1, realizedUsd: 0.6727, vsHoldUsd: 0.6727, feeWei }
+  // the wallet: 0.0021395 ETH, nothing else kept, a hard floor of a quarter of the 0.002 reserve
+  const room = feeRoom(wei(0.0021395), wei(0.0005), 0n)
+  check('market making fees: the room is the wallet less the hard floor, not the gas reserve', room === wei(0.0021395) - wei(0.0005))
+  const first = feeWeiToSet({ dueUsd: profitDue(book), feeWei, givenWei: givenWeiOf(undefined, book.realizedUsd, feeWei), availWei: room })
+  check('market making fees: the whole backlog is set aside from the fee ETH, even under the gas reserve', first.wei === feeWei && Math.abs(first.usd - 0.6727) < 1e-12, `${first.wei} wei, $${first.usd}`)
+  const given = { startedAt: 1, usd: first.usd, wei: first.wei.toString() }
+  const again = feeWeiToSet({ dueUsd: profitDue(book, given), feeWei, givenWei: givenWeiOf(given, book.realizedUsd, feeWei), availWei: room })
+  check('market making fees: given once, never again', again.wei === 0n && again.usd === 0)
+  const more = { ...book, realizedUsd: 0.6727 + 0.5, vsHoldUsd: 0.6727 + 0.5, feeWei: feeWei + wei(0.5 / E) }
+  const next = feeWeiToSet({ dueUsd: profitDue(more, given), feeWei: more.feeWei, givenWei: givenWeiOf(given, more.realizedUsd, more.feeWei), availWei: room })
+  check('market making fees: a later collect gives only its own ETH', next.wei === wei(0.5 / E) && Math.abs(next.usd - 0.5) < 1e-9)
+  const tight = feeWeiToSet({ dueUsd: 0.6727, feeWei, givenWei: 0n, availWei: feeRoom(wei(0.0007), wei(0.0005), 0n) })
+  check('market making fees: never below the hard floor (a part, with its share of the dollars)', tight.wei === wei(0.0002) && Math.abs(tight.usd - (0.6727 * 0.0002) / 0.000466524) < 1e-9)
+  check('market making fees: nothing at or under the floor', feeWeiToSet({ dueUsd: 0.6727, feeWei, givenWei: 0n, availWei: feeRoom(wei(0.0005), wei(0.0005), 0n) }).wei === 0n)
+  check('market making fees: the fees waiting in the vault and other books\' coins are kept', feeRoom(wei(0.002), wei(0.0005), wei(0.0012)) === wei(0.0003) && feeRoom(wei(0.001), wei(0.0005), wei(0.001)) === 0n)
+  check('market making fees: dollars given before the wei was written down count as their share of the wei', givenWeiOf({ usd: 0.33635 }, 0.6727, feeWei) === feeWei / 2n && givenWeiOf({ usd: 1 }, 0.6727, feeWei) === feeWei)
+
+  // the dead address on 11 December 2026: the hook's 0.001 at the mint, 15,000,000 from another wallet,
+  // the 18:34 buyback and the market making's fee burn
+  const T = '0x0736ebc48d32eecc3126b614528b1d5e59b5770a'
+  const dead = [
+    { t: 1, block: '134965756', from: '0x34ac8c4e6ca3d5b70a5321b648d0db9451c060cc', amount: 0.001, tx: '0x7fc0' },
+    { t: 2, block: '135137860', from: '0xab3c8f50084674d5b0af36f8bb1250f902031bf9', amount: 10_000_000, tx: '0xe845' },
+    { t: 3, block: '135579133', from: '0xab3c8f50084674d5b0af36f8bb1250f902031bf9', amount: 5_000_000, tx: '0xfa55' },
+    { t: 4, block: '135735636', from: '0x8366a39cc670b4001a1121b8f6a443a643e40951', amount: 40_687.95, tx: '0xBD641CBA' },
+    { t: 5, block: '135771577', from: T, amount: 9_775.997, tx: '0x43d6' },
+  ]
+  const split = splitBurns(dead, ['0xbd641cba'], T.toUpperCase().replace('0X', '0x'))
+  check('burns: buybacks, fees burned directly and other wallets\' transfers apart', split.buybacks === 40_687.95 && split.fees === 9_775.997 && Math.abs(split.others - 15_000_000.001) < 1e-6, JSON.stringify(split))
+  check('burns: the three add up to everything at the dead address', Math.abs(split.buybacks + split.fees + split.others - dead.reduce((a, d) => a + d.amount, 0)) < 1e-6)
+  check('burns: from fees = buybacks + direct fee burns (50,463.95)', Math.abs(split.buybacks + split.fees - 50_463.947) < 1e-6)
+
+  const tb = toBurn({ vaultUsd: 0, agentOwedUsd: 0.26, feeTokensUsd: 0.52, ratchetLpOwedUsd: 0.11, booksUsd: 0.6727 + 0.146 })
+  check('waiting to burn: every part added once', Math.abs(tb.totalUsd - (0.26 + 0.52 + 0.11 + 0.6727 + 0.146)) < 1e-12)
+  check('waiting to burn: a negative or broken part counts as nothing', toBurn({ vaultUsd: -1, agentOwedUsd: Number.NaN, feeTokensUsd: 1, ratchetLpOwedUsd: 0, booksUsd: Infinity }).totalUsd === 1)
+
+  // the opening of the $RATCHET position: 0.030990791716288567 WETH in, 1,494,003.37 $RATCHET kept (the hook
+  // took 9,018.13 of the 1,503,021.50 the pool paid out), 1.98962198e-8 WETH per $RATCHET before the buy
+  const entry = swapCost(0.030990791716288567, 1_494_003.366127191, 1.98962198024093e-8)
+  check('entry cost: the $RATCHET buy cost 0.0012658 ETH, 4.08%, against the price before it', Math.abs(entry.cost - 0.0012657723582826) < 1e-12 && Math.abs(entry.pct - 4.08435) < 1e-4, `${entry.cost} ETH, ${entry.pct}%`)
+  check('entry cost: $1.81 at the opening\'s ETH price', Math.abs(entry.cost * (91.874 / 0.06418547) - 1.81) < 0.005)
+  check('entry cost: counting the hook\'s cut as received would understate it ($1.56)', Math.abs(swapCost(0.030990791716288567, 1_503_021.495, 1.98962198024093e-8).cost * (91.874 / 0.06418547) - 1.555) < 0.01)
+  check('entry cost: nothing to say without a price', swapCost(1, 1, 0).cost === 0)
+
+  const pos = { strategy: 'range' as const, depositedEth: 0.34477, entryPriceEth: 0.003, base: { tokens: 48.358, eth: 0.13 }, rebalances: 9 }
+  const kept = holdOf({ ...pos, hold: { tokens: 58.26484256628986, eth: 0.16816 } })
+  check('holding: the coins written down at the opening', kept.tokens === 58.26484256628986 && kept.eth === 0.16816 && !kept.estimated)
+  const est = holdOf(pos)
+  check('holding: an older re-centred range is estimated half and half at the entry price', est.estimated && Math.abs(est.eth - 0.172385) < 1e-9 && Math.abs(est.tokens * 0.003 - 0.172385) < 1e-9)
+  check('holding: a range never re-centred keeps its opening amounts', holdOf({ ...pos, rebalances: 0 }).tokens === 48.358 && holdOf({ ...pos, rebalances: 0 }).eth === 0.13)
+
+  check('fee hours: only the increase is new, each dollar once', newFees(1.5, undefined) === 1.5 && Math.abs(newFees(1.6, 1.5) - 0.1) < 1e-12 && newFees(1.4, 1.5) === 0)
+
+  // the entry cost against holding: the 63,619 $RATCHET the buy did not get, at today's price
+  // (2.13897e-8 ETH a $RATCHET, $1,445.18 an ETH), not the $1.81 it was at the opening's prices
+  const missed = entryCostNow({ costEth: 0.0012657723582826, priceBefore: 1.98962198024093e-8 }, 2.13897e-8 * 1445.18)
+  check('entry cost against holding: the $RATCHET it did not get, at today\'s price ($1.97)', Math.abs(missed - 1.9666) < 0.001 && Math.abs(0.0012657723582826 / 1.98962198024093e-8 - 63_619) < 1, String(missed))
+  check('entry cost against holding: nothing to say without prices', entryCostNow({ costEth: 0.001, priceBefore: 0 }, 1) === 0 && entryCostNow({ costEth: 0.001, priceBefore: 1e-8 }, 0) === 0)
+
+  // the HYPE/KNTQ pick: what its re-centre mints handed back, measured on Elysium (value sent less what
+  // left the treasury, gas added back), the 9 re-centres before the change
+  const sent = 126131949318833560n
+  check('refund: what a mint sent less what left the wallet, gas added back', refundOf(sent, 10n ** 18n, 10n ** 18n - (sent - 3783941673989028n) - 7n * 10n ** 13n, 7n * 10n ** 13n) === 3783941673989028n)
+  check('refund: never below 0 nor above what was sent', refundOf(100n, 1000n, 800n, 0n) === 0n && refundOf(100n, 1000n, 1100n, 0n) === 100n)
+  const refunds = [3783941673989028n, 6431345042501013n, 2568357461466434n, 4294607985397211n, 6324504898837516n, 4008371975011699n, 4003474614682694n, 5294041007693644n, 4184231814869841n]
+  const back = refunds.reduce((a, b) => a + b, 0n)
+  check('KNTQ: its 9 re-centres handed back 0.040893 HYPE', back === 40892876474449080n)
+  // at 23:05 UTC: HYPE $59.87; the holding base (58.2648 KNTQ + 0.168157 HYPE) worth $20.14; the
+  // position counted $16.76 without that HYPE
+  const HYPE = 59.87
+  const base = holdOf({ strategy: 'range', depositedEth: 0.34477, entryPriceEth: 0.003, base: { tokens: 48.358, eth: 0.13 }, rebalances: 9, hold: { tokens: 58.26484256628986, eth: 0.168157 } })
+  const kntqUsd = (20.14 - 0.168157 * HYPE) / 58.26484256628986
+  const holdUsd = base.tokens * kntqUsd + base.eth * HYPE
+  const worth = 16.76 + (Number(back) / 1e18) * HYPE
+  check('KNTQ: with that HYPE back in its value, about -$0.94 against holding (was -$3.39)', Math.abs(worth - holdUsd + 0.94) < 0.02 && Math.abs(16.76 - holdUsd + 3.39) < 0.02, `${(worth - holdUsd).toFixed(3)}`)
+
+  // collect notes from before the fee burns were recorded: one burn each, its transaction after the collect's
+  const note = 'Collected $0.98 of fees: burned 9776 $RATCHET, and $0.67 of ETH joins the buyback.'
+  const o = oldCollect(note)
+  check('old collect note: its total, $RATCHET burned and ETH part', o !== null && o.totalUsd === 0.98 && o.ratchet === 9776 && o.ethUsd === 0.67, JSON.stringify(o))
+  check('old collect note: a burn of 1,234,567 $RATCHET and $1,234.50 parse', oldCollect('Collected $1,234.50 of fees: burned 1,234,567 $RATCHET, and $0.10 of ETH joins the buyback.')?.ratchet === 1_234_567 && oldCollect('Collected $1,234.50 of fees: burned 1 $RATCHET, and $0.10 of ETH joins the buyback.')?.totalUsd === 1234.5)
+  check('old collect note: a rewritten or new note is not read again', oldCollect(note.replace(' joins the buyback.', ' is set aside for the burn.')) === null && oldCollect('Collected $0.50 of fees: burned 10 $RATCHET, and $0.20 of ETH, unwrapped, is set aside for the burn within the hour.') === null)
+  check('collect notes: the total of any, old or new', collectedUsd(note) === 0.98 && collectedUsd('Collected $0.50 of fees: burned 10 $RATCHET, and $0.20 of ETH, unwrapped, is set aside for the burn within the hour.') === 0.5 && collectedUsd('Opened with $91.87') === null)
+  const txs = ['0x7e3c', '0xb1d2', '0x1f5c', '0x0427', '0x43d6', '0xb2c0', '0xc0de', '0xbeef', '0xf00d']
+  check('old collect: its burn is the transaction after the collect', burnTxAfter('0x0427', txs, 9776) === '0x43d6' && burnTxAfter('0xc0de', txs, 17117) === '0xbeef')
+  check('old collect: none when nothing was burned or the collect is unknown', burnTxAfter('0x0427', txs, 0) === undefined && burnTxAfter('0xdead', txs, 5) === undefined && burnTxAfter('0xf00d', txs, 5) === undefined)
+
+  // a mint's real take, read from the wallet; the pool math's estimate when the read is out of line
+  check('mint: what the wallet says it took', mintTook(97n, 100n, 104n) === 97n && mintTook(104n, 100n, 104n) === 104n)
+  check('mint: the estimate when the wallet read is off (a lagging node, a paper book)', mintTook(0n, 100n, 104n) === 100n && mintTook(200n, 100n, 104n) === 100n)
+}
+
+// ---------------------------------------------------------------- figures the site shows on several pages (src/lib/figures.ts)
+{
+  const near = (a: number | null, b: number, eps = 1e-6) => a !== null && Math.abs(a - b) < eps
+  // the market making as production marked it on 11 Dec 2026
+  const mm = { status: 'active' as const, depositUsd: 91.874, worthUsd: 92.504, owedUsd: 0.73079, gasUsd: 0.03355 }
+  check('market making: principal is worth less fees not collected, less deposit and gas', near(rlpPrincipal(mm), 92.504 - 0.73079 - 91.874 - 0.03355), String(rlpPrincipal(mm)))
+  check('market making: its fees not collected never count as principal', rlpPrincipal(mm) < 0 && rlpPrincipal({ ...mm, owedUsd: 0 }) > 0)
+  check('market making closed: what came back less deposit and gas', near(rlpPrincipal({ ...mm, status: 'closed', worthUsd: 90, owedUsd: 5 }), 90 - 91.874 - 0.03355))
+  check('market making vs holding: the server figure less fees not collected', near(rlpVsHold({ ...mm, vsHoldUsd: -1.14 }), -1.14 - 0.73079))
+  check('market making vs holding: unknown stays unknown', rlpVsHold({ ...mm, vsHoldUsd: null }) === null)
+
+  // the SPY/USDG dollar pick, closed
+  const spy = { depositUsd: 226.184295, worthUsd: 227.13, feesUsd: 0.41831, gasUsd: 0.03957 }
+  check('dollar pick: principal is worth less its fees, deposit and gas', near(pickPrincipal(spy), 227.13 - 0.41831 - 226.184295 - 0.03957) && pickPrincipal(spy) > 0.48 && pickPrincipal(spy) < 0.49, String(pickPrincipal(spy)))
+
+  // waiting to burn on Robinhood Chain: vault 0, agent 0, market making $0.73 owed + $0.67 ETH fees not set aside, SPY $0.42 fees of which $0.26 given
+  const rh = toBurnOnChain({ vaultUsd: 0, agentOwedUsd: 0, rlp: { owedUsd: 0.73079, ethFeesUsd: 0.67273, givenUsd: 0 }, picks: [{ feesUsd: 0.41831, givenUsd: 0.25537 }] })
+  check('waiting to burn adds the market making and the dollar picks', near(rh, 0.73079 + 0.67273 + 0.41831 - 0.25537), String(rh))
+  check('waiting to burn: fees already given never count twice', toBurnOnChain({ vaultUsd: 1, agentOwedUsd: 0, rlp: { owedUsd: 0, ethFeesUsd: 0.5, givenUsd: 0.7 }, picks: [{ feesUsd: 0.2, givenUsd: 0.3 }] }) === 1)
+  check('waiting to burn: fee tokens count, bad numbers do not', near(toBurnOnChain({ vaultUsd: Number.NaN, agentOwedUsd: 0.27579, feeTokensUsd: 0.5 }), 0.77579))
+
+  // where the burned $RATCHET came from
+  const split = burnSplit(15_050_463.9485, 40_687.95, 9_775.997)
+  check('burn split: the rest was sent by other wallets', near(split.others, 15_050_463.9485 - 40_687.95 - 9_775.997, 1e-4) && split.buybacks === 40_687.95 && split.fees === 9_775.997)
+  check('burn split: never below zero', burnSplit(10, 8, 5).others === 0)
+
+  // burned in the last 7 days: buybacks not on paper plus fee burns, in the window only
+  const now = 1_797_027_690_540
+  const week = burnedSince(now - 7 * 86_400_000, [{ t: now - 3_600_000, ratchet: 40_687.95 }, { t: now - 3_600_000, ratchet: 1_000, paper: true }, { t: now - 8 * 86_400_000, ratchet: 5_000 }], [{ t: now - 7_200_000, ratchet: 9_775.997 }, { t: now - 9 * 86_400_000, ratchet: 77 }])
+  check('burned this week: buybacks and fee burns in the window, none on paper', near(week, 40_687.95 + 9_775.997, 1e-6), String(week))
+
+  // yearly fee rate: KNTQ earned $1.24 on $21.91 in about 2 days
+  const kntq = { feesUsd: 1.2424, depositUsd: 21.909, openedAt: 1_796_855_835_664 }
+  const rate = yearlyFeeRate([kntq], now)
+  check('yearly fee rate: fees over dollar-years', near(rate, 1.2424 / (21.909 * ((now - kntq.openedAt) / (365 * 86_400_000))), 1e-9) && rate > 10 && rate < 11, String(rate))
+  check('yearly fee rate: a just-opened position does not divide by zero', Number.isFinite(yearlyFeeRate([{ feesUsd: 0, depositUsd: 10, openedAt: now }], now)) && yearlyFeeRate([], now) === 0)
+  check('yearly fee rate: a new position weighs only its hours', yearlyFeeRate([kntq, { feesUsd: 0, depositUsd: 100, openedAt: now - 3_600_000 }], now) < rate)
 }
 
 // ---------------------------------------------------------------- admin lockout, on a real server

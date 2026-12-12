@@ -71,7 +71,12 @@ export function PoolReport() {
       {p.flags?.length ? (
         <div className="mb-5 rounded-xl border border-down/40 bg-down/10 px-4 py-3 text-[13px]" role="alert">
           <p className="font-medium text-down">This pool shows warning signs</p>
-          <p className="mt-1 text-muted">{p.flags.map((f) => f[0].toUpperCase() + f.slice(1)).join('. ')}. Pools like this are often set up to trap deposits or fake their volume: check both token addresses before you trade or add liquidity.</p>
+          <p className="mt-1 text-muted">
+            {p.flags.map((f) => f[0].toUpperCase() + f.slice(1)).join('. ')}.{' '}
+            {own
+              ? `This pool was reviewed one by one: the ${(own.fee / 10_000).toFixed(0)}% fee is set by design, the depth near the price is thin, and the treasury provides liquidity here itself.`
+              : 'Pools like this are often set up to trap deposits or fake their volume: check both token addresses before you trade or add liquidity.'}
+          </p>
         </div>
       ) : null}
 

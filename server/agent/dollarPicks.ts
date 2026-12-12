@@ -19,7 +19,7 @@ import { join } from 'node:path'
 import { decodeEventLog, parseEther, toHex, type Address, type Hex } from 'viem'
 import { publicPool } from '../propamm/admin.ts'
 import { PROP } from '../propamm/config.ts'
-import { agent, otherNativeReserved } from './agent.ts'
+import { addOtherFees, agent, otherFeesCounted, otherNativeReserved } from './agent.ts'
 import { ADDR, NET, erc20Abi, positionManagerAbi, pub, stateViewAbi, treasury } from './chain.ts'
 import { CONFIG } from './config.ts'
 import { DOLLAR, dollarExitReason, dollarWanted, funding, recentreDue, tokenShare, tokenUsd, toCurrencies, toSides } from './dollarRules.ts'
@@ -222,6 +222,7 @@ export class DollarPicks {
       }
       if (this.book.pending) await this.locked(() => this.findPending())
       await this.value()
+      this.countFees()
       await this.manage()
       await this.sweep()
       await this.maybeEnter()
@@ -283,6 +284,18 @@ export class DollarPicks {
     }
   }
 
+  /** Each position's fees in the agent's hourly fee totals (the site's 24-hour and all-time fees and its
+   *  chart), each dollar once, closed positions included. The first time, what a position already took
+   *  out goes in the hour it closed (an open one's, now). */
+  private countFees() {
+    if (agent.s.mode !== 'live' || !treasury || agent.s.wallet !== treasury.address.toLowerCase()) return
+    for (const p of this.book.positions) {
+      const key = `picks:${this.book.startedAt}:${p.id}`
+      if (!otherFeesCounted(key)) addOtherFees(key, p.feesUsd, p.status === 'exited' ? (p.closedAt ?? Date.now()) : Date.now())
+      addOtherFees(key, p.feesUsd + (p.status === 'active' ? (p.last?.owedUsd ?? 0) : 0))
+    }
+  }
+
   private worth(p: DollarPos) {
     if (p.status === 'exited') return p.exitUsd ?? 0
     return (p.last?.valueUsd ?? p.depositUsd) + (p.last?.owedUsd ?? 0)
@@ -330,6 +343,26 @@ export class DollarPicks {
   }
 
   /** Every fee earned, taken out or still owed: what goes to the burn. */
+  /** Every pick the book ever held, open and closed: how many, how many closed ahead (fees in), and the
+   *  principal's gain or loss after gas, fees aside (they go to the burn; they came back inside worth). */
+  private bookTotals() {
+    let principalUsd = 0
+    let active = 0
+    let closed = 0
+    let closedAhead = 0
+    for (const p of this.book.positions) {
+      const worth = this.worth(p)
+      const fees = p.feesUsd + (p.status === 'active' ? (p.last?.owedUsd ?? 0) : 0)
+      principalUsd += worth - fees - p.depositUsd - p.gasUsd
+      if (p.status === 'active') active++
+      else {
+        closed++
+        if (worth - p.depositUsd - p.gasUsd > 0) closedAhead++
+      }
+    }
+    return { opened: this.book.positions.length, active, closed, closedAhead, principalUsd }
+  }
+
   feesEarnedUsd() {
     return this.book.positions.reduce((s, p) => s + p.feesUsd + (p.status === 'active' ? (p.last?.owedUsd ?? 0) : 0), 0)
   }
@@ -747,7 +780,8 @@ export class DollarPicks {
   profitBook() {
     if (!this.enabled || !this.book.positions.length) return null
     const fees = this.feesEarnedUsd()
-    return { startedAt: this.book.startedAt, realizedUsd: fees, vsHoldUsd: fees }
+    // with no pick open, what its closed picks earned and did not give yet goes in whatever its size
+    return { startedAt: this.book.startedAt, realizedUsd: fees, vsHoldUsd: fees, idle: !this.active().length && !this.book.pending }
   }
 
   view() {
@@ -765,6 +799,8 @@ export class DollarPicks {
       picks: this.feeds.list.map((f) => ({ pair: f.pair, verdict: f.verdict, confidence: f.confidence, label: f.spec?.label ?? null, edgePct: f.edgePct, beatHold: f.beatHold, days: f.days, wanted: dollarWanted(f) })),
       valueUsd: this.valueUsd(),
       feesUsd: this.feesEarnedUsd(),
+      // every pick, open and closed, beyond the rows sent: the site's totals and counts read these
+      book: this.bookTotals(),
       startedAt: this.book.startedAt,
       leftovers: Object.values(this.book.traded).filter((t) => t.leftover).map((t) => ({ symbol: t.symbol, tries: t.tries, lastError: t.lastError ?? null })),
       positions: rows.map((p) => {

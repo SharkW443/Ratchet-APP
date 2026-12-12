@@ -9,7 +9,7 @@ import { getChain } from '../lib/chains'
 import { fmtAmount, fmtDateTime, fmtPct, fmtPrice, fmtUsd, shortAddr, timeAgo } from '../lib/format'
 import { FACTORS, GATES, POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
-import { currentApr, DAY, HOUR, hodlValue, isInRange, positionPnl, positionValue, STRATEGY_LABEL, type Position, type Token } from '../lib/world'
+import { currentApr, DAY, HOUR, hodlValue, isInRange, positionPnl, positionWorth, spareUsd, STRATEGY_LABEL, type Position, type Token } from '../lib/world'
 
 const INTERVALS = [
   { ms: 15 * 60_000, label: '15m' },
@@ -41,7 +41,7 @@ function Trigger({ ok, label, detail }: { ok: boolean; label: string; detail: st
 }
 
 function triggers(pos: Position, tok: Token, now: number) {
-  const worth = positionValue(pos, tok) + pos.realizedUsd
+  const worth = positionWorth(pos, tok)
   const stop = pos.depositedUsd * (1 - POLICY.stopLossPct / 100)
   const held = now - pos.openedAt
   const out = pos.outSince !== undefined ? now - pos.outSince : 0
@@ -104,11 +104,14 @@ export function Pool() {
   const tok = w.tokens[pos.tokenId]
   const chain = getChain(pos.chain)
   const now = w.now
-  const value = positionValue(pos, tok)
   const pnl = positionPnl(pos, tok)
   const hodl = hodlValue(pos, tok)
-  const vsHodl = value + pos.realizedUsd - hodl
   const active = pos.status === 'active'
+  // its worth: the range, what it took out, and the coins it keeps beside the range
+  const worth = positionWorth(pos, tok)
+  const spare = spareUsd(pos)
+  const vsHodl = worth - hodl
+  const feeTokens = active ? (pos.feeTokensUsd ?? 0) : 0
   const held = (pos.closedAt ?? now) - pos.openedAt
   const band =
     pos.strategy === 'upOnly'
@@ -157,11 +160,11 @@ export function Pool() {
       <section className="mt-6 grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
         {[
           { k: 'Deposited', v: fmtUsd(pos.depositedUsd), s: `${timeAgo(pos.openedAt, now)}` },
-          { k: active ? 'Value now' : 'Returned', v: fmtUsd(value + pos.realizedUsd), s: pos.realizedUsd > 0 ? `${fmtUsd(pos.realizedUsd)} already taken out` : active ? 'if withdrawn now' : `closed ${timeAgo(pos.closedAt!, now)}` },
+          { k: active ? 'Value now' : 'Returned', v: fmtUsd(worth), s: pos.realizedUsd > 0 ? `${fmtUsd(pos.realizedUsd)} already taken out` : active ? (spare >= 0.005 ? `${fmtUsd(spare, { compact: false })} of it beside the range` : 'if withdrawn now') : `closed ${timeAgo(pos.closedAt!, now)}` },
           { k: 'Principal', v: <Signed value={pnl} />, s: fmtPct(pnl / pos.depositedUsd) },
-          { k: 'Fees → burn', v: <span className="text-accent">{fmtUsd(pos.feesUsd)}</span>, s: `${fmtUsd(pos.pendingUsd, { compact: false })} waiting for the next buyback` },
+          { k: 'Fees → burn', v: <span className="text-accent">{fmtUsd(pos.feesUsd)}</span>, s: `${fmtUsd(pos.pendingUsd + feeTokens, { compact: false })} waiting for the next buyback` },
           { k: 'Fee APR', v: aprText(feeApr(pos, now)), s: `over ${held < DAY ? `${Math.max(1, Math.round(held / HOUR))}h` : `${(held / DAY).toFixed(1)} days`}` },
-          { k: 'vs holding', v: <Signed value={vsHodl} />, s: pos.strategy === 'upOnly' ? 'against keeping the bought supply' : 'impermanent loss, fees excluded' },
+          { k: 'vs holding', v: <Signed value={vsHodl} />, s: pos.strategy === 'upOnly' ? 'against keeping the bought supply' : `the coins it held at the opening${pos.hold?.estimated ? ' (estimated)' : ''}, fees excluded` },
         ].map((x) => (
           <div key={x.k} className="panel px-4 py-3.5">
             <p className="label">{x.k}</p>
@@ -301,6 +304,16 @@ export function Pool() {
             <Row k="In range">{active ? (isInRange(pos, tok) ? 'yes' : 'no') : '—'}</Row>
             <Row k="Other LPs">{fmtUsd(pos.rivalLiq)}</Row>
             {pos.strategy === 'range' && <Row k="Re-centred">{pos.rebalances}×</Row>}
+            {active && spare >= 0.005 && (
+              <Row k="Kept beside the range">
+                {[(pos.spareTokens ?? 0) > 0 ? fmtAmount(pos.spareTokens ?? 0, tok.symbol) : '', (pos.spareEth ?? 0) > 0 ? fmtAmount(pos.spareEth ?? 0, pos.pair) : ''].filter(Boolean).join(' + ')} · {fmtUsd(spare, { compact: false })}
+              </Row>
+            )}
+            {active && feeTokens >= 0.005 && (
+              <Row k="Fee tokens not sold yet">
+                {fmtAmount(pos.feeTokens ?? 0, tok.symbol)} · {fmtUsd(feeTokens, { compact: false })}, for the burn
+              </Row>
+            )}
           </Card>
 
           <Card title="Recent swaps" pad={false}>

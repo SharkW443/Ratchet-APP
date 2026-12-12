@@ -1,15 +1,18 @@
 // $RATCHET market-making rehearsal on a local fork of Robinhood Chain: the real module, live, with a
 // fresh treasury holding the real one's ETH. It opens by itself with up to $94, collects and burns
 // fees from a trader's swaps, follows a big move without swapping, closes on an owner's request,
-// stays closed after a restart, and opens again when an owner asks. Nothing here touches mainnet.
-//   1. start a fork:  anvil --fork-url https://rpc.mainnet.chain.robinhood.com --port 8549
+// stays closed after a restart, and opens again when an owner asks. Its ETH fees go to the burn from
+// the ETH they came in as, with the wallet just over its gas reserve as on 11 December, exactly once and
+// never below the hard floor; its steps reach the decision log and its fees the hourly fee totals.
+// Nothing here touches mainnet.
+//   1. start a fork:  anvil --fork-url https://rpc.mainnet.chain.robinhood.com --fork-header "User-Agent: curl/8.5.0" --port 8549
 //   2. FORK_URL=http://127.0.0.1:8549 npm run ratchet-lp-rehearsal
 import { mkdtempSync } from 'node:fs'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createWalletClient, encodeFunctionData, http, parseAbi, toHex, type Address, type Hex } from 'viem'
+import { createWalletClient, decodeEventLog, encodeFunctionData, http, parseAbi, parseEther, toHex, type Address, type Hex } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
 
 const FORK = process.env.FORK_URL || 'http://127.0.0.1:8549'
@@ -114,7 +117,7 @@ Object.assign(process.env, {
 for (const k of ['TREASURY_PRIVATE_KEY_ROBINHOOD', 'TREASURY_ADDRESS_ROBINHOOD', 'PROPAMM_RATCHET_LP_USD_ROBINHOOD', 'PROPAMM_RATCHET_LP_RECENTRE_MIN_ROBINHOOD', 'PROPAMM_RATCHET_LP_COLLECT_HOURS_ROBINHOOD']) delete process.env[k]
 const { ADDR, DEAD, chainDef, erc20Abi, pub } = await import('../agent/chain.ts')
 const { swapTx, approvalTxs, slot0 } = await import('../agent/v4.ts')
-const { agent, reconcile, setOtherNfts } = await import('../agent/agent.ts')
+const { agent, feeFloorWei, maybeBookPropProfit, reconcile, setOtherNfts, setPropBooks } = await import('../agent/agent.ts')
 const { publicPool } = await import('./admin.ts')
 const { findRatchetPool } = await import('../agent/ratchetPool.ts')
 const { CONFIG } = await import('../agent/config.ts')
@@ -137,6 +140,9 @@ if (!probe) throw new Error('no ETH/USDG pool on the fork')
 const ethUsd = Number(probe.out) / 1e6 / 0.01
 agent.s.ethUsd = ethUsd
 agent.s.feeEth = '0'
+// the treasury's live books, as startAgent marks them
+agent.s.mode = 'live'
+agent.s.wallet = treasury.address.toLowerCase()
 console.log(`ETH at $${ethUsd.toFixed(2)}; treasury ${Number(START) / 1e18} ETH ($${((Number(START) / 1e18) * ethUsd).toFixed(2)})`)
 
 const ratchet = CONFIG.ratchetAddress as Address
@@ -173,7 +179,14 @@ const spareW = Number(await tok(ADDR.weth as Address, treasury.address)) / 1e18
 check(spareW * ethUsd < 3, `little WETH left beside the range ($${(spareW * ethUsd).toFixed(2)})`)
 await reconcile()
 check(!agent.s.reconcile, `the agent's check of the treasury's NFTs counts it (${agent.s.reconcile ?? 'agree'})`)
-check(Math.abs(lp.treasuryUsd() + spareW * ethUsd - p1.worthUsd) < 0.05, `the treasury counts it once ($${lp.treasuryUsd().toFixed(2)} outside the wallet)`)
+check(Math.abs(lp.treasuryUsd() + spareW * ethUsd - (p1.worthUsd - (p1.owedUsd ?? 0))) < 0.05, `the treasury counts it once, its fees owed left to the burn ($${lp.treasuryUsd().toFixed(2)} outside the wallet)`)
+const ec = p1 as typeof p1 & { entryCostUsd: number | null; entryCostNowUsd: number | null; entryCostPct: number | null; entryTx: string | null; holdUsd: number | null }
+check((ec.entryCostUsd ?? 0) > 0 && (ec.entryCostPct ?? 0) > 3 && (ec.entryCostPct ?? 0) < 8, `the opening's buy cost is recorded: $${ec.entryCostUsd?.toFixed(2)} (${ec.entryCostPct?.toFixed(2)}%: the 3% fee, the hook's cut, the price move)`)
+// charged as the $RATCHET the buy did not get, at today's price (just after the buy: a little above the
+// cost at the opening's price, the buy having lifted $RATCHET)
+check((ec.entryCostNowUsd ?? 0) > 0 && Math.abs((ec.entryCostNowUsd ?? 0) / (ec.entryCostUsd ?? 1) - 1) < 0.1, `the buy cost at today's $RATCHET price: $${ec.entryCostNowUsd?.toFixed(2)}`)
+check(ec.vsHoldUsd !== null && ec.holdUsd !== null && Math.abs(ec.vsHoldUsd - (p1.worthUsd - ec.holdUsd - p1.gasUsd - (ec.entryCostNowUsd ?? 0))) < 1e-9, `the comparison with holding charges it ($${ec.vsHoldUsd?.toFixed(2)})`)
+check(agent.s.events.some((e) => e.kind === 'enter' && e.title.startsWith('Opened $RATCHET market-making with') && !e.positionId), 'the opening is in the decision log')
 
 // 2. a trader buys and sells $RATCHET in the pool: fees accrue, are collected, burned and sent to the buyback
 const trader = privateKeyToAccount(generatePrivateKey())
@@ -203,11 +216,80 @@ check((await eth(treasury.address)) > eth2a, 'the wallet holds the unwrapped ETH
 const book = lp.profitBook()!
 check(Math.abs(book.realizedUsd - v().feesEthUsd) < 1e-9 && book.vsHoldUsd === book.realizedUsd, `the burn counts the ETH fees ($${book.realizedUsd.toFixed(4)})`)
 check(p2.feesUsd > 0.5, `fees earned so far $${p2.feesUsd.toFixed(2)}`)
+const vb = v() as ReturnType<typeof v> & { burns: { t: number; ratchet: number; usd: number; tx: string | null }[] }
+const burnRc = vb.burns[0]?.tx ? await receipt(vb.burns[0].tx) : null
+const toDead = (burnRc?.logs ?? []).some((l: { address: string; topics: Hex[]; data: Hex }) => {
+  try {
+    const e = decodeEventLog({ abi: erc20Abi, data: l.data, topics: l.topics as [Hex, ...Hex[]] })
+    return e.eventName === 'Transfer' && l.address.toLowerCase() === ratchet.toLowerCase() && String((e.args as { to: string }).to).toLowerCase() === DEAD.toLowerCase()
+  } catch {
+    return false
+  }
+})
+check(vb.burns.length === 1 && Math.abs(vb.burns[0].ratchet - p2.burnedRatchet) < 1e-6 && toDead, `the burn is listed with the transaction that sent the $RATCHET to the dead address (${vb.burns[0]?.tx?.slice(0, 10)})`)
+check(p2.log[0]?.tx === vb.burns[0]?.tx, "the collect note links the burn, not the collect")
+check(agent.s.events.some((e) => e.kind === 'buyback' && e.title.startsWith('$RATCHET market-making: collected') && e.tx === vb.burns[0]?.tx), 'the collect and burn are in the decision log, with the burn transaction')
+const hours = Object.values(agent.s.feeHours).reduce((a, b) => a + b, 0)
+check(Math.abs(hours - p2.feesUsd) < 0.01, `its fees are in the hourly fee totals once ($${hours.toFixed(4)} of $${p2.feesUsd.toFixed(4)})`)
+
+// 2b. its ETH fees go to the burn from the ETH they came in as, with the wallet just over its gas reserve
+setPropBooks(() => {
+  const b = lp.profitBook()
+  return b ? [{ source: 'ratchetLp' as const, ...b }] : []
+})
+const feeWei1 = lp.profitBook()!.feeWei!
+check(feeWei1 > 0n && Math.abs((Number(feeWei1) / 1e18) * ethUsd - v().feesEthUsd) < 1e-6, `the book knows the ETH fees in wei (${Number(feeWei1) / 1e18} ETH)`)
+const saved1 = await eth(treasury.address)
+const reserve = parseEther(String(CONFIG.gasReserveEth))
+// as on 11 December: 0.0021395 ETH against a 0.002 reserve; the old rule (only what is past the reserve) had $0.20 of room
+await fork('anvil_setBalance', [treasury.address, toHex(reserve + parseEther('0.0001395'))])
+agent.walletWei = await eth(treasury.address)
+const oldRoom = (Number(agent.walletWei - reserve) / 1e18) * ethUsd
+await maybeBookPropProfit()
+const given1 = BigInt(agent.s.feeEth)
+check(oldRoom < 0.25 && given1 === feeWei1, `the ETH fees were set aside in full ($${((Number(given1) / 1e18) * ethUsd).toFixed(4)}) where the old rule had $${oldRoom.toFixed(2)} of room`)
+check(agent.walletWei - given1 >= feeFloorWei(), `the wallet keeps at least the hard floor for gas (${Number(agent.walletWei - given1) / 1e18} ETH left, floor ${Number(feeFloorWei()) / 1e18})`)
+check(agent.s.events.some((e) => e.kind === 'buyback' && /^Added \$[\d.]+ of \$RATCHET market-making fees to the burn$/.test(e.title)), 'the decision log says so')
+check(agent.s.propGiven?.ratchetLp?.wei === feeWei1.toString() && Math.abs((agent.s.propGiven?.ratchetLp?.usd ?? 0) - v().feesEthUsd) < 1e-9, 'what it gave is written down in wei and dollars')
+agent.s.lastPropBook = {}
+await maybeBookPropProfit()
+check(BigInt(agent.s.feeEth) === given1, 'an hour later nothing is set aside twice')
+await fork('anvil_setBalance', [treasury.address, toHex(saved1)])
+
+// 2c. more fees; the wallet barely over the floor: only down to the floor, the rest later, all exactly once
+for (let i = 0; i < 3; i++) {
+  await send(swapTx(pool.key, buyZ, 2n * 10n ** 17n, 0n, { wrapFirst: true }))
+  await send(swapTx(pool.key, !buyZ, await tok(ratchet, trader.address), 0n))
+}
+await lp.loop()
+const feeWei2 = lp.profitBook()!.feeWei!
+check(feeWei2 > feeWei1, `a second collect unwrapped more ETH fees (${Number(feeWei2 - feeWei1) / 1e18} ETH)`)
+const saved2 = await eth(treasury.address)
+const part = parseEther('0.0003')
+await fork('anvil_setBalance', [treasury.address, toHex(given1 + feeFloorWei() + part)])
+agent.walletWei = await eth(treasury.address)
+agent.s.lastPropBook = {}
+const want = feeWei2 - feeWei1
+await maybeBookPropProfit()
+const given2 = BigInt(agent.s.feeEth)
+const partOk = want > part ? given2 - given1 === part : given2 - given1 === want
+check(partOk && agent.walletWei - given2 >= feeFloorWei(), `with little in the wallet only what is past the hard floor is set aside (${Number(given2 - given1) / 1e18} of ${Number(want) / 1e18} ETH)`)
+await fork('anvil_setBalance', [treasury.address, toHex(saved2)])
+agent.walletWei = saved2
+agent.s.lastPropBook = {}
+await maybeBookPropProfit()
+check(BigInt(agent.s.feeEth) === feeWei2, `once the wallet allows it, the rest follows: every unwrapped wei set aside once (${Number(agent.s.feeEth) / 1e18} ETH)`)
+agent.s.lastPropBook = {}
+await maybeBookPropProfit()
+check(BigInt(agent.s.feeEth) === feeWei2, 'and never again')
+const hours2 = Object.values(agent.s.feeHours).reduce((a, b) => a + b, 0)
+check(Math.abs(hours2 - pos().feesUsd) < 0.01, `the hourly fee totals still count each fee dollar once ($${hours2.toFixed(4)} of $${pos().feesUsd.toFixed(4)})`)
 
 // 3. a big buy pushes $RATCHET far above the range: it is set again next to the price, without swapping
 await send(swapTx(pool.key, buyZ, 3n * 10n ** 18n, 0n, { wrapFirst: true }))
 await lp.loop()
 check(pos().inRange === false, 'the price left the range')
+check(lp.treasuryUsd() > 0, 'still counted in the treasury while out of range')
 await new Promise((r) => setTimeout(r, 1500))
 const r0 = await tok(ratchet, treasury.address)
 const before = pos().worthUsd
@@ -216,6 +298,7 @@ await lp.loop()
 const p3 = pos()
 console.log(`  ${p3.log.find((l) => /Set it again/.test(l.text))?.text ?? p3.log[0]?.text}`)
 check(p3.rebalances === 1 && p3.side === 'eth', `re-centred once, as ETH bids under the price (${p3.side}, ${p3.rebalances})`)
+check(agent.s.events.some((e) => e.kind === 'rebalance' && e.title === 'Re-centred $RATCHET market-making'), 'the re-centre is in the decision log')
 check((await nfts()) === 1n, 'still one position NFT')
 const sl = await slot0(pool.id)
 check(p3.loPerM! < p3.pricePerM! && p3.hiPerM! <= p3.pricePerM! * 1.0001, `the bids sit just under the price ($${p3.loPerM!.toFixed(2)}..$${p3.hiPerM!.toFixed(2)} per million, price $${p3.pricePerM!.toFixed(2)})`)
@@ -231,6 +314,7 @@ await lp.loop()
 const p4 = pos()
 console.log(`  ${p4.log[0]?.text}`)
 check(p4.status === 'closed', 'closed on the owner\'s request')
+check(agent.s.events.some((e) => e.kind === 'exit' && e.title.startsWith('Closed $RATCHET market-making')), 'the close is in the decision log')
 check((await nfts()) === 0n, 'no position NFT left')
 check((await tok(ADDR.weth as Address, treasury.address)) === 0n, 'the WETH was unwrapped')
 const endEth = Number(await eth(treasury.address)) / 1e18

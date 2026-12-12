@@ -15,12 +15,21 @@ export interface PropBook {
   realizedUsd: number
   /** How far it is ahead of simply holding its starting coins, after gas. */
   vsHoldUsd: number
+  /** Books whose fees came into the wallet as native coin (the $RATCHET market making unwraps the ETH
+   *  half of its fees): every wei of it so far. The burn's share is set aside from that coin, down to a
+   *  hard floor for gas, not from the wallet's free room (feeBooks.ts feeWeiToSet). */
+  feeWei?: bigint
+  /** The book has no open position and earns nothing more: what remains is set aside whatever its
+   *  size, instead of waiting for the usual minimum. */
+  idle?: boolean
 }
 
 /** What one book has already given the burn. */
 export interface PropGiven {
   startedAt: number
   usd: number
+  /** For a book with feeWei: the wei set aside so far. */
+  wei?: string
 }
 
 /** Dollars of new profit to give the burn. Counted the cautious way: the smaller of what the trades

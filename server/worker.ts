@@ -1,22 +1,24 @@
 // One agent per chain, run as a child of the web server (server/hub.ts) with CHAIN set.
 // It sends its dashboard state after every tick and runs admin actions it is sent.
-import { adminAction, agent, setOtherEquity, setOtherNfts, setPicks, setPropBooks, setReservedNative, startAgent, stopAgent } from './agent/agent.ts'
+import { adminAction, agent, heldBeside, owedToBurn, setBuybackSources, setOtherEquity, setOtherNfts, setPicks, setPropBooks, setReservedNative, startAgent, stopAgent } from './agent/agent.ts'
 import { DollarPicks, setReservedStable } from './agent/dollarPicks.ts'
 import type { PickFeed } from './agent/pickFeed.ts'
-import type { PropBook } from './agent/propProfit.ts'
+import { profitDue, type PropBook } from './agent/propProfit.ts'
+import { toBurn } from './agent/feeBooks.ts'
+import { CONFIG } from './agent/config.ts'
 import { buildWorld, setWalletTokens } from './agent/view.ts'
 import { propammAdmin } from './propamm/admin.ts'
 import { indexAdmin } from './indexes/admin.ts'
 import { safeAdmin } from './safe/admin.ts'
 import { PropAmm } from './propamm/quoter.ts'
-import { NET, erc20Abi, pub, treasury } from './agent/chain.ts'
+import { ETH, NET, erc20Abi, pub, treasury } from './agent/chain.ts'
 import { SAFE_ADDRESS } from '../src/lib/safe.ts'
 import { Taker } from './propamm/taker.ts'
 import { PROP } from './propamm/config.ts'
 import { RatchetLp } from './propamm/ratchetLp.ts'
 import { OwnLp, type OwnLpContext } from './ownlp/manager.ts'
 
-type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'picks'; picks: PickFeed[]; raw?: unknown[] } | { type: 'ownlpContext'; context: OwnLpContext } | { type: 'shutdown' }
+type Msg = { type: 'admin'; id: number; action: string; args?: Record<string, unknown> } | { type: 'picks'; picks: PickFeed[]; raw?: unknown[] } | { type: 'ownlpContext'; context: OwnLpContext } | { type: 'sources'; otherChains: number } | { type: 'shutdown' }
 
 let exiting = false
 /** Set by the stopAll admin action: the prop AMM and the pool arbitrage stay stopped until the server restarts. */
@@ -34,7 +36,7 @@ const ratchetLp = new RatchetLp()
 // default; a live position opens only by an owner action on an approved entry.
 const ownLp = new OwnLp()
 // what each book keeps in the wallet beside its ranges is not free for the others
-ownLp.setOthersReserved((token) => taker.reservedOf(token) + dollars.reservedOf(token) + ratchetLp.reservedOf(token))
+ownLp.setOthersReserved((token) => taker.reservedOf(token) + dollars.reservedOf(token) + ratchetLp.reservedOf(token) + heldBeside(token))
 setOtherNfts(() => [...dollars.nftIds(), ...ratchetLp.nftIds(), ...ownLp.v4NftIds()])
 setReservedStable(() => taker.reservedStable() + ownLp.reservedStable())
 setReservedNative(() => ownLp.reservedNative())
@@ -46,7 +48,17 @@ setOtherEquity(() => wallet.wrapped * (agent.s.ethUsd || 0) + wallet.stable + do
 ownLp.setTreasury(() => {
   const E = agent.s.ethUsd || 0
   const positions = agent.s.positionOrder.map((id) => agent.s.positions[id]).filter((p) => p?.status === 'active').reduce((s, p) => s + p.depositedUsd, 0)
-  return (Number(agent.walletWei) / 1e18) * E + wallet.wrapped * E + wallet.stable + positions + dollars.treasuryUsd() + ratchetLp.treasuryUsd() + ownLp.treasuryUsd()
+  // the native coin the agent's positions keep beside their ranges is in their deposits already
+  return (Number(agent.walletWei - heldBeside(ETH)) / 1e18) * E + wallet.wrapped * E + wallet.stable + positions + dollars.treasuryUsd() + ratchetLp.treasuryUsd() + ownLp.treasuryUsd()
+})
+// The positions whose fees feed this chain's buyback, beside the agent's own: the dollar picks, the
+// $RATCHET market making, live own liquidity, and (from the hub) the positions on the other chains.
+let otherChains = 0
+setBuybackSources(() => {
+  const d = (dollars.view()?.positions ?? []).filter((p) => p.status === 'active').length
+  const r = ratchetLp.view()?.position?.status === 'active' ? 1 : 0
+  const o = ((ownLp.view()?.positions ?? []) as { paper?: boolean; status?: string }[]).filter((p) => !p.paper && p.status !== 'closed').length
+  return d + r + o + otherChains
 })
 // A quoter that started in shadow restarts live once its hook is deployed (by hand or by itself).
 setInterval(() => {
@@ -59,7 +71,7 @@ setInterval(() => {
   }).catch((e: Error) => console.error('[propamm] could not restart live:', e.message))
 }, 5_000)
 // Their profit goes to the buyback vault every hour (server/agent/propProfit.ts).
-setPropBooks(() => {
+const propBookList = () => {
   const books: PropBook[] = []
   const q = amm.profitBook()
   if (q) books.push({ source: 'quoter', ...q })
@@ -72,18 +84,37 @@ setPropBooks(() => {
   const o = ownLp.profitBook()
   if (o) books.push({ source: 'ownLp', ...o })
   return books
-})
+}
+setPropBooks(propBookList)
 /** What a book has given the burn so far, while it is still the current book. */
 const given = (source: 'quoter' | 'taker' | 'picks' | 'ratchetLp' | 'ownLp', startedAt?: number) => {
   const g = agent.s.propGiven?.[source]
   return g && g.startedAt === startedAt ? g.usd : 0
+}
+/** What waits to be burned on this chain, in dollars (feeBooks.ts toBurn), with each book's part. */
+const waitingToBurn = () => {
+  const E = agent.s.ethUsd || 0
+  const books: Record<string, number> = {}
+  let rlpOwed = 0
+  try {
+    for (const b of agent.s.mode === 'live' ? propBookList() : []) books[b.source] = profitDue(b, agent.s.propGiven?.[b.source])
+    const r = ratchetLp.view()?.position
+    if (r?.status === 'active') rlpOwed = r.owedUsd
+  } catch (e) {
+    console.error('[worker] could not read what waits to be burned:', (e as Error).message)
+  }
+  const a = owedToBurn()
+  return { ...toBurn({ vaultUsd: (Number(BigInt(agent.s.feeEth || '0')) / 1e18) * E, agentOwedUsd: a.owedUsd, feeTokensUsd: a.feeTokensUsd, ratchetLpOwedUsd: rlpOwed, booksUsd: Object.values(books).reduce((x, y) => x + y, 0) }), books }
 }
 setInterval(() => {
   try {
     const v = amm.view()
     const t = taker.view()
     const o = ownLp.view()
-    process.send?.({ type: 'propamm', view: { ...v, toBurnUsd: given('quoter', v.startedAt), taker: t ? { ...t, toBurnUsd: given('taker', t.startedAt) } : t, ratchetLp: ratchetLp.view(), ownLp: o ? { ...o, toBurnUsd: given('ownLp', o.startedAt) } : null } })
+    const r = ratchetLp.view()
+    // toBurnUsd: its ETH fees set aside for the burn so far; ethFeesWaitingUsd: unwrapped and not yet
+    const rlp = r ? { ...r, toBurnUsd: given('ratchetLp', r.startedAt), ethFeesWaitingUsd: Math.max(0, r.feesEthUsd - given('ratchetLp', r.startedAt)) } : r
+    process.send?.({ type: 'propamm', view: { ...v, toBurnUsd: given('quoter', v.startedAt), taker: t ? { ...t, toBurnUsd: given('taker', t.startedAt) } : t, ratchetLp: rlp, ownLp: o ? { ...o, toBurnUsd: given('ownLp', o.startedAt) } : null } })
   } catch (e) {
     console.error('[worker] could not send prop AMM state:', (e as Error).message)
   }
@@ -101,15 +132,25 @@ const readSafe = async () => {
   const price = agent.s.ethUsd || 0
   process.send?.({ type: 'safe', view: { chain: process.env.CHAIN, native: nativeAmt, stable: stableAmt, usd: price ? nativeAmt * price + stableAmt : null, at: Date.now() } })
 }
-// The treasury's wrapped coin and dollars (the pool arbitrage trades with them), for its value on the site.
+// The treasury's wrapped coin and dollars (the pool arbitrage trades with them), for its value on the site,
+// and on the chain $RATCHET trades on, the $RATCHET no position keeps beside its range (what a closed
+// $RATCHET position left in the treasury), which would be counted nowhere else.
 const readWallet = async () => {
   if (!treasury) return
-  const [wrapped, stable] = (await Promise.all([
+  const R = CONFIG.ratchetAddress
+  const [wrapped, stable, ratchet] = (await Promise.all([
     pub.readContract({ address: NET.addr.weth, abi: erc20Abi, functionName: 'balanceOf', args: [treasury.address] }),
     pub.readContract({ address: NET.addr.stable, abi: erc20Abi, functionName: 'balanceOf', args: [treasury.address] }),
-  ])) as [bigint, bigint]
+    R ? pub.readContract({ address: R, abi: erc20Abi, functionName: 'balanceOf', args: [treasury.address] }) : 0n,
+  ])) as [bigint, bigint, bigint]
   wallet = { wrapped: Number(wrapped) / 1e18, stable: Number(stable) / 10 ** NET.usd.stableDecimals }
-  setWalletTokens(wallet)
+  let ratchetUsd = 0
+  if (R && ratchet > 0n) {
+    const kept = ratchetLp.reservedOf(R) + ownLp.reservedRaw(R) + heldBeside(R)
+    const free = ratchet > kept ? ratchet - kept : 0n
+    ratchetUsd = (Number(free) / 10 ** (agent.s.ratchet?.decimals ?? 18)) * (agent.s.ratchet?.price || ratchetLp.ratchetUsd())
+  }
+  setWalletTokens({ ...wallet, ratchetUsd })
 }
 setTimeout(() => void readWallet().catch(() => {}), 3_000)
 setInterval(() => void readWallet().catch((e: Error) => console.error('[worker] could not read the treasury tokens:', e.message)), 20_000)
@@ -121,13 +162,28 @@ setInterval(() => {
   if (agent.lastTickAt === sent || !process.send) return
   sent = agent.lastTickAt
   try {
-    const world = buildWorld() as ReturnType<typeof buildWorld> & { treasury: Record<string, number>; dollarPicks?: unknown[] }
+    const world = buildWorld() as ReturnType<typeof buildWorld> & { treasury: Record<string, number>; dollarPicks?: unknown[]; ratchet: { burns: { tx: string; kind: string; usd: number | null }[] | null }; live: Record<string, unknown> }
     // the dollar picks are the treasury's too: their positions count in its value
     const d = dollars.view()
     world.treasury.picksUsd = dollars.treasuryUsd()
     world.treasury.ratchetLpUsd = ratchetLp.treasuryUsd()
     world.treasury.ownLpUsd = ownLp.treasuryUsd()
     world.dollarPicks = d ? [{ chain: process.env.CHAIN ?? '', ...d, toBurnUsd: given('picks', d.startedAt) }] : []
+    const toBurnNow = waitingToBurn()
+    world.live.toBurn = toBurnNow
+    // what the books made and have not set aside yet (the market making's unwrapped ETH fees, a closed
+    // pick's last fees) sits in the treasury's coins and in what waits to be burned: count it once,
+    // with the burn
+    world.treasury.idleUsd = Math.max(0, (world.treasury.idleUsd || 0) - toBurnNow.booksUsd)
+    // the market making's fee burns carry their dollars, valued when burned
+    if (world.ratchet.burns) {
+      const byTx = new Map(ratchetLp.burns().filter((b) => b.tx).map((b) => [b.tx!.toLowerCase(), b]))
+      for (const b of world.ratchet.burns) {
+        const m = byTx.get(b.tx.toLowerCase())
+        if (m && b.usd === null) b.usd = m.usd
+        if (m && b.kind === 'fees') b.kind = 'marketMaking'
+      }
+    }
     process.send({ type: 'world', world })
   } catch (e) {
     console.error('[worker] could not send state:', (e as Error).message)
@@ -137,6 +193,10 @@ setInterval(() => {
 process.on('message', (m: Msg) => {
   if (m?.type === 'shutdown') return shutdown()
   if (m?.type === 'ownlpContext') return ownLp.setContext(m.context)
+  if (m?.type === 'sources') {
+    otherChains = Math.max(0, Number(m.otherChains) || 0)
+    return
+  }
   if (m?.type === 'picks') {
     dollars.setFeeds(m.raw ?? [])
     return setPicks(m.picks)

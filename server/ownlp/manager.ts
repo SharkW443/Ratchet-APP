@@ -651,7 +651,7 @@ export class OwnLp {
   }
 
   /** Raw coins of `token` that live positions keep beside their ranges (not free for anything else). */
-  private reservedRaw(token: string) {
+  reservedRaw(token: string) {
     let s = 0n
     for (const p of this.liveHeld()) {
       const spec = this.entryOf(p)?.pool
@@ -1737,7 +1737,8 @@ export class OwnLp {
   profitBook() {
     const live = this.book.positions.filter((p) => !p.paper)
     if (!live.length) return null
-    return bookOf(live.map((p) => ({ ...this.marks(p), feesToNativeUsd: p.feesToNativeUsd, swapCostUsd: p.swapCostUsd })), this.book.liveStartedAt ?? this.book.startedAt)
+    // with no live position open, what remains goes to the burn whatever its size
+    return { ...bookOf(live.map((p) => ({ ...this.marks(p), feesToNativeUsd: p.feesToNativeUsd, swapCostUsd: p.swapCostUsd })), this.book.liveStartedAt ?? this.book.startedAt), idle: live.every((p) => p.status === 'closed') }
   }
 
   view() {

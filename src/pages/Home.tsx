@@ -3,13 +3,16 @@ import { Link } from 'react-router-dom'
 import { Floor } from '../components/Floor'
 import { BarChart, Card, FeedItem, Signed, Stat, aprText } from '../components/kit'
 import { BuyButton } from '../components/Layout'
+import { DollarPickCard } from '../components/OtherPositions'
 import { PoolCard } from '../components/PoolCard'
+import { RatchetLpCard } from '../components/RatchetLpCard'
 import { APP_NAME, CONTACTS, LAUNCH_VENUE, TOKEN } from '../lib/config'
 import { fmtBurned, fmtNum, fmtPct, fmtUsd, timeAgo } from '../lib/format'
 import { POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
 import { OpensIn } from '../components/Countdown'
-import { boughtBackUsd, dailyFees, DAY, deployedUsd, feesSince, HOUR, HISTORY_DAYS, multisigUsd, feesEarned, feesWaiting, ownLpViews, positionPnl, propAmmUsd, totalFees, treasuryValue, type Position, type World } from '../lib/world'
+import { yearlyFeeRate } from '../lib/figures'
+import { boughtBackUsd, burnedBy, dailyFees, DAY, deployedUsd, dollarPickRows, feesEarned, feesSince, HOUR, HISTORY_DAYS, multisigUsd, ownLpViews, poolsPnl as poolsPnlOf, propAmmUsd, ratchetLpView, totalFees, treasuryValue, waitingToBurn, type Position, type World } from '../lib/world'
 
 const STEPS = [
   { title: 'Watch', text: 'It sees every new token pool on Robinhood Chain and Elysium the moment it opens.' },
@@ -31,18 +34,35 @@ const PROP = [
   { title: 'It fixes prices that drift', text: 'On Elysium, big swaps sometimes leave the public HYPE and dollar pool priced wrong for a few seconds. The agent trades it back to the right price and keeps the difference, only when that difference is bigger than the pool fee and the network cost.' },
 ]
 
+/** Fees by strategy, open and closed positions alike: the agent's own, the treasury's market making in
+ *  $RATCHET's pool and the dollar picks. A group with nothing opened yet is left out, except the agent's. */
 function strategyMix(w: World) {
   const groups: { key: string; label: string; note: string; match: (p: Position) => boolean }[] = [
     { key: 'join', label: 'Existing pools', note: 'Money added to a pool that already trades', match: (p) => p.strategy === 'range' && p.kind === 'join' },
     { key: 'upOnly', label: 'New launches', note: 'Buys some of a new token and sells it bit by bit as the price rises', match: (p) => p.strategy === 'upOnly' },
   ]
   const all = w.positionOrder.map((id) => w.positions[id])
-  const fees = all.reduce((s, p) => s + p.feesUsd, 0) || 1
-  return groups.map((g) => {
+  const rows = groups.map((g) => {
     const list = all.filter(g.match)
-    const f = list.reduce((s, p) => s + p.feesUsd, 0)
-    return { ...g, count: list.length, active: list.filter((p) => p.status === 'active').length, fees: f, share: f / fees }
+    return { key: g.key, label: g.label, note: g.note, count: list.length, active: list.filter((p) => p.status === 'active').length, fees: list.reduce((s, p) => s + p.feesUsd, 0) }
   })
+  // the books' own counts and fees cover every position, not just the rows the server sends
+  const rlp = ratchetLpView(w)
+  if (rlp?.position) {
+    rows.push({ key: 'ratchet', label: `$${TOKEN} market making`, note: `Both sides of $${TOKEN}’s own pool; its $${TOKEN} fees burn at once`, count: rlp.book?.opened ?? 1, active: rlp.book?.active ?? (rlp.position.status === 'active' ? 1 : 0), fees: rlp.feesUsd ?? rlp.position.feesUsd })
+  }
+  const books = w.dollarPicks ?? []
+  const picks = dollarPickRows(w)
+  if (picks.length) {
+    rows.push({
+      key: 'dollar', label: 'Dollar picks', note: 'Treasury dollars in Ratchet Picks paired with a stablecoin',
+      count: books.reduce((n, d) => n + (d.book?.opened ?? d.positions.length), 0),
+      active: picks.filter((p) => p.status === 'active').length,
+      fees: books.reduce((s, d) => s + d.feesUsd, 0),
+    })
+  }
+  const fees = rows.reduce((s, g) => s + g.fees, 0) || 1
+  return rows.map((g) => ({ ...g, share: g.fees / fees }))
 }
 
 /** A figure sitting on the horizon line. */
@@ -87,22 +107,29 @@ function SectionTitle({ kicker, title, right }: { kicker: string; title: string;
 function buybackState(w: World, nextMs: number) {
   const chains = w.live?.chains ?? (w.live ? [w.live] : [])
   const home = chains.find((c) => c.ratchetChain)
-  const pendingOn = (chain: string) => w.positionOrder.reduce((s, id) => (w.positions[id].chain === chain ? s + w.positions[id].pendingUsd : s), 0)
-  const away = chains.filter((c) => !c.ratchetChain).map((c) => ({ name: c.chainName, usd: c.feeVaultUsd + pendingOn(c.chain) })).filter((c) => c.usd >= 0.005)
+  const wait = waitingToBurn(w).byChain
+  const pendingOn = (chain: string) => wait.find((c) => c.chain === chain)?.usd ?? 0
+  const away = chains.filter((c) => !c.ratchetChain).map((c) => ({ name: c.chainName, usd: pendingOn(c.chain) })).filter((c) => c.usd >= 0.005)
   const awayNote = away.map((c) => `${fmtUsd(c.usd, { compact: false })} on ${c.name} waits for the bridge`).join(' · ')
   if (!home) return { ready: false, note: awayNote || 'no fees yet' }
   const minUsd = (home.buybackMinEth ?? 0) * home.ethUsd
   const ready = home.feeVaultUsd >= minUsd
+  // the market making's $RATCHET fees burn straight at the collect: they never reach the buyback vault
+  const rlp = ratchetLpView(w)
+  const direct = rlp?.chain === home.chain && rlp.position?.status === 'active' ? Math.max(0, rlp.position.owedRatchetUsd ?? 0) : 0
+  const toward = Math.max(0, pendingOn(home.chain) - direct)
   const homeNote = ready
     ? `every ${POLICY.collectEveryHours}h, next in ${Math.max(1, Math.round(nextMs / 60_000))} min`
-    : `buys once ${home.chainName} holds ${fmtUsd(minUsd, { compact: false })} in fees (now ${fmtUsd(home.feeVaultUsd + pendingOn(home.chain), { compact: false })})`
+    : `buys once ${home.chainName} holds ${fmtUsd(minUsd, { compact: false })} in fees (${home.feeVaultUsd >= 0.005 ? `${fmtUsd(home.feeVaultUsd, { compact: false })} set aside` : 'none set aside yet'}, ${fmtUsd(toward, { compact: false })} on its way in all${direct >= 0.005 ? `; another ${fmtUsd(direct, { compact: false })} of $${TOKEN} fees burns directly` : ''})`
   return { ready, note: [homeNote, awayNote].filter(Boolean).join(' · ') }
 }
 
 export function Home() {
   const { w, v } = useWorld()
   const now = w.now
-  const pending = feesWaiting(w)
+  // the fee vault, fees still in the ranges, fee tokens not sold, and every book's fees not yet set aside:
+  // the same figure as the burn page and the chat
+  const pending = waitingToBurn(w).totalUsd
   const earned = feesEarned(w)
   const ratchetLive = Boolean(w.live?.ratchetAddress)
   const nextBuyback = Math.max(0, w.lastCollect + POLICY.collectEveryHours * HOUR - now)
@@ -114,23 +141,41 @@ export function Home() {
   const project = treasury + prop + (safe >= 0.5 ? safe : 0)
   const split = [`Agent ${fmtUsd(treasury)}`, `Prop AMM ${fmtUsd(prop)}`, ...(safe >= 0.5 ? [`Multisig ${fmtUsd(safe)}`] : [])].join(' · ')
   // the agent's pools: new tokens and Ratchet Picks, plus the dollar picks (counted in picksUsd)
-  const dollarOpen = (w.dollarPicks ?? []).reduce((n, d) => n + d.positions.filter((p) => p.status === 'active').length, 0)
+  const picksOpen = dollarPickRows(w).filter((p) => p.status === 'active')
+  const dollarOpen = picksOpen.length
+  const rlp = ratchetLpView(w)
+  const rlpOpen = rlp?.position?.status === 'active' ? rlp : null
   const lpRatchet = w.treasury.ratchetLpUsd ?? 0
   const lpOwn = w.treasury.ownLpUsd ?? 0
   const deployed = deployedUsd(w) + (w.treasury.picksUsd ?? 0) + lpRatchet + lpOwn
   const ownLive = ownLpViews(w).reduce((n, v) => n + v.positions.filter((p) => !p.paper && p.status !== 'closed').length, 0)
-  // gain or loss on the money the agent put into pools, fees aside; the treasury's own start figure
-  // would count every top-up as profit
-  const poolsPnl = w.positionOrder.reduce((s, id) => { const p = w.positions[id]; const t = w.tokens[p.tokenId]; return t ? s + positionPnl(p, t) : s }, 0)
+  // gain or loss on the money put into pools (the agent's, the market making, the dollar picks, open
+  // and closed), fees aside; the treasury's own start figure would count every top-up as profit
+  const poolsPnl = poolsPnlOf(w)
   const buyback = buybackState(w, nextBuyback)
   const active = w.positionOrder.map((id) => w.positions[id]).filter((p) => p.status === 'active')
-  const poolCount = active.length + dollarOpen + (lpRatchet > 0 ? 1 : 0) + ownLive
+  const poolCount = active.length + dollarOpen + (rlpOpen ? 1 : 0) + ownLive
   const fees24 = feesSince(w, now - DAY)
   const feesAll = totalFees(w)
   const days = useMemo(() => dailyFees(w, HISTORY_DAYS).map((d) => ({ t: d.t, v: d.usd })), [w, v])
   const mix = useMemo(() => strategyMix(w), [w, v])
-  const cards = [...active].sort((a, b) => b.feesUsd - a.feesUsd).slice(0, 6)
-  const recent = cards.length ? cards : w.positionOrder.map((id) => w.positions[id]).slice(-3).reverse()
+  // the market making and the dollar picks first while they are open, then the agent's best earners
+  const others = (rlpOpen ? 1 : 0) + picksOpen.length
+  const cards = [...active].sort((a, b) => b.feesUsd - a.feesUsd).slice(0, Math.max(0, 6 - others))
+  const recent = cards.length || others ? cards : w.positionOrder.map((id) => w.positions[id]).slice(-3).reverse()
+  // the $RATCHET at the burn address: from fees (buybacks and fees burned as they came) or sent by others
+  const by = burnedBy(w)
+  const fromFees = by.buybacks + by.fees
+  const burnSub = w.ratchet.burned > 0 && by.others >= 1 ? `${fmtNum(fromFees, 1)} from fees · ${fmtNum(by.others, 2)} sent by others` : undefined
+  // the open positions' fees over the dollar-years they have been open
+  const openRate = yearlyFeeRate(
+    [
+      ...active.map((p) => ({ feesUsd: p.feesUsd, depositUsd: p.depositedUsd, openedAt: p.openedAt })),
+      ...(rlpOpen?.position ? [{ feesUsd: rlpOpen.position.feesUsd, depositUsd: rlpOpen.position.depositUsd, openedAt: rlpOpen.position.openedAt }] : []),
+      ...picksOpen.map((p) => ({ feesUsd: p.feesUsd, depositUsd: p.depositUsd, openedAt: p.openedAt })),
+    ],
+    now,
+  )
   const feed = w.events.filter((e) => e.kind !== 'reject').slice(0, 7)
   const lastDecision = w.events[0]
   const entered = w.positionOrder.length
@@ -166,7 +211,7 @@ export function Home() {
           <div className="mt-16 grid grid-cols-2 gap-3 sm:mt-24 sm:flex sm:justify-end">
             <HorizonStat label="Treasury" value={fmtUsd(project)} sub={project > treasury ? split : undefined} />
             <HorizonStat label="Pools checked" value={fmtNum(w.candidates, 0)} />
-            <HorizonStat label={`$${TOKEN} burned`} value={fmtBurned(w.ratchet.burned, 0)} />
+            <HorizonStat label={`$${TOKEN} burned`} value={fmtBurned(w.ratchet.burned, 0)} sub={burnSub} />
             <HorizonStat label="Fees earned" value={fmtUsd(earned)} sub={`${fmtUsd(pending, { compact: false })} waiting to burn`} accent />
           </div>
         </div>
@@ -213,7 +258,7 @@ export function Home() {
       {/* ---- positions ---- */}
       <section className="mt-14">
         <SectionTitle
-          kicker={cards.length ? 'Live positions' : 'Positions'}
+          kicker={cards.length || others ? 'Live positions' : 'Positions'}
           title="Where the money is now"
           right={
             <Link to="/pools" className="btn btn-ghost !min-h-[40px]">
@@ -221,8 +266,12 @@ export function Home() {
             </Link>
           }
         />
-        {recent.length ? (
+        {recent.length || others ? (
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {rlpOpen && <RatchetLpCard view={rlpOpen} now={now} />}
+            {picksOpen.map((p) => (
+              <DollarPickCard key={`${p.chain}-${p.id}`} p={p} now={now} />
+            ))}
             {recent.map((p) => (
               <PoolCard key={p.id} pos={p} w={w} />
             ))}
@@ -273,7 +322,11 @@ export function Home() {
             {fmtBurned(w.ratchet.burned, 2)}
           </p>
           <p className="mt-3 text-[13px] text-muted">
-            {ratchetLive ? `$${TOKEN} burned so far.` : `$${TOKEN} launches on ${LAUNCH_VENUE}. Until then the fees are saved; after the launch, all of them buy $${TOKEN} and burn it.`}
+            {ratchetLive
+              ? by.others >= 1
+                ? `$${TOKEN} burned so far: ${Math.round(fromFees).toLocaleString('en-US')} from fees (bought back, or burned as they came), and ${Math.round(by.others).toLocaleString('en-US')} sent to the burn address directly by other wallets.`
+                : `$${TOKEN} burned so far.`
+              : `$${TOKEN} launches on ${LAUNCH_VENUE}. Until then the fees are saved; after the launch, all of them buy $${TOKEN} and burn it.`}
           </p>
           <div className="mt-5 grid grid-cols-2 gap-4 border-t border-white/[0.06] pt-4">
             <div>
@@ -324,7 +377,7 @@ export function Home() {
           </ol>
           <p className="mt-4 text-[13px] text-muted">
             What the open positions earn in fees, as a yearly rate:{' '}
-            <span className="text-ink">{aprText(active.reduce((s, p) => s + p.feesUsd, 0) / Math.max(1, active.reduce((s, p) => s + p.depositedUsd * ((now - p.openedAt) / (365 * DAY)), 0)))}</span>
+            <span className="text-ink">{aprText(openRate)}</span>
           </p>
         </div>
         <div>

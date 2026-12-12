@@ -4,25 +4,32 @@
 import type { Pick, PoolRow, StrategyAnswer } from './pools'
 import { INDEX_KEY, indexKey, type IndexDetail, type IndexSummary, type LaunchpadChain } from './indexes'
 import type { AgentToolName } from './agentSpec'
-import { CHAINS, getChain } from './chains'
+import { CHAINS, getChain, type ChainId } from './chains'
+import { pickPrincipal, rlpPrincipal, rlpVsHold } from './figures'
 import { FACTORS, GATES, POLICY } from './policy'
 import { getWorld } from './store'
 import {
   boughtBackUsd,
+  burnedBy,
   currentApr,
   DAY,
   deployedUsd,
+  dollarPickRows,
   feesSince,
   hodlValue,
   HOUR,
   isInRange,
   feesEarned,
-  feesWaiting,
+  multisigUsd,
+  propAmmUsd,
   positionPnl,
   positionValue,
+  positionWorth,
+  spareUsd,
   STRATEGY_LABEL,
   totalFees,
   treasuryValue,
+  waitingToBurn,
   type EventKind,
   type Position,
   type Token,
@@ -59,7 +66,10 @@ function row(w: World, p: Position) {
     opened_at: iso(p.openedAt),
     closed_at: p.closedAt ? iso(p.closedAt) : null,
     deposited_usd: r2(p.depositedUsd),
-    value_usd: p.status === 'active' ? r2(positionValue(p, tok)) : null,
+    // the range and the coins it keeps beside it
+    value_usd: p.status === 'active' ? r2(positionValue(p, tok) + spareUsd(p)) : null,
+    kept_beside_range_usd: p.status === 'active' && spareUsd(p) >= 0.005 ? r2(spareUsd(p)) : undefined,
+    fee_tokens_not_sold_usd: p.status === 'active' && (p.feeTokensUsd ?? 0) >= 0.005 ? r2(p.feeTokensUsd ?? 0) : undefined,
     taken_out_usd: r2(p.realizedUsd + (p.status === 'exited' ? (p.exitValueUsd ?? 0) : 0)),
     principal_change_usd: r2(positionPnl(p, tok)),
     principal_change_pct: r2((positionPnl(p, tok) / p.depositedUsd) * 100),
@@ -74,7 +84,7 @@ function row(w: World, p: Position) {
 /** How near a position is to an exit rule, 0 (far) to 1 (at the line). */
 function exitPressure(w: World, p: Position) {
   const tok = w.tokens[p.tokenId]
-  const worth = positionValue(p, tok) + p.realizedUsd
+  const worth = positionWorth(p, tok)
   const stopGap = (worth / p.depositedUsd - (1 - POLICY.stopLossPct / 100)) / (POLICY.stopLossPct / 100)
   const scoreGap = (p.score - POLICY.exitScore) / (100 - POLICY.exitScore)
   const below = p.strategy === 'range' && p.outSince !== undefined && !p.outAbove ? (w.now - p.outSince) / (POLICY.belowRangeExitHours * HOUR) : 0
@@ -90,7 +100,7 @@ function findPosition(w: World, q: unknown) {
 }
 
 function triggers(w: World, p: Position, tok: Token) {
-  const worth = positionValue(p, tok) + p.realizedUsd
+  const worth = positionWorth(p, tok)
   const list: Record<string, unknown>[] = [
     { rule: `score >= ${POLICY.exitScore}`, now: p.score },
     { rule: `stop loss at -${POLICY.stopLossPct}%`, worth_usd: r2(worth), floor_usd: r2(p.depositedUsd * (1 - POLICY.stopLossPct / 100)) },
@@ -110,6 +120,135 @@ function triggers(w: World, p: Position, tok: Token) {
   return list
 }
 
+/** The treasury's $RATCHET market making as the server reports it (/api/state propamm[].ratchetLp). */
+interface RlpBurn { t: number; ratchet: number; usd: number; tx: string | null }
+interface RlpPos {
+  id?: string
+  status: 'active' | 'closed'
+  openedAt: number
+  closedAt: number | null
+  closeReason?: string | null
+  depositUsd: number
+  worthUsd: number
+  owedUsd?: number
+  feesUsd: number
+  feesEthUsd?: number
+  burnedRatchet?: number
+  gasUsd: number
+  pnlUsd: number
+  vsHoldUsd: number | null
+  entryCostUsd?: number | null
+  entryCostPct?: number | null
+  entryTx?: string | null
+  inRange: boolean | null
+  loPerM: number | null
+  hiPerM: number | null
+  pricePerM: number | null
+  rebalances?: number
+  outSince?: number | null
+  tokenId?: string | null
+  txs?: string[]
+  log?: { t: number; text: string; tx?: string }[]
+}
+interface RlpView { status: string; reason?: string; pool: { id: string; feePct: number; hook: string } | null; feesUsd?: number; burnedRatchet?: number; feesEthUsd?: number; toBurnUsd?: number; ethFeesWaitingUsd?: number; burns?: RlpBurn[]; position: RlpPos | null }
+type DeadBurn = { t: number; ratchet: number; kind: string; tx: string; usd: number | null }
+
+function ratchetLpOf(w: World): { chain: string; v: RlpView } | null {
+  for (const p of (w.propamm ?? []) as { chain: string; ratchetLp?: RlpView | null }[]) if (p.ratchetLp?.position) return { chain: p.chain, v: p.ratchetLp }
+  return null
+}
+
+const RATCHET_IDS = new Set(['ratchet', 'rh-ratchet', 'RATCHET'])
+
+function ratchetRow(r: { chain: string; v: RlpView }) {
+  const p = r.v.position!
+  const days = Math.max(1 / 24, ((p.closedAt ?? Date.now()) - p.openedAt) / DAY)
+  return {
+    id: 'ratchet',
+    token: '$RATCHET',
+    pool: '$RATCHET/ETH, its launch pool (QHooks)',
+    chain: getChain(r.chain as ChainId).name,
+    dex: 'Uniswap v4',
+    strategy: 'ratchetMarketMaking',
+    strategy_label: "The treasury's $RATCHET market making",
+    status: p.status === 'active' ? 'active' : 'exited',
+    in_range: p.status === 'active' ? p.inRange : null,
+    opened_at: iso(p.openedAt),
+    closed_at: p.closedAt ? iso(p.closedAt) : null,
+    deposited_usd: r2(p.depositUsd),
+    value_usd: p.status === 'active' ? r2(p.worthUsd - (p.owedUsd ?? 0)) : null,
+    taken_out_usd: p.status === 'active' ? 0 : r2(p.worthUsd),
+    // after gas and the opening's buy of $RATCHET, fees aside: the figure the site shows
+    principal_change_usd: r2(rlpPrincipal(p)),
+    principal_change_pct: r2((rlpPrincipal(p) / Math.max(1e-9, p.depositUsd)) * 100),
+    fees_usd: r2(p.feesUsd),
+    fee_apr_pct: Math.round((p.feesUsd / Math.max(1e-9, p.depositUsd)) * (365 / days) * 100),
+    score_now: null,
+    score_at_entry: null,
+    exit_reason: p.closeReason ?? null,
+  }
+}
+
+function marketMaking(r: { chain: string; v: RlpView } | null) {
+  if (!r) return null
+  const p = r.v.position!
+  return {
+    status: p.status,
+    pool_fee_pct: r.v.pool?.feePct ?? null,
+    deposit_usd: r2(p.depositUsd),
+    worth_usd: r2(p.worthUsd),
+    // fees aside, after gas and the opening's buy: the site's principal figure
+    principal_change_usd: r2(rlpPrincipal(p)),
+    // every fee it earned, collected (burned or set aside) and not, on top of its principal
+    result_after_gas_with_fees_usd: r2(rlpPrincipal(p) + p.feesUsd),
+    entry_cost_usd: p.entryCostUsd == null ? null : r2(p.entryCostUsd),
+    entry_cost_pct: p.entryCostPct == null ? null : r2(p.entryCostPct),
+    fees_usd: r2(p.feesUsd),
+    owed_usd: r2(p.owedUsd ?? 0),
+    burned_ratchet: Math.round(p.burnedRatchet ?? 0),
+    eth_fees_usd: r2(r.v.feesEthUsd ?? 0),
+    eth_fees_given_to_burn_usd: r2(r.v.toBurnUsd ?? 0),
+    eth_fees_waiting_usd: r2(r.v.ethFeesWaitingUsd ?? 0),
+    in_range: p.inRange,
+    range_per_million_usd: !p.loPerM || !p.hiPerM ? null : { lo: r2(p.loPerM), hi: r2(p.hiPerM ?? 0), now: r2(p.pricePerM ?? 0) },
+    // against holding the coins it bought, fees aside, after gas and the opening's buy (the site's figure)
+    vs_hold_usd: rlpVsHold(p) === null ? null : r2(rlpVsHold(p)!),
+    gas_usd: r2(p.gasUsd),
+    re_centres: p.rebalances ?? 0,
+  }
+}
+
+/** A dollar pick as a list_positions row (server/agent/dollarPicks.ts). */
+function pickRowOf(w: World, p: ReturnType<typeof dollarPickRows>[number]) {
+  const days = Math.max(1 / 24, ((p.closedAt ?? w.now) - p.openedAt) / DAY)
+  const principal = pickPrincipal(p)
+  return {
+    id: `pick-${p.chain}-${p.id}`,
+    token: `$${p.symbol}`,
+    pool: p.pair,
+    chain: getChain(p.chain).name,
+    dex: 'Uniswap v4',
+    strategy: 'dollarPick',
+    strategy_label: `Dollar pick: a Ratchet Pick paired with a stablecoin, held with the treasury's dollars (${p.range})`,
+    status: p.status,
+    in_range: p.status === 'active' ? p.inRange : null,
+    opened_at: iso(p.openedAt),
+    closed_at: p.closedAt ? iso(p.closedAt) : null,
+    deposited_usd: r2(p.depositUsd),
+    value_usd: p.status === 'active' ? r2(p.worthUsd - p.feesUsd) : null,
+    taken_out_usd: p.status === 'active' ? 0 : r2(p.worthUsd),
+    // after gas, fees aside (its fees went into its range and came back with it; they go to the burn)
+    principal_change_usd: r2(principal),
+    principal_change_pct: r2((principal / Math.max(1e-9, p.depositUsd)) * 100),
+    result_after_gas_with_fees_usd: r2(p.pnlUsd),
+    fees_usd: r2(p.feesUsd),
+    fee_apr_pct: Math.round((p.feesUsd / Math.max(1e-9, p.depositUsd)) * (365 / days) * 100),
+    score_now: null,
+    score_at_entry: null,
+    exit_reason: p.exitReason ?? null,
+  }
+}
+
 const KIND_FILTER: Record<string, EventKind[] | null> = {
   all: null,
   entries: ['enter', 'create', 'launch'],
@@ -125,6 +264,11 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
   switch (name) {
     case 'get_overview': {
       const treasury = treasuryValue(w)
+      // what waits to be burned, as the home and burn pages show it
+      const waiting = waitingToBurn(w)
+      const by = w.ratchet.burned > 0 ? burnedBy(w) : null
+      const picks = dollarPickRows(w)
+      const rlp = ratchetLpOf(w)
       const count = (f: (p: Position) => boolean) => ({ opened: all.filter(f).length, active: all.filter((p) => f(p) && p.status === 'active').length })
       return JSON.stringify({
         as_of: iso(w.now),
@@ -134,6 +278,7 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
         fee_vault_usd: w.live ? r2(w.live.feeVaultUsd) : null,
         ratchet_address: w.live?.ratchetAddress ?? null,
         treasury_usd: r2(treasury),
+        project_total_usd: r2(treasury + propAmmUsd(w) + multisigUsd(w)),
         treasury_start_usd: w.treasury.startUsd,
         deployed_usd: r2(deployedUsd(w) + (w.treasury.picksUsd ?? 0) + (w.treasury.ratchetLpUsd ?? 0) + (w.treasury.ownLpUsd ?? 0)),
         ratchet_market_making_usd: r2(w.treasury.ratchetLpUsd ?? 0),
@@ -143,12 +288,23 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
         fees_24h_usd: r2(feesSince(w, w.now - DAY)),
         fees_all_time_usd: r2(totalFees(w)),
         fees_earned_all_pools_usd: r2(feesEarned(w)),
-        fees_waiting_for_next_buyback_usd: r2(feesWaiting(w)),
+        // the server's count, as the home and burn pages show it: fee vault, fees in the ranges, fee tokens
+        // not sold, the market making's fees and every book's profit not yet set aside
+        fees_waiting_for_next_buyback_usd: r2(waiting.totalUsd),
+        fees_waiting_by_chain_usd: Object.fromEntries(waiting.byChain.map((c) => [getChain(c.chain).name, r2(c.usd)])),
         ratchet_bought_back_usd: r2(boughtBackUsd(w)),
         ratchet_burned: Math.round(w.ratchet.burned),
         ratchet_burned_pct_of_supply: r2((w.ratchet.burned / w.ratchet.supply0) * 100),
+        ratchet_burned_by: by ? { buybacks: Math.round(by.buybacks), fees_burned_directly: Math.round(by.fees), from_fees: Math.round(by.buybacks + by.fees), sent_by_other_wallets: Math.round(by.others) } : null,
         ratchet_price_usd: w.ratchet.price,
-        positions: { join: count((p) => p.strategy === 'range' && p.kind === 'join'), create: count((p) => p.kind === 'create'), upOnly: count((p) => p.strategy === 'upOnly') },
+        ratchet_market_making: marketMaking(ratchetLpOf(w)),
+        positions: {
+          join: count((p) => p.strategy === 'range' && p.kind === 'join'),
+          create: count((p) => p.kind === 'create'),
+          upOnly: count((p) => p.strategy === 'upOnly'),
+          ratchet_market_making: { opened: rlp ? 1 : 0, active: rlp?.v.position?.status === 'active' ? 1 : 0 },
+          dollar_picks: { opened: picks.length, active: picks.filter((p) => p.status === 'active').length },
+        },
         funnel: {
           contracts_seen: w.scanned,
           new_pools_screened: w.candidates,
@@ -176,9 +332,34 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
         .filter((p) => strategy === 'all' || strategyKey(p) === strategy)
         .sort((a, b) => (key[sort] ?? key.fees)(b) - (key[sort] ?? key.fees)(a))
         .slice(0, clampLimit(input.limit, 25))
-      return JSON.stringify({ count: list.length, positions: list.map((p) => ({ ...row(w, p), ...(sort === 'closest_to_exit' ? { exit_pressure: r2(exitPressure(w, p)) } : {}) })) })
+      const rows: Record<string, unknown>[] = list.map((p) => ({ ...row(w, p), ...(sort === 'closest_to_exit' ? { exit_pressure: r2(exitPressure(w, p)) } : {}) }))
+      // the treasury's $RATCHET market making and the dollar picks, beside the agent's positions
+      const rlp = ratchetLpOf(w)
+      if (rlp && strategy === 'all') {
+        const rr = ratchetRow(rlp)
+        if (status === 'all' || rr.status === status) rows.push(rr)
+      }
+      if (strategy === 'all') for (const d of dollarPickRows(w)) if (status === 'all' || d.status === status) rows.push(pickRowOf(w, d))
+      return JSON.stringify({ count: rows.length, positions: rows })
     }
     case 'get_position': {
+      const rlp = ratchetLpOf(w)
+      if (rlp && RATCHET_IDS.has(String(input.position ?? '').trim().replace(/^\$/, ''))) {
+        const p = rlp.v.position!
+        return JSON.stringify({
+          ...ratchetRow(rlp),
+          ...marketMaking(rlp),
+          pool_id: rlp.v.pool?.id ?? null,
+          hook: rlp.v.pool?.hook ?? null,
+          position_nft: p.tokenId ?? null,
+          entry_tx: p.entryTx ?? null,
+          out_of_range_since: p.outSince ? iso(p.outSince) : null,
+          thesis: "The treasury provides both sides of $RATCHET's launch pool, as a market maker would; its fees go to the $RATCHET burn.",
+          fee_burns: (rlp.v.burns ?? []).slice(0, 10).map((b) => ({ at: iso(b.t), ratchet_burned: Math.round(b.ratchet), usd: r2(b.usd), tx: b.tx })),
+          transactions: p.txs ?? [],
+          timeline: (p.log ?? []).slice(0, 12).map((e) => ({ at: iso(e.t), text: e.text, tx: e.tx ?? null })),
+        })
+      }
       const p = findPosition(w, input.position)
       if (!p) return JSON.stringify({ error: `No position found for "${String(input.position)}". Use list_positions to see ids.` })
       const tok = w.tokens[p.tokenId]
@@ -189,7 +370,7 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
         entry_price: p.entryPrice,
         range: { lo: p.lo, hi: p.hi },
         rungs: p.strategy === 'upOnly' ? p.rungs.map((r, k) => ({ rung: k + 1, lo: r.lo, hi: r.hi, tokens: Math.round(r.tokens), filled: Boolean(r.filledAt), sold_for_usd: r.outUsd ? r2(r.outUsd) : null })) : undefined,
-        vs_holding_usd: r2(positionValue(p, tok) + p.realizedUsd - hodlValue(p, tok)),
+        vs_holding_usd: r2(positionWorth(p, tok) - hodlValue(p, tok)),
         pool: `${tok.symbol}/${chain.quote} on ${chain.dex}`,
         paper: Boolean(p.paper),
         transactions: p.txs ?? [],
@@ -252,10 +433,19 @@ export function runTool(name: AgentToolName | string, input: Record<string, unkn
     }
     case 'get_policy':
       return JSON.stringify({ gates: GATES, factors: FACTORS, rules: POLICY, chains: CHAINS })
-    case 'list_buybacks':
+    case 'list_buybacks': {
+      const n = clampLimit(input.limit, 30)
+      // $RATCHET burned straight from fees (the market making's $RATCHET half), from the chain's own record
+      // of transfers to the burn address, else from the market making's book
+      const dead = (w.ratchet as World['ratchet'] & { burns?: DeadBurn[] | null }).burns
+      const direct = dead
+        ? dead.filter((b) => b.kind === 'marketMaking' || b.kind === 'fees').map((b) => ({ at: iso(b.t), ratchet_burned: Math.round(b.ratchet), usd: b.usd === null ? null : r2(b.usd), source: b.kind === 'marketMaking' ? '$RATCHET market making fees' : 'fees', tx: b.tx }))
+        : (ratchetLpOf(w)?.v.burns ?? []).map((b) => ({ at: iso(b.t), ratchet_burned: Math.round(b.ratchet), usd: r2(b.usd), source: '$RATCHET market making fees', tx: b.tx }))
       return JSON.stringify({
-        buybacks: w.buybacks.slice(0, clampLimit(input.limit, 30)).map((b) => ({ at: iso(b.t), usd: r2(b.usd), ratchet_burned: Math.round(b.ratchet), avg_price_usd: b.price, pools: b.positions, tx: b.tx })),
+        buybacks: w.buybacks.slice(0, n).map((b) => ({ at: iso(b.t), usd: r2(b.usd), ratchet_burned: Math.round(b.ratchet), avg_price_usd: b.price, pools: b.positions, tx: b.tx })),
+        direct_burns: direct.slice(0, n),
       })
+    }
     default:
       return JSON.stringify({ error: `Unknown tool ${name}` })
   }

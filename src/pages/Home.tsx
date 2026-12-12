@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { Floor } from '../components/Floor'
 import { BarChart, Card, FeedItem, Signed, Stat, aprText } from '../components/kit'
 import { BuyButton } from '../components/Layout'
-import { DollarPickCard } from '../components/OtherPositions'
+import { DollarPickCard, OwnLpCard as OwnLpPositionCard } from '../components/OtherPositions'
 import { PoolCard } from '../components/PoolCard'
 import { RatchetLpCard } from '../components/RatchetLpCard'
 import { APP_NAME, CONTACTS, LAUNCH_VENUE, TOKEN } from '../lib/config'
@@ -12,7 +12,7 @@ import { POLICY } from '../lib/policy'
 import { useWorld } from '../lib/store'
 import { OpensIn } from '../components/Countdown'
 import { yearlyFeeRate } from '../lib/figures'
-import { boughtBackUsd, burnedBy, dailyFees, DAY, deployedUsd, dollarPickRows, feesEarned, feesSince, HOUR, HISTORY_DAYS, multisigUsd, ownLpViews, poolsPnl as poolsPnlOf, propAmmUsd, ratchetLpView, totalFees, treasuryValue, waitingToBurn, type Position, type World } from '../lib/world'
+import { boughtBackUsd, burnedBy, dailyFees, DAY, deployedUsd, dollarPickRows, feesEarned, feesSince, HOUR, HISTORY_DAYS, multisigUsd, ownLpLiveRows, ownLpViews, poolsPnl as poolsPnlOf, propAmmUsd, ratchetLpView, totalFees, treasuryValue, waitingToBurn, type Position, type World } from '../lib/world'
 
 const STEPS = [
   { title: 'Watch', text: 'It sees every new token pool on Robinhood Chain and Elysium the moment it opens.' },
@@ -59,6 +59,13 @@ function strategyMix(w: World) {
       count: books.reduce((n, d) => n + (d.book?.opened ?? d.positions.length), 0),
       active: picks.filter((p) => p.status === 'active').length,
       fees: books.reduce((s, d) => s + d.feesUsd, 0),
+    })
+  }
+  const own = ownLpLiveRows(w)
+  if (own.length) {
+    rows.push({
+      key: 'own', label: 'Own liquidity', note: 'The treasury’s own ranges in plain Uniswap pools, approved by an owner',
+      count: own.length, active: own.filter((p) => p.status !== 'closed').length, fees: own.reduce((s, p) => s + p.feesUsd, 0),
     })
   }
   const fees = rows.reduce((s, g) => s + g.fees, 0) || 1
@@ -191,7 +198,8 @@ export function Home() {
   const days = useMemo(() => dailyFees(w, HISTORY_DAYS).map((d) => ({ t: d.t, v: d.usd })), [w, v])
   const mix = useMemo(() => strategyMix(w), [w, v])
   // the market making and the dollar picks first while they are open, then the agent's best earners
-  const others = (rlpOpen ? 1 : 0) + picksOpen.length
+  const ownOpen = ownLpLiveRows(w).filter((p) => p.status !== 'closed')
+  const others = (rlpOpen ? 1 : 0) + picksOpen.length + ownOpen.length
   const cards = [...active].sort((a, b) => b.feesUsd - a.feesUsd).slice(0, Math.max(0, 6 - others))
   const recent = cards.length || others ? cards : w.positionOrder.map((id) => w.positions[id]).slice(-3).reverse()
   // the $RATCHET at the burn address: from fees (buybacks and fees burned as they came) or sent by others
@@ -308,6 +316,9 @@ export function Home() {
             {rlpOpen && <RatchetLpCard view={rlpOpen} now={now} />}
             {picksOpen.map((p) => (
               <DollarPickCard key={`${p.chain}-${p.id}`} p={p} now={now} />
+            ))}
+            {ownOpen.map((p) => (
+              <OwnLpPositionCard key={`own-${p.chain}-${p.id}`} p={p} now={now} />
             ))}
             {recent.map((p) => (
               <PoolCard key={p.id} pos={p} w={w} />

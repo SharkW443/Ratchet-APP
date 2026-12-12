@@ -2,7 +2,7 @@ import { LayoutGrid, List, Search } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Card, PageHead, PositionsTable, Stat, feeApr, type TableRow } from '../components/kit'
-import { DollarPickCard, pickRow, rlpRow } from '../components/OtherPositions'
+import { DollarPickCard, OwnLpCard, ownLpRow, pickRow, rlpRow } from '../components/OtherPositions'
 import { PoolCard } from '../components/PoolCard'
 import { RatchetLpCard, RatchetLpNote } from '../components/RatchetLpCard'
 import { Empty, Select } from '../components/ui'
@@ -10,10 +10,10 @@ import { CHAINS, type ChainId } from '../lib/chains'
 import { RATCHET_ADDRESS, TOKEN } from '../lib/config'
 import { fmtUsd } from '../lib/format'
 import { useWorld } from '../lib/store'
-import { dollarPickRows, feesEarned, positionCounts, positionPnl, positionValue, ratchetLpView, spareUsd, type Position } from '../lib/world'
+import { dollarPickRows, feesEarned, ownLpLiveRows, positionCounts, positionPnl, positionValue, ratchetLpView, spareUsd, type Position } from '../lib/world'
 
 type Status = 'active' | 'exited' | 'all'
-type Kind = 'all' | 'join' | 'create' | 'upOnly' | 'mm' | 'dollar'
+type Kind = 'all' | 'join' | 'create' | 'upOnly' | 'mm' | 'dollar' | 'own'
 type Sort = 'fees' | 'apr' | 'pnl' | 'value' | 'newest'
 
 const KINDS: { value: Kind; label: string }[] = [
@@ -22,9 +22,10 @@ const KINDS: { value: Kind; label: string }[] = [
   { value: 'upOnly', label: 'Strategy · Up-only' },
   { value: 'mm', label: 'Strategy · Market making' },
   { value: 'dollar', label: 'Strategy · Dollar pick' },
+  { value: 'own', label: 'Strategy · Own liquidity' },
 ]
 
-/** One position on this page: the agent's own, the $RATCHET market making or a dollar pick. */
+/** One position on this page: the agent's own, the $RATCHET market making, a dollar pick or live own liquidity. */
 interface Item {
   key: string
   status: 'active' | 'exited'
@@ -100,6 +101,15 @@ export function Pools() {
         key: r.key, status: p.status, chain: p.chain, kind: 'dollar', words: [p.symbol.toLowerCase(), p.pair.toLowerCase()], name: p.pair,
         fees: r.feesUsd, apr: r.apr, pnlPct: r.principalUsd / Math.max(1e-9, r.depositUsd), won: r.principalUsd + r.feesUsd > 0,
         size: r.valueUsd ?? r.depositUsd, openedAt: r.openedAt, row: r, card: <DollarPickCard key={r.key} p={p} now={w.now} />,
+      })
+    }
+    for (const p of ownLpLiveRows(w)) {
+      const r = ownLpRow(p, w.now)
+      const [a, b] = p.pair.toLowerCase().split('/')
+      out.push({
+        key: r.key, status: p.status === 'closed' ? 'exited' : 'active', chain: p.chain, kind: 'own', words: [a, b ?? '', p.pair.toLowerCase(), p.pool.toLowerCase()], name: `$${r.symbol}`,
+        fees: r.feesUsd, apr: r.apr, pnlPct: r.principalUsd / Math.max(1e-9, r.depositUsd), won: r.principalUsd + r.feesUsd > 0,
+        size: r.valueUsd ?? r.depositUsd, openedAt: r.openedAt, row: r, card: <OwnLpCard key={r.key} p={p} now={w.now} />,
       })
     }
     return out

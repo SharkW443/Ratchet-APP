@@ -585,6 +585,11 @@ export function ownLpViews(w: World): OwnLpView[] {
   return (w.propamm ?? []).map((p) => p.ownLp).filter((v): v is OwnLpView => !!v)
 }
 
+/** Live own-liquidity positions (paper left out), open and closed, with their chain. */
+export function ownLpLiveRows(w: World) {
+  return ownLpViews(w).flatMap((v) => v.positions.filter((p) => !p.paper).map((p) => ({ ...p, chain: v.chain as ChainId })))
+}
+
 /** Coins sitting in the multisig (native coin and dollars), counted as soon as they land. */
 export function multisigUsd(w: World) {
   let s = 0
@@ -662,6 +667,7 @@ export function poolsPnl(w: World) {
   if (rlp?.book) s += rlp.book.principalUsd
   else if (rlp?.position) s += rlpPrincipal(rlp.position)
   for (const d of w.dollarPicks ?? []) s += d.book ? d.book.principalUsd : d.positions.reduce((a, p) => a + pickPrincipal(p), 0)
+  for (const p of ownLpLiveRows(w)) s += n(p.netUsd)
   return s
 }
 
@@ -699,6 +705,7 @@ export function positionCounts(w: World) {
     if (d.book) add(d.book)
     else for (const p of d.positions) add({ opened: 1, active: p.status === 'active' ? 1 : 0, closed: p.status === 'active' ? 0 : 1, closedAhead: p.status !== 'active' && p.pnlUsd > 0 ? 1 : 0, principalUsd: 0 })
   }
+  for (const p of ownLpLiveRows(w)) add({ opened: 1, active: p.status !== 'closed' ? 1 : 0, closed: p.status === 'closed' ? 1 : 0, closedAhead: p.status === 'closed' && n(p.netUsd) + n(p.feesUsd) > 0 ? 1 : 0, principalUsd: 0 })
   return { opened, active, closed, closedAhead }
 }
 

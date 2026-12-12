@@ -209,7 +209,7 @@ function usePropAmm() {
 /** Cents matter here: a markout of $0.004 should not read as <$0.01. */
 const fine = (x: number) => (Math.abs(x) < 1 ? `$${Math.abs(x).toFixed(3)}` : fmtUsd(x))
 const bps = (x: number) => `${x >= 0 ? '' : '−'}${Math.abs(x).toFixed(1)} bp`
-const price = (p: number) => (p >= 100 ? fmtPrice(p) : `$${p.toFixed(3)}`)
+const price = (p: number) => (p >= 100 || p < 0.01 ? fmtPrice(p) : `$${p.toFixed(3)}`)
 const signedFine = (x: number) => `${x >= 0 ? '+' : '−'}${fine(Math.abs(x))}`
 
 export function PropAmm() {

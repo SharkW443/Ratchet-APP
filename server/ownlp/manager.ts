@@ -20,7 +20,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { encodeFunctionData, parseAbi, type Address } from 'viem'
-import { agent, stopAlert } from '../agent/agent.ts'
+import { agent, stableKept, stopAlert } from '../agent/agent.ts'
 import type { HeldLive } from '../alerts.ts'
 import { ADDR, DEAD, ETH, NET, erc20Abi, positionManagerAbi, pub, treasury } from '../agent/chain.ts'
 import { CONFIG } from '../agent/config.ts'
@@ -39,7 +39,7 @@ import {
   planMint, poolOf, positionLiquidity, rawPrice, readPool, sqrtPriceX96Of, V3, v3PoolAddress, v4IdMatches, type MintPlan, type Pool,
 } from './venues.ts'
 
-const wethAbi = parseAbi(['function withdraw(uint256)'])
+const wethAbi = parseAbi(['function withdraw(uint256)', 'function deposit() payable'])
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const usd = (x: number) => `${x < 0 ? '-' : ''}$${Math.abs(x).toFixed(2)}`
 const pos0 = (x: bigint) => (x > 0n ? x : 0n)
@@ -1626,6 +1626,7 @@ export class OwnLp {
     const send = args.send === true
     if (action === 'ownLpStatus') return this.view() ?? { status: 'off', reason: this.reason }
     if (action === 'ownLpApprove') return this.approve(args, send)
+    if (action === 'ownLpFund') return this.fund(args, send)
     const e = this.entry(id)
     const kind: Record<string, OwnLpAction> = { ownLpOpen: 'open', ownLpCreatePool: 'createPool', ownLpResume: 'resume', ownLpClose: 'close', ownLpPause: 'pause', ownLpPlan: 'plan' }
     const act = kind[action]
@@ -1667,6 +1668,53 @@ export class OwnLp {
     }
     this.save()
     return { resumed: paused.map((p) => p.id), view: this.view() }
+  }
+
+  /** ownLpFund: changes `usd` of the treasury's free dollars into WETH, the book coin of an ETH-book entry
+   *  in a v3 pool (v3 pools hold WETH, never the native coin). The stablecoin goes through the hookless
+   *  ETH/stablecoin v4 pool that pays most, with the usual slippage, and the least it can pay is wrapped.
+   *  Only dollars no other book keeps (stableKept); refused when the quote is more than 1% off the
+   *  agent's price of the native coin. Without send: the plan, simulated. args: { usd, send } */
+  private async fund(args: Record<string, unknown>, send: boolean) {
+    const want = Number(args.usd)
+    if (!(want >= 1 && want <= 500)) throw new Error('usd: between $1 and $500')
+    if (!treasury) throw new Error('no treasury wallet')
+    this.refuseNewMoney()
+    const me = treasury.address
+    const d = NET.usd.stableDecimals
+    const amountIn = BigInt(Math.round(want * 10 ** d))
+    const kept = stableKept()
+    const free = pos0((await this.bal(ADDR.stable, me)) - kept)
+    if (amountIn > free) throw new Error(`only ${usd(units(free, d))} of the treasury's dollars are free (the other books keep ${usd(units(kept, d))})`)
+    const leg = await stableToNativeLeg(amountIn)
+    if (!leg) throw new Error(`no ${NET.native}/stablecoin pool quotes it`)
+    const E = agent.s.ethUsd || 0
+    const paid = units(leg.out, 18) * E
+    const off = E > 0 ? 1 - paid / want : 1
+    if (Math.abs(off) > 0.01) throw new Error(`the quote pays ${usd(paid)} of ${NET.native} for ${usd(want)}, ${(off * 100).toFixed(2)}% off the agent's price: refused`)
+    const min = minOut(leg)
+    const swap = await legTxs(leg, me, `change ${usd(want)} of dollars into ${NET.native}`)
+    const wrap = (wei: bigint): Tx => ({ to: ADDR.weth as Address, value: wei, label: `wrap ${units(wei, 18).toFixed(6)} ${NET.native}`, data: encodeFunctionData({ abi: wethAbi, functionName: 'deposit' }) })
+    const plan = { usd: want, quoteEth: units(leg.out, 18), quoteUsd: paid, leastEth: units(min, 18), pool: leg.pool, feePct: leg.fee / 1e4 }
+    if (!send) {
+      const txs = [...swap, wrap(min)]
+      const sim = await simulate(me, txs)
+      return { sent: false, plan, simulated: txs.map((t, i) => ({ step: t.label, ok: sim[i]?.status ?? false, error: sim[i]?.error })), note: 'Add "send": true to do it (an owner action: ADMIN_OWNER_ACTIONS=on).' }
+    }
+    if (!isLive()) throw new Error('the agent is not live: nothing can be sent')
+    // the swap first; then exactly the native coin it paid is wrapped (never the wallet's own)
+    const r = await this.locked(async () => {
+      const w0 = await this.bal(ADDR.weth, me)
+      const n0 = await pub.getBalance({ address: me })
+      const a = await new Exec(0n).step(swap)
+      if (!a.ok) return { ok: false, error: a.error, hashes: a.hashes, gasWei: a.gasWei, got: 0n }
+      const paidIn = pos0((await pub.getBalance({ address: me })) - n0 + a.gasWei)
+      const b = paidIn > 0n ? await new Exec(0n).step([wrap(paidIn)]) : { ok: false, error: 'the swap paid nothing', hashes: [], gasWei: 0n }
+      const got = pos0((await this.bal(ADDR.weth, me)) - w0)
+      return { ok: b.ok, error: b.ok ? undefined : `swapped, but the wrap failed: ${b.error} (the ${NET.native} stays in the wallet)`, hashes: [...a.hashes, ...b.hashes], gasWei: a.gasWei + b.gasWei, got }
+    })
+    if (!r) return { ok: false, error: 'the agent is busy; try again in a minute' }
+    return { ok: r.ok, error: r.error, plan, wethGot: units(r.got, 18), wethGotUsd: units(r.got, 18) * E, gasUsd: this.gasWeiUsd(r.gasWei), txs: r.hashes.map((h) => `${NET.explorer}/tx/${h}`) }
   }
 
   /** ownLpClose / ownLpPause: brakes, always allowed, on one position, an entry, or "all". */

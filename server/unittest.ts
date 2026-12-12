@@ -638,7 +638,7 @@ check('prop AMM profit: a broken number gives nothing', profitDue(book(NaN, 4)) 
     check(`own liquidity: close is always allowed (${mode})`, gate({ action: 'close', mode, agentLive: false }).ok)
     check(`own liquidity: pause is always allowed (${mode})`, gate({ action: 'pause', mode, agentLive: false }).ok)
   }
-  for (const a of ['ownLpApprove', 'ownLpOpen', 'ownLpCreatePool', 'ownLpResume']) check(`own liquidity: ${a} is an owner action (second key)`, OWNER_ACTIONS.has(a) && adminRefusal(a, { send: true }, false) !== null)
+  for (const a of ['ownLpApprove', 'ownLpOpen', 'ownLpCreatePool', 'ownLpResume', 'ownLpFund']) check(`own liquidity: ${a} is an owner action (second key)`, OWNER_ACTIONS.has(a) && adminRefusal(a, { send: true }, false) !== null)
   for (const a of ['ownLpClose', 'ownLpPause', 'ownLpStatus', 'ownLpPlan']) check(`own liquidity: ${a} needs only the token`, adminRefusal(a, { send: true }, false) === null)
 
   // sizing

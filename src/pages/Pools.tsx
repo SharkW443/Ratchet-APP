@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import { Card, PageHead, PositionsTable, Stat, feeApr, type TableRow } from '../components/kit'
 import { DollarPickCard, OwnLpCard, ownLpRow, pickRow, rlpRow } from '../components/OtherPositions'
 import { PoolCard } from '../components/PoolCard'
+import { CapitalReview, type ReviewRow } from '../components/CapitalReview'
 import { RatchetLpCard, RatchetLpNote } from '../components/RatchetLpCard'
 import { Empty, Select } from '../components/ui'
 import { CHAINS, type ChainId } from '../lib/chains'
@@ -132,6 +133,13 @@ export function Pools() {
   }, [items, status, chain, kind, sort, q])
   const rlp = ratchetLpView(w)
   const showRlp = list.some((p) => p.kind === 'mm')
+  const reviewRows: ReviewRow[] = useMemo(
+    () =>
+      items
+        .filter((p) => p.status === 'active')
+        .map((p) => ({ key: p.key, name: p.name, strategy: `${CHAINS.find((c) => c.id === p.chain)?.name.replace(' Chain', '') ?? p.chain} · ${(KINDS.find((k) => k.value === p.kind)?.label ?? '').replace('Strategy · ', '')}`, sizeUsd: p.size, feesUsd: p.fees, openedAt: p.openedAt, pnlPct: p.pnlPct })),
+    [items],
+  )
 
   // the books' own counts and fees: the server sends only the latest rows of the dollar picks and the
   // market making, so the list can be shorter than the totals
@@ -200,6 +208,8 @@ export function Pools() {
         )}
         {showRlp && rlp && <RatchetLpNote view={rlp} />}
       </div>
+
+      <CapitalReview rows={reviewRows} idleUsd={w.treasury.idleUsd} now={w.now} />
     </div>
   )
 }
